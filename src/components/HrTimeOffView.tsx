@@ -3,6 +3,8 @@ import {
   Briefcase,
   CalendarOff,
   Check,
+  Link2,
+  Mail,
   Pencil,
   Plus,
   Shield,
@@ -24,10 +26,20 @@ import type {
   WorkspaceRoleType,
 } from '../types/erp';
 import { DEPARTMENTS, LEAVE_TYPES, WORKSPACE_ROLES } from '../types/erp';
-import { computeAvailableTeamCapacity, formatCurrency } from '../utils/erpCalculations';
+import {
+  buildGmailComposeUrl,
+  buildTeamInviteUrl,
+  computeAvailableTeamCapacity,
+  formatCurrency,
+  isValidEmailAddress,
+  normalizeEmail,
+} from '../utils/erpCalculations';
 import { Modal } from './Modal';
 
 interface HrTimeOffViewProps {
+  ownerId: string;
+  agencyName: string;
+  canManageTeam?: boolean;
   teamMembers: TeamMember[];
   leaveRequests: LeaveRequest[];
   clients: Client[];
@@ -61,6 +73,9 @@ const MEMBER_STATUS_BADGE: Record<TeamMemberStatus, string> = {
 };
 
 export function HrTimeOffView({
+  ownerId,
+  agencyName,
+  canManageTeam = true,
   teamMembers,
   leaveRequests,
   clients,
@@ -85,12 +100,29 @@ export function HrTimeOffView({
   const [editingMember, setEditingMember] = useState<TeamMember | null>(null);
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
 
   const [invName, setInvName] = useState('');
   const [invEmail, setInvEmail] = useState('');
   const [invRole, setInvRole] = useState<WorkspaceRoleType>('account_manager');
   const [invClientIds, setInvClientIds] = useState<string[]>([]);
   const hideFinancials = activeRole === 'creative_media';
+
+  const teamInviteUrl =
+    typeof window !== 'undefined'
+      ? buildTeamInviteUrl(window.location.origin, window.location.pathname, ownerId)
+      : `?workspace=${encodeURIComponent(ownerId)}`;
+
+  const handleCopyInviteLink = async () => {
+    try {
+      await navigator.clipboard.writeText(teamInviteUrl);
+    } catch {
+      // fallback if clipboard blocked
+    }
+    setCopiedInvite(true);
+    window.setTimeout(() => setCopiedInvite(false), 2500);
+  };
 
   const [mName, setMName] = useState('');
   const [mRole, setMRole] = useState('');
@@ -591,26 +623,64 @@ export function HrTimeOffView({
                         </span>
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                           <button
                             type="button"
-                            onClick={() => onChangeActiveRole(wr.role)}
+                            onClick={() => void handleCopyInviteLink()}
                             className="studio-btn-outline px-2.5 py-1 text-[11px]"
+                            title="Copy direct workspace invite link"
                           >
-                            Preview Role
+                            {copiedInvite ? <Check className="w-3 h-3" /> : <Link2 className="w-3 h-3" />}
+                            {copiedInvite ? 'Copied' : 'Link'}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteWorkspaceRole(wr.id)}
-                            aria-label={`Remove ${wr.name}`}
-                            className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
+                          <a
+                            href={buildGmailComposeUrl(
+                              wr.email,
+                              `You're invited to collaborate on ${agencyName}`,
+                              `Hi ${wr.name},\n\nYou have been granted ${WORKSPACE_ROLES.find((r) => r.value === wr.role)?.label ?? wr.role} access to ${agencyName}.\n\nOpen the workspace and sign in with this Google account (${wr.email}):\n${teamInviteUrl}`,
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="studio-btn-outline px-2.5 py-1 text-[11px]"
+                            title="Send Gmail invite"
                           >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                            <Mail className="w-3 h-3" />
+                            Gmail
+                          </a>
+                          {canManageTeam && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateWorkspaceRole(wr.id, {
+                                  status: wr.status === 'revoked' ? 'active' : 'revoked',
+                                })
+                              }
+                              className="studio-btn-outline px-2.5 py-1 text-[11px]"
+                            >
+                              {wr.status === 'revoked' ? 'Reactivate' : 'Revoke'}
+                            </button>
+                          )}
+                          {canManageTeam && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteWorkspaceRole(wr.id)}
+                              aria-label={`Remove ${wr.name}`}
+                              className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
                   ))}
+                  {workspaceRoles.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-sm text-[#5B586B]">
+                        No teammates invited yet. Click &ldquo;Invite User&rdquo; above to grant Google Firebase workspace access.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -941,21 +1011,40 @@ export function HrTimeOffView({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!invName.trim() || !invEmail.trim()) return;
+            setInviteError(null);
+            const cleanName = invName.trim();
+            const cleanEmail = normalizeEmail(invEmail);
+            if (!cleanName) {
+              setInviteError('Enter the teammate’s full name.');
+              return;
+            }
+            if (!isValidEmailAddress(cleanEmail)) {
+              setInviteError('Enter a valid Google email address.');
+              return;
+            }
             onCreateWorkspaceRole({
-              name: invName.trim().slice(0, 120),
-              email: invEmail.trim().slice(0, 160),
+              name: cleanName.slice(0, 120),
+              email: cleanEmail,
               role: invRole,
               assignedClientIds: invClientIds,
-              status: 'invited',
+              status: 'active',
             });
             setInvName('');
             setInvEmail('');
             setInvClientIds([]);
+            setInviteError(null);
             setInviteModalOpen(false);
           }}
           className="space-y-4"
         >
+          {inviteError && (
+            <div
+              role="alert"
+              className="rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-3 py-2 text-xs font-bold text-[#9F1239]"
+            >
+              {inviteError}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-bold text-[#14121E] mb-1">Full Name *</label>
@@ -964,18 +1053,18 @@ export function HrTimeOffView({
                 required
                 value={invName}
                 onChange={(e) => setInvName(e.target.value)}
-                placeholder="Jordan Brooks"
+                placeholder="Alex Rivera"
                 className="studio-input text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-[#14121E] mb-1">Work Email *</label>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Google Email *</label>
               <input
                 type="email"
                 required
                 value={invEmail}
                 onChange={(e) => setInvEmail(e.target.value)}
-                placeholder="jordan@verveathletics.com"
+                placeholder="alex@youragency.com"
                 className="studio-input text-sm"
               />
             </div>

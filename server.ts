@@ -9,6 +9,17 @@ import {
   handleProposalRequest,
   handleReportRequest,
 } from './api/_lib/aiHandlers';
+import {
+  checkGeneralApiRateLimit,
+  getSecurityHeaders,
+  handleAdminLogin,
+  handleAdminLogout,
+  handleAdminSetup,
+  handleAdminVerify,
+  handleAuthStatus,
+  handleRevokeAllSessions,
+  handleSecurityAudit,
+} from './api/_lib/securityAuth';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,8 +33,80 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '256kb' }));
 
+  // Global security headers middleware (no X-Frame-Options so AI Studio preview iframe works)
+  app.use((_req, res, next) => {
+    const sec = getSecurityHeaders(IS_PROD);
+    for (const [k, v] of Object.entries(sec)) {
+      if (k !== 'Cache-Control') res.setHeader(k, v);
+    }
+    next();
+  });
+
+  // Rate limiting & no-store cache headers on all /api/* routes
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const rl = checkGeneralApiRateLimit(ip);
+    for (const [k, v] of Object.entries(rl.headers)) {
+      res.setHeader(k, v);
+    }
+    if (!rl.allowed) {
+      res.status(429).json({ error: 'Rate limit exceeded. Please wait before retrying.' });
+      return;
+    }
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
     const result = getHealthResult();
+    res.status(result.status).json(result.body);
+  });
+
+  // Hardened Admin Authentication & Security Audit API
+  app.get('/api/auth/status', (_req, res) => {
+    const result = handleAuthStatus();
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/auth/admin-setup', (req, res) => {
+    const result = handleAdminSetup(req.body, req.ip || req.socket.remoteAddress || 'unknown');
+    if (result.headers) {
+      for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, v);
+    }
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/auth/admin-login', (req, res) => {
+    const result = handleAdminLogin(req.body, req.ip || req.socket.remoteAddress || 'unknown');
+    if (result.headers) {
+      for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, v);
+    }
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/auth/verify', (req, res) => {
+    const result = handleAdminVerify(req.headers.authorization);
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/auth/security-audit', (req, res) => {
+    const result = handleSecurityAudit(req.headers.authorization);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const result = handleAdminLogout(
+      req.headers.authorization,
+      req.ip || req.socket.remoteAddress || 'unknown',
+    );
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/auth/revoke-all', (req, res) => {
+    const result = handleRevokeAllSessions(
+      req.headers.authorization,
+      req.ip || req.socket.remoteAddress || 'unknown',
+    );
     res.status(result.status).json(result.body);
   });
 
@@ -63,11 +146,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Meridian Studio ERP listening on http://0.0.0.0:${PORT}`);
+    console.log(`Desi Muchads ERP listening on http://0.0.0.0:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start Meridian Studio ERP server:', err);
+  console.error('Failed to start Desi Muchads ERP server:', err);
   process.exit(1);
 });

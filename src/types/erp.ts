@@ -1,4 +1,4 @@
-export type CurrencyCode = 'USD' | 'EUR' | 'GBP' | 'CAD' | 'AUD';
+export type CurrencyCode = 'INR' | 'USD' | 'EUR' | 'GBP' | 'CAD' | 'AUD';
 
 export type ClientStatus = 'active' | 'onboarding' | 'paused' | 'churned';
 export type ClientHealth = 'healthy' | 'at_risk' | 'expansion';
@@ -102,10 +102,14 @@ export type CreativeStatus = 'testing' | 'winner' | 'fatigued' | 'paused';
 
 export type CreativeFormat = '9:16 Video' | '1:1 Static' | '4:5 Carousel' | 'Search RSA' | 'Landing Page';
 
+export type CalendarEventCategory = 'event' | 'post' | 'work';
+export type CalendarEventStatus = 'scheduled' | 'in_progress' | 'completed' | 'missed';
+
 export type NavSection =
   | 'home'
   | 'copilot'
   | 'overview'
+  | 'calendar'
   | 'discuss'
   | 'crm'
   | 'sales'
@@ -117,7 +121,8 @@ export type NavSection =
   | 'helpdesk'
   | 'knowledge'
   | 'portal'
-  | 'settings';
+  | 'settings'
+  | 'admin';
 
 export interface UserProfile {
   id: string;
@@ -341,6 +346,36 @@ export interface ChatterLog {
   done: boolean;
 }
 
+export interface CalendarEvent {
+  id: string;
+  ownerId: string;
+  title: string;
+  category: CalendarEventCategory;
+  date: string; // YYYY-MM-DD
+  startTime: string; // HH:MM
+  endTime: string; // HH:MM
+  platform: string;
+  clientId: string;
+  clientName: string;
+  assignee: string;
+  priority: TaskPriority;
+  status: CalendarEventStatus;
+  location: string;
+  notes: string;
+}
+
+export const CALENDAR_PLATFORMS: string[] = [
+  'Instagram',
+  'YouTube',
+  'LinkedIn',
+  'Facebook',
+  'X / Twitter',
+  'WhatsApp',
+  'Website / Blog',
+  'Studio / Shoot',
+  'Google Meet / Zoom',
+];
+
 export interface QuotaCounters {
   reads: number;
   writes: number;
@@ -473,8 +508,51 @@ export interface WorkspaceRole {
   email: string;
   role: WorkspaceRoleType;
   assignedClientIds: string[];
+  allowedSections?: NavSection[];
   status: WorkspaceInviteStatus;
 }
+
+export type StudioThemeId = 'pop' | 'acid' | 'sunset';
+
+export interface WorkspaceSettings {
+  ownerId: string;
+  agencyName: string;
+  currency: CurrencyCode;
+  defaultTaxRate: number;
+  targetUtilization: number;
+  mrrGoal: number;
+  studioTheme: StudioThemeId;
+}
+
+export interface WorkspaceAccess {
+  id: string;
+  ownerId: string;
+  memberEmail: string;
+  memberName: string;
+  role: WorkspaceRoleType;
+  assignedClientIds: string[];
+  allowedSections?: NavSection[];
+  status: WorkspaceInviteStatus;
+  agencyName: string;
+}
+
+export const ALL_ASSIGNABLE_SECTIONS: { id: Exclude<NavSection, 'home' | 'admin'>; label: string; group: string }[] = [
+  { id: 'copilot', label: 'AI Copilot', group: 'Intelligence' },
+  { id: 'overview', label: 'Dashboards & BI', group: 'Intelligence' },
+  { id: 'calendar', label: 'Calendar & Schedule', group: 'Delivery' },
+  { id: 'discuss', label: 'Discuss & Chatter', group: 'Collaboration' },
+  { id: 'crm', label: 'CRM & Clients', group: 'Growth' },
+  { id: 'sales', label: 'Sales & Quotes', group: 'Growth' },
+  { id: 'campaigns', label: 'Marketing & Ads', group: 'Growth' },
+  { id: 'deliverables', label: 'Projects & Tasks', group: 'Delivery' },
+  { id: 'time', label: 'Timesheets & Timer', group: 'Delivery' },
+  { id: 'finance', label: 'Accounting & P&L', group: 'Finance' },
+  { id: 'hr', label: 'Employees & HR', group: 'Operations' },
+  { id: 'helpdesk', label: 'Helpdesk & SLA', group: 'Operations' },
+  { id: 'knowledge', label: 'Knowledge & SOPs', group: 'Operations' },
+  { id: 'portal', label: 'Client Portal', group: 'Clients' },
+  { id: 'settings', label: 'Settings & Sync', group: 'System' },
+];
 
 export interface UtmLink {
   id: string;

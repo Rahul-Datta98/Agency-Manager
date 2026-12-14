@@ -2,5 +2,5 @@
   "name": "Meridian ERP — Marketing Agency OS",
   "description": "Complete marketing agency ERP optimized for Firebase free tier with CRM, retainer management, campaign media buying, deliverables, time tracking, invoicing, and client profitability.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

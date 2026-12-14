@@ -440,6 +440,7 @@ export function ClientPortalView({
 }
 
 interface SettingsViewProps {
+  ownerId: string;
   isAuthenticated: boolean;
   userEmail: string | null;
   profile: UserProfile;
@@ -452,16 +453,29 @@ interface SettingsViewProps {
   timeEntries: TimeEntry[];
   invoices: Invoice[];
   expenses?: Expense[];
+  workspaceRoles?: import('../types/erp').WorkspaceRole[];
+  sharedWorkspaces?: import('../types/erp').WorkspaceAccess[];
+  activeWorkspaceOwnerId?: string;
+  isOwnWorkspace?: boolean;
+  canManageTeam?: boolean;
+  localPendingCount?: number;
+  syncingLocal?: boolean;
   activeRole: WorkspaceRoleType;
   onChangeActiveRole: (role: WorkspaceRoleType) => void;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onSaveProfile: (patch: Partial<Omit<UserProfile, 'id' | 'email'>>) => Promise<void>;
   onClearAllData: () => Promise<void>;
+  onSyncLocalToCloud?: () => Promise<void>;
+  onSwitchWorkspace?: (targetOwnerId: string) => Promise<void>;
+  onCreateWorkspaceRole?: (input: Omit<import('../types/erp').WorkspaceRole, 'id' | 'ownerId'>) => void;
+  onUpdateWorkspaceRole?: (id: string, patch: Partial<import('../types/erp').WorkspaceRole>) => void;
+  onDeleteWorkspaceRole?: (id: string) => void;
   clearingData?: boolean;
 }
 
 export function SettingsView({
+  ownerId,
   isAuthenticated,
   userEmail,
   profile,
@@ -474,12 +488,24 @@ export function SettingsView({
   timeEntries,
   invoices,
   expenses = [],
+  workspaceRoles = [],
+  sharedWorkspaces = [],
+  activeWorkspaceOwnerId,
+  isOwnWorkspace = true,
+  canManageTeam = true,
+  localPendingCount = 0,
+  syncingLocal = false,
   activeRole,
   onChangeActiveRole,
   onSignIn,
   onSignOut,
   onSaveProfile,
   onClearAllData,
+  onSyncLocalToCloud,
+  onSwitchWorkspace,
+  onCreateWorkspaceRole,
+  onUpdateWorkspaceRole,
+  onDeleteWorkspaceRole,
   clearingData = false,
 }: SettingsViewProps) {
   const [agencyName, setAgencyName] = useState(profile.agencyName);
@@ -490,6 +516,13 @@ export function SettingsView({
   const [savedBanner, setSavedBanner] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
 
+  // Team Access invite form state
+  const [memberName, setMemberName] = useState('');
+  const [memberEmail, setMemberEmail] = useState('');
+  const [memberRole, setMemberRole] = useState<WorkspaceRoleType>('account_manager');
+  const [teamError, setTeamError] = useState<string | null>(null);
+  const [copiedInviteUrl, setCopiedInviteUrl] = useState(false);
+
   useEffect(() => {
     setAgencyName(profile.agencyName);
     setDisplayName(profile.displayName);
@@ -498,10 +531,54 @@ export function SettingsView({
     setTargetUtilization(String(profile.targetUtilization));
   }, [profile]);
 
+  const effectiveOwnerId = activeWorkspaceOwnerId || ownerId;
+  const teamInviteUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}?workspace=${encodeURIComponent(effectiveOwnerId)}`
+      : `?workspace=${encodeURIComponent(effectiveOwnerId)}`;
+
+  const handleCopyTeamLink = async () => {
+    try {
+      await navigator.clipboard.writeText(teamInviteUrl);
+    } catch {
+      // fallback if clipboard blocked
+    }
+    setCopiedInviteUrl(true);
+    window.setTimeout(() => setCopiedInviteUrl(false), 2500);
+  };
+
+  const handleInviteTeammate = (e: React.FormEvent) => {
+    e.preventDefault();
+    setTeamError(null);
+    const cleanName = memberName.trim();
+    const cleanEmail = memberEmail.trim().toLowerCase();
+    if (!cleanName) {
+      setTeamError('Enter your teammate’s name.');
+      return;
+    }
+    if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(cleanEmail)) {
+      setTeamError('Enter a valid Google email address for your teammate.');
+      return;
+    }
+    if (workspaceRoles.some((r) => r.email.toLowerCase() === cleanEmail)) {
+      setTeamError('That email is already on your team access list.');
+      return;
+    }
+    onCreateWorkspaceRole?.({
+      name: cleanName.slice(0, 120),
+      email: cleanEmail.slice(0, 160),
+      role: memberRole,
+      assignedClientIds: [],
+      status: 'active',
+    });
+    setMemberName('');
+    setMemberEmail('');
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     await onSaveProfile({
-      agencyName: agencyName.trim() || 'Meridian Studio',
+      agencyName: agencyName.trim() || 'Desi Muchads',
       displayName: displayName.trim() || 'Agency Owner',
       currency,
       defaultTaxRate: Math.max(0, Math.min(50, Number(defaultTaxRate) || 0)),
@@ -523,7 +600,7 @@ export function SettingsView({
 
   const exportClientsCsv = () =>
     downloadExport(
-      'meridian-clients.csv',
+      'agency-clients.csv',
       toCsv(
         ['Client', 'Industry', 'Contact', 'Status', 'Monthly Retainer', 'Retainer Hours', 'Account Manager'],
         clients.map((c) => [
@@ -540,7 +617,7 @@ export function SettingsView({
 
   const exportFinancialReportCsv = () =>
     downloadExport(
-      'meridian-agency-financial-report.csv',
+      'agency-financial-report.csv',
       `\uFEFF${buildAgencyFinancialReportCsv({
         agencyName: profile.agencyName,
         currency: profile.currency,
@@ -554,7 +631,7 @@ export function SettingsView({
 
   const exportFullJsonBackup = () =>
     downloadExport(
-      'meridian-erp-backup.json',
+      'agency-erp-backup.json',
       JSON.stringify({ profile, clients, campaigns, timeEntries, invoices, expenses }, null, 2),
       'application/json',
     );
@@ -564,29 +641,280 @@ export function SettingsView({
 
   return (
     <div className="space-y-5">
-      <div className="studio-card p-5">
+      <div className="studio-card p-4 sm:p-5">
         <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#7C3AED]">
           <ShieldCheck className="w-3.5 h-3.5" />
-          <span>Workspace Configuration &amp; Firebase Spark Free Tier</span>
+          <span>Workspace Configuration, Team Access &amp; Firebase Cloud</span>
         </div>
-        <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#14121E] mt-0.5">
-          Settings &amp; Cloud Sync
+        <h1 className="font-display text-xl sm:text-3xl font-extrabold tracking-tight text-[#14121E] mt-0.5">
+          Settings, Team &amp; Cloud Sync
         </h1>
         <p className="text-xs sm:text-sm text-[#5B586B] mt-1">
-          Configure agency defaults, connect Google Firebase Auth, and monitor free-tier quota usage.
+          Back up all ERP records to Firebase, invite teammates with role-based permissions, and configure agency defaults.
         </p>
+      </div>
+
+      {/* Team Access & Shared Collaboration Card */}
+      <div className="studio-card p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#6D3BFF]">
+              <Shield className="w-3.5 h-3.5" />
+              <span>Multi-User Firebase Team Access</span>
+            </div>
+            <h2 className="font-display text-lg font-extrabold text-[#14121E]">
+              Give Your Team Access to Work Together
+            </h2>
+            <p className="text-xs text-[#5B586B] mt-0.5">
+              Add teammates by their Google email below, then share your workspace invite link. Once they sign in with Google, Firebase grants their exact role automatically.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleCopyTeamLink()}
+            className="studio-btn-pop px-4 py-2 text-xs shrink-0 w-full sm:w-auto justify-center"
+          >
+            {copiedInviteUrl ? <Check className="w-4 h-4" /> : <Link2 className="w-4 h-4" />}
+            {copiedInviteUrl ? 'Invite Link Copied!' : 'Copy Team Invite Link'}
+          </button>
+        </div>
+
+        {/* Shared Workspace Switcher when invited to other workspaces */}
+        {isAuthenticated && sharedWorkspaces.length > 0 && onSwitchWorkspace && (
+          <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="text-xs font-bold text-[#14121E]">
+              Active Workspace:{' '}
+              <span className="text-[#6D3BFF]">
+                {isOwnWorkspace ? `${profile.agencyName} (Your Workspace)` : `${profile.agencyName} (Shared Team)`}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void onSwitchWorkspace(ownerId)}
+                className={`rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-xs font-bold ${
+                  isOwnWorkspace ? 'bg-[#14121E] text-[#D7FF40]' : 'bg-white text-[#14121E]'
+                }`}
+              >
+                My Workspace
+              </button>
+              {sharedWorkspaces.map((ws) => (
+                <button
+                  key={ws.id}
+                  type="button"
+                  onClick={() => void onSwitchWorkspace(ws.ownerId)}
+                  className={`rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-xs font-bold ${
+                    activeWorkspaceOwnerId === ws.ownerId
+                      ? 'bg-[#14121E] text-[#D7FF40]'
+                      : 'bg-white text-[#14121E]'
+                  }`}
+                >
+                  {ws.agencyName} ({ws.role.replace('_', ' ')})
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {!isAuthenticated && (
+          <div className="rounded-xl border-2 border-[#14121E] bg-[#FEF3C7] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs font-bold text-[#92400E]">
+            <span>
+              Connect Google Firebase first so your team invites sync to the cloud and teammates can join from their own devices.
+            </span>
+            <button
+              type="button"
+              onClick={() => void onSignIn()}
+              className="studio-btn-primary px-3.5 py-1.5 text-xs shrink-0 w-full sm:w-auto justify-center"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              Connect Firebase
+            </button>
+          </div>
+        )}
+
+        {/* Invite Form (Workspace Owners) */}
+        {canManageTeam && onCreateWorkspaceRole && (
+          <form
+            onSubmit={handleInviteTeammate}
+            className="rounded-xl border-2 border-[#14121E] bg-[#FFFBF4] p-3.5 space-y-3"
+          >
+            {teamError && (
+              <div
+                role="alert"
+                className="rounded-lg border-2 border-[#14121E] bg-[#FFE4E6] px-3 py-2 text-xs font-bold text-[#9F1239]"
+              >
+                {teamError}
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <div className="sm:col-span-3">
+                <label htmlFor="team-member-name" className="block text-[11px] font-bold text-[#14121E] mb-1">
+                  Teammate Name *
+                </label>
+                <input
+                  id="team-member-name"
+                  type="text"
+                  value={memberName}
+                  onChange={(e) => setMemberName(e.target.value)}
+                  placeholder="Alex Rivera"
+                  className="studio-input w-full px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="sm:col-span-4">
+                <label htmlFor="team-member-email" className="block text-[11px] font-bold text-[#14121E] mb-1">
+                  Google Email *
+                </label>
+                <input
+                  id="team-member-email"
+                  type="email"
+                  value={memberEmail}
+                  onChange={(e) => setMemberEmail(e.target.value)}
+                  placeholder="alex@youragency.com"
+                  className="studio-input w-full px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label htmlFor="team-member-role" className="block text-[11px] font-bold text-[#14121E] mb-1">
+                  Permission Role
+                </label>
+                <select
+                  id="team-member-role"
+                  value={memberRole}
+                  onChange={(e) => setMemberRole(e.target.value as WorkspaceRoleType)}
+                  className="studio-input w-full px-3 py-2 text-sm"
+                >
+                  {WORKSPACE_ROLES.map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-2 flex items-end">
+                <button type="submit" className="studio-btn-primary w-full py-2.5 text-xs justify-center">
+                  Grant Access
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {/* Active Team Members List */}
+        {workspaceRoles.length > 0 ? (
+          <div className="divide-y-2 divide-[#14121E]/10 rounded-xl border-2 border-[#14121E] overflow-hidden bg-white">
+            {workspaceRoles.map((member) => {
+              const roleLabel =
+                WORKSPACE_ROLES.find((r) => r.value === member.role)?.label ?? member.role;
+              const inviteGmail = buildGmailComposeUrl(
+                member.email,
+                `Invitation: Join ${profile.agencyName} Workspace`,
+                `Hi ${member.name},\n\nI've granted you ${roleLabel} access to our ${profile.agencyName} workspace.\n\nOpen this link and click "Connect Firebase" using your Google account (${member.email}):\n${teamInviteUrl}\n\nSee you inside!`,
+              );
+              return (
+                <div
+                  key={member.id}
+                  className="p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-display text-sm font-extrabold text-[#14121E]">
+                        {member.name}
+                      </span>
+                      <span
+                        className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded border border-[#14121E] ${
+                          member.status === 'active'
+                            ? 'bg-[#CCFBF1] text-[#0F766E]'
+                            : member.status === 'invited'
+                              ? 'bg-[#FEF3C7] text-[#92400E]'
+                              : 'bg-[#FFE4E6] text-[#9F1239]'
+                        }`}
+                      >
+                        {member.status}
+                      </span>
+                    </div>
+                    <div className="text-xs font-mono text-[#5B586B] truncate">{member.email}</div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canManageTeam && onUpdateWorkspaceRole ? (
+                      <select
+                        aria-label={`Role for ${member.name}`}
+                        value={member.role}
+                        onChange={(e) =>
+                          onUpdateWorkspaceRole(member.id, {
+                            role: e.target.value as WorkspaceRoleType,
+                          })
+                        }
+                        className="studio-input !w-auto !py-1.5 !px-2.5 text-xs font-bold"
+                      >
+                        {WORKSPACE_ROLES.map((r) => (
+                          <option key={r.value} value={r.value}>
+                            {r.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="text-xs font-bold text-[#14121E] px-2 py-1 rounded-lg bg-[#F5F2EB] border border-[#14121E]">
+                        {roleLabel}
+                      </span>
+                    )}
+
+                    <a
+                      href={inviteGmail}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="studio-btn-outline px-2.5 py-1.5 text-xs"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      Send Invite
+                    </a>
+
+                    {canManageTeam && onUpdateWorkspaceRole && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateWorkspaceRole(member.id, {
+                            status: member.status === 'revoked' ? 'active' : 'revoked',
+                          })
+                        }
+                        className="studio-btn-outline px-2.5 py-1.5 text-xs"
+                      >
+                        {member.status === 'revoked' ? 'Reactivate' : 'Revoke'}
+                      </button>
+                    )}
+
+                    {canManageTeam && onDeleteWorkspaceRole && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteWorkspaceRole(member.id)}
+                        aria-label={`Remove team access for ${member.name}`}
+                        className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[#FFE4E6] hover:text-[#9F1239]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="rounded-xl border-2 border-dashed border-[#14121E]/25 bg-[#F5F2EB]/60 p-4 text-center text-xs text-[#5B586B]">
+            No team members added yet. Add a teammate&apos;s Google email above to share live Firebase access.
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Agency Profile Form */}
-        <form onSubmit={handleSave} className="studio-card p-5 space-y-4">
+        <form onSubmit={handleSave} className="studio-card p-4 sm:p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-lg font-extrabold text-[#14121E]">
               Agency Identity &amp; Defaults
             </h2>
             {savedBanner && (
               <span className="text-xs font-bold px-2.5 py-1 rounded-lg border-2 border-[#14121E] bg-[#D7FF40] text-[#14121E]">
-                Saved!
+                Saved to Cloud!
               </span>
             )}
           </div>
@@ -596,9 +924,10 @@ export function SettingsView({
               <label className="block text-xs font-bold text-[#14121E] mb-1">Agency Name</label>
               <input
                 type="text"
+                disabled={!canManageTeam}
                 value={agencyName}
                 onChange={(e) => setAgencyName(e.target.value)}
-                className="studio-input w-full px-3 py-2 text-sm"
+                className="studio-input w-full px-3 py-2 text-sm disabled:opacity-60"
               />
             </div>
             <div>
@@ -607,9 +936,10 @@ export function SettingsView({
               </label>
               <input
                 type="text"
+                disabled={!isOwnWorkspace}
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                className="studio-input w-full px-3 py-2 text-sm"
+                className="studio-input w-full px-3 py-2 text-sm disabled:opacity-60"
               />
             </div>
             <div>
@@ -617,10 +947,12 @@ export function SettingsView({
                 Default Currency
               </label>
               <select
+                disabled={!canManageTeam}
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                className="studio-input w-full px-3 py-2 text-sm"
+                className="studio-input w-full px-3 py-2 text-sm disabled:opacity-60"
               >
+                <option value="INR">INR (₹)</option>
                 <option value="USD">USD ($)</option>
                 <option value="EUR">EUR (€)</option>
                 <option value="GBP">GBP (£)</option>
@@ -634,12 +966,13 @@ export function SettingsView({
               </label>
               <input
                 type="number"
+                disabled={!canManageTeam}
                 min="0"
                 max="50"
                 step="0.1"
                 value={defaultTaxRate}
                 onChange={(e) => setDefaultTaxRate(e.target.value)}
-                className="studio-input w-full px-3 py-2 text-sm font-mono"
+                className="studio-input w-full px-3 py-2 text-sm font-mono disabled:opacity-60"
               />
             </div>
             <div>
@@ -648,46 +981,66 @@ export function SettingsView({
               </label>
               <input
                 type="number"
+                disabled={!canManageTeam}
                 min="0"
                 max="100"
                 value={targetUtilization}
                 onChange={(e) => setTargetUtilization(e.target.value)}
-                className="studio-input w-full px-3 py-2 text-sm font-mono"
+                className="studio-input w-full px-3 py-2 text-sm font-mono disabled:opacity-60"
               />
             </div>
           </div>
 
-          <button type="submit" className="studio-btn-primary px-5 py-2 text-xs">
-            <Save className="w-4 h-4" />
-            Save Agency Settings
-          </button>
+          {canManageTeam && (
+            <button type="submit" className="studio-btn-primary px-5 py-2.5 text-xs w-full sm:w-auto justify-center">
+              <Save className="w-4 h-4" />
+              Save Agency Settings
+            </button>
+          )}
         </form>
 
         {/* Firebase Spark Cloud & Data Portability */}
         <div className="space-y-5">
-          <div className="studio-card p-5 space-y-4">
-            <div className="flex items-center justify-between">
+          <div className="studio-card p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Cloud className="w-5 h-5 text-[#7C3AED]" />
                 <h2 className="font-display text-lg font-extrabold text-[#14121E]">
-                  Firebase Spark Cloud ($0/mo)
+                  Firebase Cloud Sync ($0/mo)
                 </h2>
               </div>
               <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-md border-2 border-[#14121E] bg-[#D7FF40] text-[#14121E]">
-                {isAuthenticated ? 'Cloud Synced' : 'Local Workspace'}
+                {isAuthenticated ? 'Cloud Synced' : 'Local Only'}
               </span>
             </div>
 
             <p className="text-xs text-[#5B586B]">
               {isAuthenticated
-                ? `Signed in as ${userEmail}. All 18 ERP collections persist privately to your Firestore workspace using batched reads & writes.`
-                : 'Currently running in browser localStorage mode. Sign in with Google to sync all 18 ERP collections across devices on the Firebase free tier.'}
+                ? `Signed in as ${userEmail}. All 18 ERP collections, workspace settings, themes, MRR goals, and team permissions are backed to Firebase Firestore.`
+                : 'Currently storing changes in your browser. Connect Google Firebase to back up all 18 ERP collections, settings, and team permissions to the cloud.'}
             </p>
+
+            {isAuthenticated && isOwnWorkspace && localPendingCount > 0 && onSyncLocalToCloud && (
+              <div className="rounded-xl border-2 border-[#14121E] bg-[#D7FF40]/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <span className="text-xs font-bold text-[#14121E]">
+                  Found {localPendingCount} local browser record{localPendingCount === 1 ? '' : 's'} not yet uploaded.
+                </span>
+                <button
+                  type="button"
+                  disabled={syncingLocal}
+                  onClick={() => void onSyncLocalToCloud()}
+                  className="studio-btn-primary px-3.5 py-1.5 text-xs shrink-0"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  {syncingLocal ? 'Uploading...' : 'Sync Local Records to Firebase'}
+                </button>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3 tabular-nums">
               <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-3">
                 <div className="text-[10px] font-bold uppercase text-[#5B586B]">
-                  Session Reads / 50k Free
+                  Session Reads / 50k
                 </div>
                 <div className="font-display text-lg font-extrabold text-[#14121E] mt-0.5">
                   {quota.reads} <span className="text-xs text-[#5B586B]">({readPct}%)</span>
@@ -695,7 +1048,7 @@ export function SettingsView({
               </div>
               <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-3">
                 <div className="text-[10px] font-bold uppercase text-[#5B586B]">
-                  Session Writes / 20k Free
+                  Session Writes / 20k
                 </div>
                 <div className="font-display text-lg font-extrabold text-[#14121E] mt-0.5">
                   {quota.writes} <span className="text-xs text-[#5B586B]">({writePct}%)</span>
@@ -724,80 +1077,85 @@ export function SettingsView({
                 </button>
               )}
 
-              {!confirmClear ? (
-                <button
-                  type="button"
-                  disabled={clearingData}
-                  onClick={() => setConfirmClear(true)}
-                  className="studio-btn-outline px-3.5 py-2 text-xs text-[#9F1239] hover:bg-[#FFE4E6] disabled:opacity-50"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Clear All Data
-                </button>
-              ) : (
-                <div className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-2.5 py-1">
-                  <span className="text-[11px] font-bold text-[#9F1239]">
-                    Erase all records?
-                  </span>
+              {canManageTeam &&
+                (!confirmClear ? (
                   <button
                     type="button"
                     disabled={clearingData}
-                    onClick={async () => {
-                      await onClearAllData();
-                      setConfirmClear(false);
-                    }}
-                    className="rounded-lg border border-[#14121E] bg-[#E11D48] px-2.5 py-1 text-[11px] font-extrabold text-white hover:brightness-95 disabled:opacity-50"
+                    onClick={() => setConfirmClear(true)}
+                    className="studio-btn-outline px-3.5 py-2 text-xs text-[#9F1239] hover:bg-[#FFE4E6] disabled:opacity-50"
                   >
-                    {clearingData ? 'Clearing...' : 'Confirm Clear'}
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear All Data
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClear(false)}
-                    className="rounded-lg border border-[#14121E] bg-white px-2 py-1 text-[11px] font-bold text-[#14121E]"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
+                ) : (
+                  <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-2.5 py-1.5">
+                    <span className="text-[11px] font-bold text-[#9F1239]">
+                      Erase all records?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={clearingData}
+                      onClick={async () => {
+                        await onClearAllData();
+                        setConfirmClear(false);
+                      }}
+                      className="rounded-lg border border-[#14121E] bg-[#E11D48] px-2.5 py-1 text-[11px] font-extrabold text-white hover:brightness-95 disabled:opacity-50"
+                    >
+                      {clearingData ? 'Clearing...' : 'Confirm Clear'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClear(false)}
+                      className="rounded-lg border border-[#14121E] bg-white px-2 py-1 text-[11px] font-bold text-[#14121E]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ))}
             </div>
           </div>
 
-          <div className="studio-card p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
+          <div className="studio-card p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Shield className="w-4 h-4 text-[#6D3BFF]" />
                 <h2 className="font-display text-base font-extrabold text-[#14121E]">
-                  Active Workspace Role Preview
+                  {canManageTeam ? 'Active Workspace Role Preview' : 'Your Assigned Team Role'}
                 </h2>
               </div>
               <PWAInstallButton />
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              {WORKSPACE_ROLES.map((r) => (
-                <button
-                  key={r.value}
-                  type="button"
-                  onClick={() => onChangeActiveRole(r.value)}
-                  className={`rounded-xl border-2 border-[#14121E] p-2.5 text-left transition ${
-                    activeRole === r.value
-                      ? 'bg-[#14121E] text-[#D7FF40]'
-                      : 'bg-[#F5F2EB] text-[#14121E] hover:bg-[#FFFBF4]'
-                  }`}
-                >
-                  <div className="text-xs font-extrabold">{r.label}</div>
-                  <div
-                    className={`text-[10px] mt-0.5 ${
-                      activeRole === r.value ? 'text-white/80' : 'text-[#5B586B]'
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {WORKSPACE_ROLES.map((r) => {
+                const disabled = !canManageTeam && r.value !== activeRole;
+                return (
+                  <button
+                    key={r.value}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onChangeActiveRole(r.value)}
+                    className={`rounded-xl border-2 border-[#14121E] p-2.5 text-left transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                      activeRole === r.value
+                        ? 'bg-[#14121E] text-[#D7FF40]'
+                        : 'bg-[#F5F2EB] text-[#14121E] hover:bg-[#FFFBF4]'
                     }`}
                   >
-                    {r.desc}
-                  </div>
-                </button>
-              ))}
+                    <div className="text-xs font-extrabold">{r.label}</div>
+                    <div
+                      className={`text-[10px] mt-0.5 ${
+                        activeRole === r.value ? 'text-white/80' : 'text-[#5B586B]'
+                      }`}
+                    >
+                      {r.desc}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <div className="studio-card p-5 space-y-3">
+          <div className="studio-card p-4 sm:p-5 space-y-3">
             <h2 className="font-display text-base font-extrabold text-[#14121E]">
               Google Workspace Sync &amp; Data Backups
             </h2>
@@ -806,7 +1164,7 @@ export function SettingsView({
                 type="button"
                 onClick={() =>
                   downloadExport(
-                    'meridian-agency-schedule.ics',
+                    'agency-schedule.ics',
                     buildIcsCalendar(tasks, leaveRequests, profile.agencyName),
                     'text/calendar;charset=utf-8;',
                   )
@@ -814,7 +1172,7 @@ export function SettingsView({
                 className="studio-btn-pop px-3.5 py-2 text-xs"
               >
                 <Calendar className="w-3.5 h-3.5" />
-                Export Google Calendar (.ics)
+                Export Calendar (.ics)
               </button>
               <button
                 type="button"

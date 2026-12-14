@@ -71,9 +71,10 @@ export function HelpdeskView({
   const [subject, setSubject] = useState('');
   const [category, setCategory] = useState<TicketCategory>('Creative Revision');
   const [priority, setPriority] = useState<TaskPriority>('high');
-  const [assignee, setAssignee] = useState(teamMembers[0]?.name ?? 'Elena Vance');
-  const [dueDate, setDueDate] = useState('2026-12-18');
+  const [assignee, setAssignee] = useState(teamMembers[0]?.name ?? 'Unassigned');
+  const [dueDate, setDueDate] = useState(() => new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -100,9 +101,10 @@ export function HelpdeskView({
     setSubject('');
     setCategory('Creative Revision');
     setPriority('high');
-    setAssignee(teamMembers[0]?.name ?? 'Elena Vance');
-    setDueDate('2026-12-18');
+    setAssignee(teamMembers[0]?.name ?? 'Unassigned');
+    setDueDate(new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10));
     setNotes('');
+    setFormError(null);
     setModalOpen(true);
   };
 
@@ -140,7 +142,10 @@ export function HelpdeskView({
 
   const handleSaveTicket = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!subject.trim()) return;
+    if (!subject.trim()) {
+      setFormError('Ticket subject is required.');
+      return;
+    }
 
     if (editingTicket && onUpdateTicket) {
       // clientId is immutable per Firestore rules
@@ -148,13 +153,16 @@ export function HelpdeskView({
         subject: subject.trim(),
         category,
         priority,
-        assignee: assignee || 'Unassigned',
+        assignee: assignee.trim() || 'Unassigned',
         dueDate,
         notes: notes.trim(),
       });
     } else {
       const client = clients.find((c) => c.id === clientId) ?? clients[0];
-      if (!client) return;
+      if (!client) {
+        setFormError('Please add a client in CRM before creating a helpdesk ticket.');
+        return;
+      }
       onAddTicket({
         ticketNumber: `HD-${String(105 + tickets.length).padStart(4, '0')}`,
         clientId: client.id,
@@ -163,11 +171,12 @@ export function HelpdeskView({
         category,
         priority,
         stage: 'new',
-        assignee: assignee || 'Unassigned',
+        assignee: assignee.trim() || 'Unassigned',
         dueDate,
         notes: notes.trim(),
       });
     }
+    setFormError(null);
     setModalOpen(false);
   };
 
@@ -385,6 +394,14 @@ export function HelpdeskView({
         title={editingTicket ? `Edit Ticket · ${editingTicket.ticketNumber}` : 'Log Client Support Ticket'}
       >
         <form onSubmit={handleSaveTicket} className="space-y-4">
+          {formError && (
+            <div
+              role="alert"
+              className="p-3 text-xs font-bold text-[#9F1239] bg-[#FFE4E6] border-2 border-[#14121E] rounded-xl"
+            >
+              {formError}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div className="sm:col-span-2">
               <label className="block text-xs font-bold text-[#14121E] mb-1">Subject *</label>

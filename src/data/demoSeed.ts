@@ -1,5 +1,6 @@
 import type {
   AutomationFlow,
+  CalendarEvent,
   Campaign,
   ChatterLog,
   Client,
@@ -40,6 +41,7 @@ export interface ErpDataset {
   utmLinks: UtmLink[];
   creativeAssets: CreativeAsset[];
   mediaPlans: MediaPlanRow[];
+  calendarEvents: CalendarEvent[];
 }
 
 export function createEmptyDataset(
@@ -49,11 +51,11 @@ export function createEmptyDataset(
   return {
     profile: {
       id: ownerId,
-      displayName: 'Agency Owner',
+      displayName: 'Desi Muchads Owner',
       email: '',
-      agencyName: 'My Marketing Agency',
-      currency: 'USD',
-      defaultTaxRate: 8.5,
+      agencyName: 'Desi Muchads',
+      currency: 'INR',
+      defaultTaxRate: 18,
       targetUtilization: 78,
       seededDemo: false,
       ...profileOverrides,
@@ -76,5 +78,6 @@ export function createEmptyDataset(
     utmLinks: [],
     creativeAssets: [],
     mediaPlans: [],
+    calendarEvents: [],
   };
 }

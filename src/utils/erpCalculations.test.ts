@@ -263,7 +263,7 @@ test('validateClientInput catches empty fields and invalid emails and generateSa
       contactEmail: 'sam@acme.io',
       monthlyRetainer: 8000,
       retainerHours: 40,
-      accountManager: 'Elena',
+      accountManager: '',
     }),
     null,
   );
@@ -713,5 +713,117 @@ test('empty workspace dataset produces finite zero KPIs and valid empty CSV repo
   assert.ok(reportCsv.includes('SECTION 1: EXECUTIVE FINANCIAL SUMMARY'));
   assert.ok(!reportCsv.includes('NaN'));
   assert.ok(!reportCsv.includes('Infinity'));
+});
+
+import {
+  buildTeamInviteUrl,
+  buildWorkspaceAccessId,
+  canEditFinanceForRole,
+  canEditOperationsForRole,
+  canManageTeamForRole,
+  countDatasetRecords,
+  isValidEmailAddress,
+  normalizeEmail,
+} from './erpCalculations';
+
+test('team access helpers normalize emails, build safe access IDs, invite URLs, and enforce RBAC matrix', async () => {
+  assert.equal(normalizeEmail('  Alex.Rivera@Agency.COM '), 'alex.rivera@agency.com');
+  assert.equal(isValidEmailAddress('alex.rivera@agency.com'), true);
+  assert.equal(isValidEmailAddress('not-an-email'), false);
+  assert.equal(isValidEmailAddress(''), false);
+
+  const accessId = buildWorkspaceAccessId('owner_uid_123', 'Alex.Rivera+ops@Agency.com');
+  assert.equal(accessId, 'owner_uid_123__alex.rivera+ops@agency.com');
+  assert.ok(accessId.length <= 300);
+
+  const inviteUrl = buildTeamInviteUrl('https://my-agency.vercel.app/', '/app', 'owner_uid_123');
+  assert.equal(inviteUrl, 'https://my-agency.vercel.app/app?workspace=owner_uid_123');
+
+  // Role permission matrix checks (matches firestore.rules 4-tier RBAC)
+  assert.equal(canManageTeamForRole('owner'), true);
+  assert.equal(canManageTeamForRole('account_manager'), false);
+  assert.equal(canManageTeamForRole('creative_media'), false);
+  assert.equal(canManageTeamForRole('client_viewer'), false);
+
+  assert.equal(canEditFinanceForRole('owner'), true);
+  assert.equal(canEditFinanceForRole('account_manager'), true);
+  assert.equal(canEditFinanceForRole('creative_media'), false);
+  assert.equal(canEditFinanceForRole('client_viewer'), false);
+
+  assert.equal(canEditOperationsForRole('owner'), true);
+  assert.equal(canEditOperationsForRole('account_manager'), true);
+  assert.equal(canEditOperationsForRole('creative_media'), true);
+  assert.equal(canEditOperationsForRole('client_viewer'), false);
+
+  // countDatasetRecords returns 0 for clean empty dataset and reflects added records
+  const { createEmptyDataset } = await import('../data/demoSeed');
+  const empty = createEmptyDataset('clean_owner');
+  assert.equal(countDatasetRecords(empty), 0);
+
+  empty.clients.push({
+    id: 'c_new',
+    ownerId: 'clean_owner',
+    name: 'Acme Digital',
+    industry: 'SaaS',
+    contactName: 'Sam',
+    contactEmail: 'sam@acme.io',
+    status: 'active',
+    health: 'healthy',
+    monthlyRetainer: 5000,
+    retainerHours: 25,
+    billingCycle: 'monthly',
+    accountManager: 'Unassigned',
+    renewalDate: '2027-06-01',
+    notes: '',
+  });
+  assert.equal(countDatasetRecords(empty), 1);
+});
+
+import {
+  formatCurrency,
+  formatCurrencyExact,
+  getDefaultSectionsForRole,
+  getEffectiveAllowedSections,
+  isSectionAllowed,
+  sanitizeAllowedSections,
+} from './erpCalculations';
+
+test('Desi Muchads defaults to INR (₹) with Indian locale grouping and enforces per-section access control', async () => {
+  const { createEmptyDataset } = await import('../data/demoSeed');
+  const empty = createEmptyDataset('dm_owner');
+  assert.equal(empty.profile.agencyName, 'Desi Muchads');
+  assert.equal(empty.profile.currency, 'INR');
+  assert.equal(empty.profile.defaultTaxRate, 18);
+
+  // Default currency is INR with ₹ symbol and Indian lakhs grouping
+  const formattedDefault = formatCurrency(125000);
+  assert.ok(formattedDefault.includes('₹'), `Expected ₹ in "${formattedDefault}"`);
+  assert.ok(formattedDefault.includes('1,25,000'), `Expected 1,25,000 in "${formattedDefault}"`);
+
+  const formattedExact = formatCurrencyExact(125000.5, 'INR');
+  assert.ok(formattedExact.includes('₹'));
+  assert.ok(formattedExact.includes('1,25,000.50'));
+
+  // Granular section access control
+  assert.deepEqual(sanitizeAllowedSections(['crm', 'finance', 'crm', 'invalid_xyz' as never]), [
+    'crm',
+    'finance',
+  ]);
+
+  const customSections = getEffectiveAllowedSections('account_manager', ['crm', 'deliverables'], false);
+  assert.equal(isSectionAllowed('home', customSections), true);
+  assert.equal(isSectionAllowed('crm', customSections), true);
+  assert.equal(isSectionAllowed('deliverables', customSections), true);
+  assert.equal(isSectionAllowed('finance', customSections), false);
+  assert.equal(isSectionAllowed('admin', customSections), false);
+
+  // Role defaults when no custom sections are specified
+  const viewerSections = getDefaultSectionsForRole('client_viewer');
+  assert.deepEqual(viewerSections, ['portal', 'deliverables', 'helpdesk']);
+
+  // Admin / owner gets full access including admin panel
+  const adminSections = getEffectiveAllowedSections('owner', ['crm'], true);
+  assert.equal(isSectionAllowed('admin', adminSections), true);
+  assert.equal(isSectionAllowed('finance', adminSections), true);
 });
 

@@ -224,7 +224,7 @@ export function CrmPipelineView({
           monthlyRetainer: retainerNum,
           retainerHours: hoursNum,
           billingCycle: cCycle,
-          accountManager: sanitizeText(cManager, 100),
+          accountManager: sanitizeText(cManager, 100) || 'Unassigned',
           renewalDate: sanitizeText(cRenewal, 20),
           notes: sanitizeText(cNotes, BLUEPRINT_LIMITS.notesMax),
         });
@@ -241,7 +241,7 @@ export function CrmPipelineView({
           monthlyRetainer: retainerNum,
           retainerHours: hoursNum,
           billingCycle: cCycle,
-          accountManager: sanitizeText(cManager, 100),
+          accountManager: sanitizeText(cManager, 100) || 'Unassigned',
           renewalDate: sanitizeText(cRenewal, 20),
           notes: sanitizeText(cNotes, BLUEPRINT_LIMITS.notesMax),
         };
@@ -1006,7 +1006,7 @@ export function CrmPipelineView({
                 type="text"
                 value={cName}
                 onChange={(e) => setCName(e.target.value)}
-                placeholder="e.g., Solstice Audio"
+                placeholder="e.g., Acme Digital"
                 className="studio-input"
               />
             </div>

@@ -801,7 +801,7 @@ export function AiCopilotView({
                   Turn live ERP metrics into an executive client email
                 </h3>
                 <p className="mt-1 max-w-md text-xs text-[#5E5874]">
-                  Meridian pulls this client&apos;s actual ad spend, attributed revenue, ROAS,
+                  Desi Muchads pulls this client&apos;s actual ad spend, attributed revenue, ROAS,
                   deliverables, and retainer hours and drafts a board-ready recap.
                 </p>
               </div>

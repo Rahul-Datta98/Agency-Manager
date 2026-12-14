@@ -37,7 +37,7 @@ function getGenAIClient(): GoogleGenAI | null {
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'meridian-studio-erp',
+        'User-Agent': 'aistudio-build',
       },
     },
   });

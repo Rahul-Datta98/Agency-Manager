@@ -4,6 +4,7 @@ import {
   BarChart3,
   BookOpen,
   Briefcase,
+  CalendarDays,
   Check,
   Clock,
   FileSpreadsheet,
@@ -17,6 +18,7 @@ import {
   Receipt,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   Target,
   Users,
@@ -25,6 +27,7 @@ import {
 import type { CurrencyCode, NavSection, WorkspaceRoleType } from '../types/erp';
 import type { AgencySummaryKPIs } from '../utils/erpCalculations';
 import { formatCurrency } from '../utils/erpCalculations';
+import { DESI_MUCHADS_LOGO } from './LoginView';
 
 export type StudioThemeId = 'pop' | 'acid' | 'sunset';
 
@@ -51,12 +54,15 @@ interface OdooHomeViewProps {
     pendingLeaves: number;
     openTickets: number;
     knowledgeDocs: number;
+    calendarDueCount?: number;
   };
   studioTheme: StudioThemeId;
   onChangeTheme: (theme: StudioThemeId) => void;
   mrrGoal: number;
   onChangeMrrGoal: (nextGoal: number) => void;
   activeRole?: WorkspaceRoleType;
+  allowedSections?: Set<NavSection>;
+  canOpenAdmin?: boolean;
   onOpenApp: (section: NavSection) => void;
 }
 
@@ -76,6 +82,8 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   mrrGoal,
   onChangeMrrGoal,
   activeRole = 'owner',
+  allowedSections,
+  canOpenAdmin = false,
   onOpenApp,
 }) => {
   const [query, setQuery] = useState('');
@@ -92,11 +100,19 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
         iconBoxClass: 'bg-gradient-to-br from-[#7C3AED] to-[#FF5C35] text-[#D7FF40]',
       },
       {
+        id: 'calendar',
+        label: 'Calendar',
+        subtitle: 'Events, Posts & Work',
+        icon: CalendarDays,
+        iconBoxClass: 'bg-[#FF5C35] text-white',
+        badgeCount: counts.calendarDueCount,
+      },
+      {
         id: 'discuss',
         label: 'Discuss',
         subtitle: 'Channels & Chatter',
         icon: MessageSquare,
-        iconBoxClass: 'bg-[#FF5C35] text-white',
+        iconBoxClass: 'bg-[#F97316] text-white',
         badgeCount: counts.openActivities,
       },
       {
@@ -191,16 +207,30 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
         icon: Settings,
         iconBoxClass: 'bg-[#14121E] text-white',
       },
+      ...(canOpenAdmin
+        ? [
+            {
+              id: 'admin' as NavSection,
+              label: 'Admin Panel',
+              subtitle: 'Sections, Security & Audit',
+              icon: ShieldCheck,
+              iconBoxClass: 'bg-[#14121E] text-[#D7FF40]',
+            },
+          ]
+        : []),
     ],
-    [counts],
+    [counts, canOpenAdmin],
   );
 
   const visibleApps = useMemo(() => {
+    if (allowedSections) {
+      return apps.filter((a) => allowedSections.has(a.id));
+    }
     if (activeRole === 'client_viewer') {
       return apps.filter((a) => a.id === 'portal' || a.id === 'helpdesk');
     }
     return apps;
-  }, [apps, activeRole]);
+  }, [apps, activeRole, allowedSections]);
 
   const filteredApps = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -223,29 +253,38 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   };
 
   return (
-    <div className="min-h-[calc(100vh-56px)] studio-grid-bg px-4 py-6 sm:px-8 sm:py-8">
-      <div className="mx-auto max-w-6xl space-y-6">
+    <div className="min-h-[calc(100vh-56px)] studio-grid-bg px-3 pt-4 pb-24 sm:px-8 sm:py-8 md:pb-12">
+      <div className="mx-auto max-w-6xl space-y-5 sm:space-y-6">
         {/* Funky Editorial Agency Studio Masthead */}
         <section className="studio-card overflow-hidden">
           <div className="grid grid-cols-1 lg:grid-cols-12">
             {/* Left Identity + Monthly MRR Goal */}
-            <div className="p-6 sm:p-7 lg:col-span-7 flex flex-col justify-between gap-5 border-b-2 lg:border-b-0 lg:border-r-2 border-[#14121E] bg-white">
+            <div className="p-4 sm:p-7 lg:col-span-7 flex flex-col justify-between gap-4 sm:gap-5 border-b-2 lg:border-b-0 lg:border-r-2 border-[#14121E] bg-white">
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="inline-flex items-center gap-1.5 rounded-md border-2 border-[#14121E] bg-[var(--studio-pop)] px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]">
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Creative Agency OS
+                <div className="flex items-start gap-3.5">
+                  <div className="h-14 w-14 sm:h-16 sm:w-16 rounded-2xl border-2 border-[#14121E] bg-[#14121E] p-2 shadow-[3px_3px_0_#D7FF40] flex items-center justify-center shrink-0">
+                    <img
+                      src={DESI_MUCHADS_LOGO}
+                      alt="Desi Muchads Logo"
+                      className="w-full h-full object-contain"
+                    />
                   </div>
-                  <h1 className="mt-2.5 font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#14121E]">
-                    {agencyName}
-                  </h1>
-                  <p className="mt-1 text-sm text-[#58546B]">
-                    14 connected studio apps on Firebase Spark. Press{' '}
-                    <kbd className="rounded border-2 border-[#14121E] bg-[var(--studio-canvas)] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#14121E]">
-                      Ctrl+K
-                    </kbd>{' '}
-                    to jump anywhere.
-                  </p>
+                  <div>
+                    <div className="inline-flex items-center gap-1.5 rounded-md border-2 border-[#14121E] bg-[var(--studio-pop)] px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]">
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Creative Agency OS · {currency}
+                    </div>
+                    <h1 className="mt-2 font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#14121E]">
+                      {agencyName}
+                    </h1>
+                    <p className="mt-1 text-sm text-[#58546B]">
+                      {visibleApps.length} connected studio apps · Firebase Live Sync. Press{' '}
+                      <kbd className="rounded border-2 border-[#14121E] bg-[var(--studio-canvas)] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#14121E]">
+                        Ctrl+K
+                      </kbd>{' '}
+                      to jump anywhere.
+                    </p>
+                  </div>
                 </div>
 
                 {/* Live Studio Palette Switcher */}
@@ -340,16 +379,16 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenApp('crm')}
-                className="group p-5 text-left border-b-2 border-r-2 border-[#14121E] hover:bg-white transition"
+                className="group p-3.5 sm:p-5 text-left border-b-2 border-r-2 border-[#14121E] hover:bg-white transition"
               >
-                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
+                <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
                   Active MRR
                   <ArrowUpRight className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition" />
                 </div>
-                <div className="mt-2 font-mono text-xl sm:text-2xl font-bold tabular-nums text-[#14121E]">
+                <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold tabular-nums text-[#14121E]">
                   {formatCurrency(summary.activeRetainerMRR, currency)}
                 </div>
-                <div className="mt-1 text-xs font-medium text-[#58546B]">
+                <div className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs font-medium text-[#58546B]">
                   {summary.activeClientCount} retainer accounts
                 </div>
               </button>
@@ -357,16 +396,16 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenApp('campaigns')}
-                className="group p-5 text-left border-b-2 border-[#14121E] hover:bg-white transition"
+                className="group p-3.5 sm:p-5 text-left border-b-2 border-[#14121E] hover:bg-white transition"
               >
-                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
+                <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
                   Blended ROAS
                   <ArrowUpRight className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition" />
                 </div>
-                <div className="mt-2 font-mono text-xl sm:text-2xl font-bold tabular-nums text-[var(--studio-teal)]">
+                <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold tabular-nums text-[var(--studio-teal)]">
                   {summary.blendedROAS.toFixed(2)}x
                 </div>
-                <div className="mt-1 text-xs font-medium text-[#58546B]">
+                <div className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs font-medium text-[#58546B]">
                   {counts.activeCampaigns} live campaigns
                 </div>
               </button>
@@ -374,35 +413,35 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenApp('overview')}
-                className="group p-5 text-left border-r-2 border-[#14121E] hover:bg-white transition"
+                className="group p-3.5 sm:p-5 text-left border-r-2 border-[#14121E] hover:bg-white transition"
               >
-                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
+                <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
                   Gross Margin
                   <ArrowUpRight className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition" />
                 </div>
-                <div className="mt-2 font-mono text-xl sm:text-2xl font-bold tabular-nums text-[var(--studio-accent)]">
+                <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold tabular-nums text-[var(--studio-accent)]">
                   {activeRole === 'creative_media'
                     ? 'Restricted'
                     : `${summary.agencyGrossMarginPct.toFixed(1)}%`}
                 </div>
-                <div className="mt-1 text-xs font-medium text-[#58546B]">
-                  {summary.avgTeamUtilizationPct.toFixed(0)}% team utilization
+                <div className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs font-medium text-[#58546B]">
+                  {summary.avgTeamUtilizationPct.toFixed(0)}% utilization
                 </div>
               </button>
 
               <button
                 type="button"
                 onClick={() => onOpenApp('finance')}
-                className="group p-5 text-left hover:bg-white transition"
+                className="group p-3.5 sm:p-5 text-left hover:bg-white transition"
               >
-                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
+                <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
                   Receivables
                   <ArrowUpRight className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition" />
                 </div>
-                <div className="mt-2 font-mono text-xl sm:text-2xl font-bold tabular-nums text-[#14121E]">
+                <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold tabular-nums text-[#14121E]">
                   {formatCurrency(summary.outstandingReceivables, currency)}
                 </div>
-                <div className="mt-1 text-xs font-medium text-[#58546B]">
+                <div className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs font-medium text-[#58546B]">
                   {counts.overdueInvoices > 0 ? `${counts.overdueInvoices} overdue` : 'All current'}
                 </div>
               </button>
@@ -412,54 +451,86 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
 
         {/* Quick-Launch Bar + App Filter */}
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 text-xs font-extrabold uppercase tracking-wider text-[#58546B] mr-1">
+          <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto no-scrollbar pb-1 sm:pb-0">
+            <span className="inline-flex items-center gap-1 text-xs font-extrabold uppercase tracking-wider text-[#58546B] mr-1 shrink-0">
               <Zap className="h-3.5 w-3.5 text-[var(--studio-coral)]" />
-              Jump to:
+              Jump:
             </span>
-            <button
-              type="button"
-              onClick={() => onOpenApp('copilot')}
-              className="studio-btn-primary px-3 py-1.5 text-xs"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-[#D7FF40]" />
-              AI Copilot
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenApp('overview')}
-              className="studio-btn-pop px-3 py-1.5 text-xs"
-            >
-              Executive BI
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenApp('crm')}
-              className="studio-btn-outline px-3 py-1.5 text-xs"
-            >
-              Pipeline Board
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenApp('sales')}
-              className="studio-btn-outline px-3 py-1.5 text-xs"
-            >
-              Proposals &amp; Quotes
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenApp('time')}
-              className="studio-btn-outline px-3 py-1.5 text-xs"
-            >
-              Live Timer
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenApp('portal')}
-              className="studio-btn-outline px-3 py-1.5 text-xs"
-            >
-              Client Portal
-            </button>
+            {(!allowedSections || allowedSections.has('copilot')) && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('copilot')}
+                className="studio-btn-primary px-3 py-1.5 text-xs shrink-0"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[#D7FF40]" />
+                AI Copilot
+              </button>
+            )}
+            {(!allowedSections || allowedSections.has('calendar')) && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('calendar')}
+                className="studio-btn-pop px-3 py-1.5 text-xs shrink-0"
+              >
+                <CalendarDays className="h-3.5 w-3.5" />
+                Calendar
+              </button>
+            )}
+            {(!allowedSections || allowedSections.has('overview')) && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('overview')}
+                className="studio-btn-pop px-3 py-1.5 text-xs shrink-0"
+              >
+                Executive BI
+              </button>
+            )}
+            {(!allowedSections || allowedSections.has('crm')) && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('crm')}
+                className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
+              >
+                Pipeline Board
+              </button>
+            )}
+            {(!allowedSections || allowedSections.has('sales')) && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('sales')}
+                className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
+              >
+                Proposals &amp; Quotes
+              </button>
+            )}
+            {(!allowedSections || allowedSections.has('time')) && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('time')}
+                className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
+              >
+                Live Timer
+              </button>
+            )}
+            {(!allowedSections || allowedSections.has('portal')) && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('portal')}
+                className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
+              >
+                Client Portal
+              </button>
+            )}
+            {canOpenAdmin && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('admin')}
+                className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-[#6D3BFF]" />
+                Admin Panel
+              </button>
+            )}
           </div>
 
           <div className="relative w-full md:w-72">
@@ -468,15 +539,15 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter 14 studio apps..."
+              placeholder={`Filter ${visibleApps.length} studio apps...`}
               aria-label="Filter applications"
               className="studio-input !pl-10 !py-2"
             />
           </div>
         </div>
 
-        {/* Funky Tactile 13-App Studio Grid */}
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+        {/* Funky Tactile App Studio Grid */}
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
           {filteredApps.map((app) => {
             const Icon = app.icon;
             return (
@@ -484,13 +555,13 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
                 key={app.id}
                 type="button"
                 onClick={() => onOpenApp(app.id)}
-                className="group relative flex flex-col items-start rounded-2xl border-2 border-[#14121E] bg-white p-4 text-left shadow-[4px_4px_0_#14121E] transition-all duration-150 hover:-translate-x-0.5 hover:-translate-y-1 hover:bg-[var(--studio-soft)] hover:shadow-[6px_6px_0_#14121E] active:translate-x-0.5 active:translate-y-0.5 active:shadow-none focus:outline-none focus:ring-2 focus:ring-[var(--studio-accent)]"
+                className="group relative flex flex-col items-start rounded-2xl border-2 border-[#14121E] bg-white p-3.5 sm:p-4 text-left shadow-[3px_3px_0_#14121E] sm:shadow-[4px_4px_0_#14121E] transition-all duration-150 hover:-translate-x-0.5 hover:-translate-y-1 hover:bg-[var(--studio-soft)] hover:shadow-[6px_6px_0_#14121E] active:translate-x-0.5 active:translate-y-0.5 active:shadow-none focus:outline-none focus:ring-2 focus:ring-[var(--studio-accent)]"
               >
                 <div className="flex w-full items-start justify-between gap-2">
                   <div
-                    className={`flex h-12 w-12 items-center justify-center rounded-xl border-2 border-[#14121E] shadow-[2px_2px_0_#14121E] transition-transform duration-150 group-hover:rotate-[-4deg] ${app.iconBoxClass}`}
+                    className={`flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-xl border-2 border-[#14121E] shadow-[2px_2px_0_#14121E] transition-transform duration-150 group-hover:rotate-[-4deg] ${app.iconBoxClass}`}
                   >
-                    <Icon className="h-6 w-6" />
+                    <Icon className="h-5 w-5 sm:h-6 sm:w-6" />
                   </div>
                   {typeof app.badgeCount === 'number' && app.badgeCount > 0 && (
                     <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-md border-2 border-[#14121E] bg-[var(--studio-pop)] px-1.5 font-mono text-xs font-extrabold tabular-nums text-[#14121E]">
@@ -498,10 +569,12 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
                     </span>
                   )}
                 </div>
-                <span className="mt-3.5 font-display text-base font-extrabold tracking-tight text-[#14121E]">
+                <span className="mt-3 font-display text-sm sm:text-base font-extrabold tracking-tight text-[#14121E]">
                   {app.label}
                 </span>
-                <span className="mt-0.5 text-xs font-medium text-[#58546B]">{app.subtitle}</span>
+                <span className="mt-0.5 text-[11px] sm:text-xs font-medium text-[#58546B] line-clamp-1">
+                  {app.subtitle}
+                </span>
               </button>
             );
           })}

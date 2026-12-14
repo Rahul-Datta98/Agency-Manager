@@ -16,6 +16,7 @@ import { db, handleFirestoreError, OperationType } from './firebase';
 import { createEmptyDataset, type ErpDataset } from '../data/demoSeed';
 import type {
   AutomationFlow,
+  CalendarEvent,
   Campaign,
   ChatterLog,
   Client,
@@ -30,12 +31,16 @@ import type {
   MediaPlanRow,
   QuotaCounters,
   Quotation,
+  StudioThemeId,
   TeamMember,
   TimeEntry,
   UserProfile,
   UtmLink,
+  WorkspaceAccess,
   WorkspaceRole,
+  WorkspaceSettings,
 } from '../types/erp';
+import { buildWorkspaceAccessId, isValidEmailAddress, normalizeEmail } from '../utils/erpCalculations';
 
 const MAX_DOCS_PER_COLLECTION = 100;
 
@@ -57,7 +62,8 @@ export type CollectionKey =
   | 'workspaceRoles'
   | 'utmLinks'
   | 'creativeAssets'
-  | 'mediaPlans';
+  | 'mediaPlans'
+  | 'calendarEvents';
 
 export const ALL_COLLECTIONS: CollectionKey[] = [
   'clients',
@@ -78,65 +84,183 @@ export const ALL_COLLECTIONS: CollectionKey[] = [
   'utmLinks',
   'creativeAssets',
   'mediaPlans',
+  'calendarEvents',
 ];
 
-export async function loadWorkspaceFromFirestore(
-  uid: string,
+export interface LoadedWorkspaceResult {
+  dataset: ErpDataset;
+  settings: WorkspaceSettings;
+}
+
+const VALID_THEMES: StudioThemeId[] = ['pop', 'acid', 'sunset'];
+
+function coerceTheme(val: unknown): StudioThemeId {
+  return VALID_THEMES.includes(val as StudioThemeId) ? (val as StudioThemeId) : 'pop';
+}
+
+export async function fetchAccessibleWorkspaces(
   email: string,
-  displayName: string,
   onQuota: (delta: Partial<QuotaCounters>) => void,
-): Promise<ErpDataset> {
-  const userRef = doc(db, 'users', uid);
-  let profile: UserProfile;
+): Promise<WorkspaceAccess[]> {
+  const emailLower = normalizeEmail(email);
+  if (!isValidEmailAddress(emailLower)) return [];
 
   try {
-    const userSnap = await getDoc(userRef);
+    const q = query(
+      collection(db, 'workspaceAccess'),
+      where('memberEmail', '==', emailLower),
+      limit(25),
+    );
+    const snap = await getDocs(q);
+    onQuota({ reads: Math.max(1, snap.size) });
+    return snap.docs
+      .map((docSnap) => {
+        const raw = docSnap.data();
+        return {
+          id: docSnap.id,
+          ownerId: String(raw.ownerId ?? ''),
+          memberEmail: String(raw.memberEmail ?? ''),
+          memberName: String(raw.memberName ?? ''),
+          role: (raw.role ?? 'client_viewer') as WorkspaceAccess['role'],
+          assignedClientIds: Array.isArray(raw.assignedClientIds)
+            ? raw.assignedClientIds.map(String)
+            : [],
+          allowedSections: Array.isArray(raw.allowedSections)
+            ? (raw.allowedSections.map(String) as WorkspaceAccess['allowedSections'])
+            : undefined,
+          status: (raw.status ?? 'invited') as WorkspaceAccess['status'],
+          agencyName: String(raw.agencyName ?? 'Desi Muchads'),
+        };
+      })
+      .filter((m) => m.status !== 'revoked' && m.ownerId.length > 0);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'workspaceAccess');
+  }
+}
+
+export async function loadWorkspaceFromFirestore(
+  workspaceOwnerId: string,
+  callerUid: string,
+  callerEmail: string,
+  callerDisplayName: string,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<LoadedWorkspaceResult> {
+  const isOwnWorkspace = workspaceOwnerId === callerUid;
+  const safeCallerEmail =
+    callerEmail && callerEmail.trim().length >= 3 ? callerEmail.trim() : 'owner@agency.local';
+  const safeCallerName =
+    callerDisplayName && callerDisplayName.trim().length >= 1
+      ? callerDisplayName.trim().slice(0, 100)
+      : 'Agency Owner';
+
+  let profile: UserProfile = {
+    id: workspaceOwnerId,
+    displayName: safeCallerName,
+    email: safeCallerEmail,
+    agencyName: 'Desi Muchads',
+    currency: 'INR',
+    defaultTaxRate: 18,
+    targetUtilization: 78,
+    seededDemo: false,
+  };
+
+  // 1. Load private user profile ONLY for the caller's own UID (strict PII isolation)
+  if (isOwnWorkspace) {
+    const userRef = doc(db, 'users', callerUid);
+    try {
+      const userSnap = await getDoc(userRef);
+      onQuota({ reads: 1 });
+      if (userSnap.exists()) {
+        const d = userSnap.data();
+        profile = {
+          id: callerUid,
+          displayName: String(d.displayName ?? safeCallerName),
+          email: String(d.email ?? safeCallerEmail),
+          agencyName: String(d.agencyName ?? 'Desi Muchads'),
+          currency: (d.currency ?? 'INR') as UserProfile['currency'],
+          defaultTaxRate: Number(d.defaultTaxRate ?? 18),
+          targetUtilization: Number(d.targetUtilization ?? 78),
+          seededDemo: Boolean(d.seededDemo),
+        };
+      } else {
+        await setDoc(userRef, {
+          displayName: profile.displayName,
+          email: profile.email,
+          agencyName: profile.agencyName,
+          currency: profile.currency,
+          defaultTaxRate: profile.defaultTaxRate,
+          targetUtilization: profile.targetUtilization,
+          seededDemo: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        onQuota({ writes: 1 });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `users/${callerUid}`);
+    }
+  }
+
+  // 2. Load shared non-PII workspaceSettings/{workspaceOwnerId}
+  let settings: WorkspaceSettings = {
+    ownerId: workspaceOwnerId,
+    agencyName: profile.agencyName,
+    currency: profile.currency,
+    defaultTaxRate: profile.defaultTaxRate,
+    targetUtilization: profile.targetUtilization,
+    mrrGoal: 500000,
+    studioTheme: 'pop',
+  };
+
+  const settingsRef = doc(db, 'workspaceSettings', workspaceOwnerId);
+  try {
+    const settingsSnap = await getDoc(settingsRef);
     onQuota({ reads: 1 });
-    if (userSnap.exists()) {
-      const d = userSnap.data();
-      profile = {
-        id: uid,
-        displayName: String(d.displayName ?? displayName),
-        email: String(d.email ?? email),
-        agencyName: String(d.agencyName ?? 'My Marketing Agency'),
-        currency: (d.currency ?? 'USD') as UserProfile['currency'],
-        defaultTaxRate: Number(d.defaultTaxRate ?? 8.5),
-        targetUtilization: Number(d.targetUtilization ?? 78),
-        seededDemo: Boolean(d.seededDemo),
+    if (settingsSnap.exists()) {
+      const s = settingsSnap.data();
+      settings = {
+        ownerId: workspaceOwnerId,
+        agencyName: String(s.agencyName ?? profile.agencyName),
+        currency: (s.currency ?? profile.currency) as UserProfile['currency'],
+        defaultTaxRate: Number(s.defaultTaxRate ?? profile.defaultTaxRate),
+        targetUtilization: Number(s.targetUtilization ?? profile.targetUtilization),
+        mrrGoal: Number(s.mrrGoal ?? 0),
+        studioTheme: coerceTheme(s.studioTheme),
       };
-    } else {
       profile = {
-        id: uid,
-        displayName: displayName || 'Agency Owner',
-        email: email || '',
-        agencyName: 'My Marketing Agency',
-        currency: 'USD',
-        defaultTaxRate: 8.5,
-        targetUtilization: 78,
-        seededDemo: false,
+        ...profile,
+        agencyName: settings.agencyName,
+        currency: settings.currency,
+        defaultTaxRate: settings.defaultTaxRate,
+        targetUtilization: settings.targetUtilization,
       };
-      await setDoc(userRef, {
-        displayName: profile.displayName,
-        email: profile.email,
-        agencyName: profile.agencyName,
-        currency: profile.currency,
-        defaultTaxRate: profile.defaultTaxRate,
-        targetUtilization: profile.targetUtilization,
-        seededDemo: false,
+    } else if (isOwnWorkspace) {
+      await setDoc(settingsRef, {
+        ownerId: workspaceOwnerId,
+        agencyName: settings.agencyName,
+        currency: settings.currency,
+        defaultTaxRate: settings.defaultTaxRate,
+        targetUtilization: settings.targetUtilization,
+        mrrGoal: settings.mrrGoal,
+        studioTheme: settings.studioTheme,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       onQuota({ writes: 1 });
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+    // Non-fatal fallback for shared workspaces whose owner hasn't saved workspaceSettings yet
+    if (isOwnWorkspace) {
+      handleFirestoreError(error, OperationType.GET, `workspaceSettings/${workspaceOwnerId}`);
+    }
   }
 
+  // 3. Load all 18 ERP collections scoped to workspaceOwnerId
   const fetchCollection = async <T extends { id: string }>(colName: CollectionKey): Promise<T[]> => {
     try {
       const q = query(
         collection(db, colName),
-        where('ownerId', '==', uid),
+        where('ownerId', '==', workspaceOwnerId),
         limit(MAX_DOCS_PER_COLLECTION),
       );
       const snap = await getDocs(q);
@@ -170,6 +294,7 @@ export async function loadWorkspaceFromFirestore(
     utmLinks,
     creativeAssets,
     mediaPlans,
+    calendarEvents,
   ] = await Promise.all([
     fetchCollection<Client>('clients'),
     fetchCollection<Deal>('deals'),
@@ -189,28 +314,33 @@ export async function loadWorkspaceFromFirestore(
     fetchCollection<UtmLink>('utmLinks'),
     fetchCollection<CreativeAsset>('creativeAssets'),
     fetchCollection<MediaPlanRow>('mediaPlans'),
+    fetchCollection<CalendarEvent>('calendarEvents'),
   ]);
 
   return {
-    profile,
-    clients,
-    deals,
-    quotations,
-    campaigns,
-    automations,
-    tasks,
-    teamMembers,
-    leaveRequests,
-    timeEntries,
-    invoices,
-    expenses,
-    tickets,
-    knowledgeDocs,
-    chatterLogs,
-    workspaceRoles,
-    utmLinks,
-    creativeAssets,
-    mediaPlans,
+    settings,
+    dataset: {
+      profile,
+      clients,
+      deals,
+      quotations,
+      campaigns,
+      automations,
+      tasks,
+      teamMembers,
+      leaveRequests,
+      timeEntries,
+      invoices,
+      expenses,
+      tickets,
+      knowledgeDocs,
+      chatterLogs,
+      workspaceRoles,
+      utmLinks,
+      creativeAssets,
+      mediaPlans,
+      calendarEvents,
+    },
   };
 }
 
@@ -278,9 +408,308 @@ export async function updateUserProfileInFirestore(
   }
 }
 
-export async function clearWorkspaceInFirestore(
+export async function saveWorkspaceSettingsInFirestore(
+  workspaceOwnerId: string,
+  fullSettings: WorkspaceSettings,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<void> {
+  const settingsRef = doc(db, 'workspaceSettings', workspaceOwnerId);
+  try {
+    const snap = await getDoc(settingsRef);
+    onQuota({ reads: 1 });
+    if (snap.exists()) {
+      await updateDoc(settingsRef, {
+        agencyName: fullSettings.agencyName.trim().slice(0, 120) || 'Desi Muchads',
+        currency: fullSettings.currency,
+        defaultTaxRate: Math.max(0, Math.min(50, Number(fullSettings.defaultTaxRate) || 0)),
+        targetUtilization: Math.max(0, Math.min(100, Number(fullSettings.targetUtilization) || 78)),
+        mrrGoal: Math.max(0, Math.min(100000000, Number(fullSettings.mrrGoal) || 0)),
+        studioTheme: coerceTheme(fullSettings.studioTheme),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(settingsRef, {
+        ownerId: workspaceOwnerId,
+        agencyName: fullSettings.agencyName.trim().slice(0, 120) || 'Desi Muchads',
+        currency: fullSettings.currency,
+        defaultTaxRate: Math.max(0, Math.min(50, Number(fullSettings.defaultTaxRate) || 0)),
+        targetUtilization: Math.max(0, Math.min(100, Number(fullSettings.targetUtilization) || 78)),
+        mrrGoal: Math.max(0, Math.min(100000000, Number(fullSettings.mrrGoal) || 0)),
+        studioTheme: coerceTheme(fullSettings.studioTheme),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    onQuota({ writes: 1 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `workspaceSettings/${workspaceOwnerId}`);
+  }
+}
+
+export async function createWorkspaceRoleWithAccess(
+  workspaceOwnerId: string,
+  agencyName: string,
+  roleRecord: WorkspaceRole,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<void> {
+  const emailLower = normalizeEmail(roleRecord.email);
+  const accessId = buildWorkspaceAccessId(workspaceOwnerId, emailLower);
+  const batch = writeBatch(db);
+
+  const { id, allowedSections, ...roleFields } = roleRecord;
+  const safeSections = Array.isArray(allowedSections) ? allowedSections.slice(0, 16) : undefined;
+  batch.set(doc(db, 'workspaceRoles', id), {
+    ...roleFields,
+    ...(safeSections ? { allowedSections: safeSections } : {}),
+    ownerId: workspaceOwnerId,
+    email: emailLower,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  if (isValidEmailAddress(emailLower)) {
+    batch.set(doc(db, 'workspaceAccess', accessId), {
+      ownerId: workspaceOwnerId,
+      memberEmail: emailLower,
+      memberName: roleRecord.name.trim().slice(0, 120) || 'Team Member',
+      role: roleRecord.role,
+      assignedClientIds: roleRecord.assignedClientIds.slice(0, 25),
+      ...(safeSections ? { allowedSections: safeSections } : {}),
+      status: roleRecord.status,
+      agencyName: agencyName.trim().slice(0, 120) || 'Desi Muchads',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+    onQuota({ writes: 2 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `workspaceRoles/${id}`);
+  }
+}
+
+export async function updateWorkspaceRoleWithAccess(
+  workspaceOwnerId: string,
+  agencyName: string,
+  existingRole: WorkspaceRole,
+  patch: Partial<WorkspaceRole>,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<void> {
+  const nextEmail = normalizeEmail(patch.email ?? existingRole.email);
+  const prevEmail = normalizeEmail(existingRole.email);
+  const nextName = (patch.name ?? existingRole.name).trim().slice(0, 120) || 'Team Member';
+  const nextRole = patch.role ?? existingRole.role;
+  const nextAssigned = (patch.assignedClientIds ?? existingRole.assignedClientIds).slice(0, 25);
+  const nextSections = (patch.allowedSections ?? existingRole.allowedSections)?.slice(0, 16);
+  const nextStatus = patch.status ?? existingRole.status;
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'workspaceRoles', existingRole.id), {
+    ...patch,
+    ...(patch.email !== undefined ? { email: nextEmail } : {}),
+    ...(patch.allowedSections !== undefined ? { allowedSections: nextSections ?? [] } : {}),
+    updatedAt: serverTimestamp(),
+  });
+
+  const nextAccessId = buildWorkspaceAccessId(workspaceOwnerId, nextEmail);
+  const prevAccessId = buildWorkspaceAccessId(workspaceOwnerId, prevEmail);
+
+  if (prevEmail !== nextEmail && isValidEmailAddress(prevEmail)) {
+    batch.delete(doc(db, 'workspaceAccess', prevAccessId));
+  }
+
+  if (isValidEmailAddress(nextEmail)) {
+    const accessRef = doc(db, 'workspaceAccess', nextAccessId);
+    const existingAccess = await getDoc(accessRef);
+    onQuota({ reads: 1 });
+    if (existingAccess.exists()) {
+      batch.update(accessRef, {
+        memberName: nextName,
+        role: nextRole,
+        assignedClientIds: nextAssigned,
+        ...(nextSections !== undefined ? { allowedSections: nextSections } : {}),
+        status: nextStatus,
+        agencyName: agencyName.trim().slice(0, 120) || 'Desi Muchads',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(accessRef, {
+        ownerId: workspaceOwnerId,
+        memberEmail: nextEmail,
+        memberName: nextName,
+        role: nextRole,
+        assignedClientIds: nextAssigned,
+        ...(nextSections !== undefined ? { allowedSections: nextSections } : {}),
+        status: nextStatus,
+        agencyName: agencyName.trim().slice(0, 120) || 'Desi Muchads',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  try {
+    await batch.commit();
+    onQuota({ writes: 2 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workspaceRoles/${existingRole.id}`);
+  }
+}
+
+export async function deleteWorkspaceRoleWithAccess(
+  workspaceOwnerId: string,
+  roleId: string,
+  memberEmail: string,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<void> {
+  const emailLower = normalizeEmail(memberEmail);
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'workspaceRoles', roleId));
+  if (isValidEmailAddress(emailLower)) {
+    batch.delete(doc(db, 'workspaceAccess', buildWorkspaceAccessId(workspaceOwnerId, emailLower)));
+  }
+
+  try {
+    await batch.commit();
+    onQuota({ deletes: 2 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `workspaceRoles/${roleId}`);
+  }
+}
+
+export async function syncLocalWorkspaceToFirestore(
   uid: string,
+  localData: ErpDataset,
+  mrrGoal: number,
+  studioTheme: StudioThemeId,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<ErpDataset> {
+  // Re-scope all records to the authenticated owner UID
+  const scoped: ErpDataset = {
+    profile: { ...localData.profile, id: uid, seededDemo: false },
+    clients: localData.clients.map((r) => ({ ...r, ownerId: uid })),
+    deals: localData.deals.map((r) => ({ ...r, ownerId: uid })),
+    quotations: localData.quotations.map((r) => ({ ...r, ownerId: uid })),
+    campaigns: localData.campaigns.map((r) => ({ ...r, ownerId: uid })),
+    automations: localData.automations.map((r) => ({ ...r, ownerId: uid })),
+    tasks: localData.tasks.map((r) => ({ ...r, ownerId: uid })),
+    teamMembers: localData.teamMembers.map((r) => ({ ...r, ownerId: uid })),
+    leaveRequests: localData.leaveRequests.map((r) => ({ ...r, ownerId: uid })),
+    timeEntries: localData.timeEntries.map((r) => ({ ...r, ownerId: uid })),
+    invoices: localData.invoices.map((r) => ({ ...r, ownerId: uid })),
+    expenses: localData.expenses.map((r) => ({ ...r, ownerId: uid })),
+    tickets: localData.tickets.map((r) => ({ ...r, ownerId: uid })),
+    knowledgeDocs: localData.knowledgeDocs.map((r) => ({ ...r, ownerId: uid })),
+    chatterLogs: localData.chatterLogs.map((r) => ({ ...r, ownerId: uid })),
+    workspaceRoles: localData.workspaceRoles.map((r) => ({
+      ...r,
+      ownerId: uid,
+      email: normalizeEmail(r.email),
+    })),
+    utmLinks: localData.utmLinks.map((r) => ({ ...r, ownerId: uid })),
+    creativeAssets: localData.creativeAssets.map((r) => ({ ...r, ownerId: uid })),
+    mediaPlans: localData.mediaPlans.map((r) => ({ ...r, ownerId: uid })),
+    calendarEvents: (localData.calendarEvents ?? []).map((r) => ({ ...r, ownerId: uid })),
+  };
+
+  // Ordered so clients & teamMembers commit first (satisfying relational rules)
+  const orderedOps: { col: string; id: string; data: Record<string, unknown> }[] = [];
+  const pushCol = <T extends { id: string }>(col: CollectionKey, items: T[]) => {
+    for (const item of items) {
+      const { id, ...fields } = item;
+      orderedOps.push({
+        col,
+        id,
+        data: {
+          ...fields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  };
+
+  pushCol('clients', scoped.clients);
+  pushCol('teamMembers', scoped.teamMembers);
+  pushCol('deals', scoped.deals);
+  pushCol('quotations', scoped.quotations);
+  pushCol('campaigns', scoped.campaigns);
+  pushCol('automations', scoped.automations);
+  pushCol('tasks', scoped.tasks);
+  pushCol('leaveRequests', scoped.leaveRequests);
+  pushCol('timeEntries', scoped.timeEntries);
+  pushCol('invoices', scoped.invoices);
+  pushCol('expenses', scoped.expenses);
+  pushCol('tickets', scoped.tickets);
+  pushCol('knowledgeDocs', scoped.knowledgeDocs);
+  pushCol('chatterLogs', scoped.chatterLogs);
+  pushCol('workspaceRoles', scoped.workspaceRoles);
+  pushCol('utmLinks', scoped.utmLinks);
+  pushCol('creativeAssets', scoped.creativeAssets);
+  pushCol('mediaPlans', scoped.mediaPlans);
+  pushCol('calendarEvents', scoped.calendarEvents);
+
+  for (const roleRec of scoped.workspaceRoles) {
+    if (isValidEmailAddress(roleRec.email)) {
+      orderedOps.push({
+        col: 'workspaceAccess',
+        id: buildWorkspaceAccessId(uid, roleRec.email),
+        data: {
+          ownerId: uid,
+          memberEmail: roleRec.email,
+          memberName: roleRec.name.trim().slice(0, 120) || 'Team Member',
+          role: roleRec.role,
+          assignedClientIds: roleRec.assignedClientIds.slice(0, 25),
+          ...(Array.isArray(roleRec.allowedSections) && roleRec.allowedSections.length > 0
+            ? { allowedSections: roleRec.allowedSections.slice(0, 16) }
+            : {}),
+          status: roleRec.status,
+          agencyName: scoped.profile.agencyName.trim().slice(0, 120) || 'Desi Muchads',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+
+  const CHUNK_SIZE = 350;
+  for (let i = 0; i < orderedOps.length; i += CHUNK_SIZE) {
+    const chunk = orderedOps.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      batch.set(doc(db, op.col, op.id), op.data);
+    }
+    try {
+      await batch.commit();
+      onQuota({ writes: chunk.length });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'batch_sync_local');
+    }
+  }
+
+  await saveWorkspaceSettingsInFirestore(
+    uid,
+    {
+      ownerId: uid,
+      agencyName: scoped.profile.agencyName,
+      currency: scoped.profile.currency,
+      defaultTaxRate: scoped.profile.defaultTaxRate,
+      targetUtilization: scoped.profile.targetUtilization,
+      mrrGoal,
+      studioTheme,
+    },
+    onQuota,
+  );
+
+  return scoped;
+}
+
+export async function clearWorkspaceInFirestore(
+  workspaceOwnerId: string,
   profile: UserProfile,
+  isOwnWorkspace: boolean,
   onQuota: (delta: Partial<QuotaCounters>) => void,
 ): Promise<ErpDataset> {
   const docRefsToDelete: ReturnType<typeof doc>[] = [];
@@ -288,7 +717,7 @@ export async function clearWorkspaceInFirestore(
 
   for (const colName of ALL_COLLECTIONS) {
     try {
-      const q = query(collection(db, colName), where('ownerId', '==', uid));
+      const q = query(collection(db, colName), where('ownerId', '==', workspaceOwnerId));
       const snap = await getDocs(q);
       totalReads += Math.max(1, snap.size);
       snap.forEach((docSnap) => {
@@ -297,6 +726,21 @@ export async function clearWorkspaceInFirestore(
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, colName);
     }
+  }
+
+  // Also clear workspaceAccess invites owned by this workspace
+  try {
+    const accessQ = query(
+      collection(db, 'workspaceAccess'),
+      where('ownerId', '==', workspaceOwnerId),
+    );
+    const accessSnap = await getDocs(accessQ);
+    totalReads += Math.max(1, accessSnap.size);
+    accessSnap.forEach((docSnap) => {
+      docRefsToDelete.push(docSnap.ref);
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'workspaceAccess');
   }
 
   onQuota({ reads: totalReads });
@@ -316,17 +760,19 @@ export async function clearWorkspaceInFirestore(
     }
   }
 
-  try {
-    await updateDoc(doc(db, 'users', uid), {
-      seededDemo: false,
-      updatedAt: serverTimestamp(),
-    });
-    onQuota({ writes: 1 });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  if (isOwnWorkspace) {
+    try {
+      await updateDoc(doc(db, 'users', workspaceOwnerId), {
+        seededDemo: false,
+        updatedAt: serverTimestamp(),
+      });
+      onQuota({ writes: 1 });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${workspaceOwnerId}`);
+    }
   }
 
-  return createEmptyDataset(uid, {
+  return createEmptyDataset(workspaceOwnerId, {
     displayName: profile.displayName,
     email: profile.email,
     agencyName: profile.agencyName,

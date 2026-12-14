@@ -8,7 +8,7 @@
         "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "email": { "type": "string", "format": "email", "maxLength": 160 },
         "agencyName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "CAD", "AUD"] },
+        "currency": { "type": "string", "enum": ["INR", "USD", "EUR", "GBP", "CAD", "AUD"] },
         "defaultTaxRate": { "type": "number" },
         "targetUtilization": { "type": "number" },
         "seededDemo": { "type": "boolean" },
@@ -16,6 +16,41 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["displayName", "email", "agencyName", "currency", "defaultTaxRate", "targetUtilization", "seededDemo", "createdAt", "updatedAt"]
+    },
+    "WorkspaceSettings": {
+      "title": "WorkspaceSettings",
+      "description": "Shared non-PII workspace configuration including agency name, currency, MRR goal, and studio theme.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agencyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "currency": { "type": "string", "enum": ["INR", "USD", "EUR", "GBP", "CAD", "AUD"] },
+        "defaultTaxRate": { "type": "number" },
+        "targetUtilization": { "type": "number" },
+        "mrrGoal": { "type": "number" },
+        "studioTheme": { "type": "string", "enum": ["pop", "acid", "sunset"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "agencyName", "currency", "defaultTaxRate", "targetUtilization", "mrrGoal", "studioTheme", "createdAt", "updatedAt"]
+    },
+    "WorkspaceAccess": {
+      "title": "WorkspaceAccess",
+      "description": "Deterministic team membership gate (ownerId__memberEmailLower) authorizing invited teammates across workspace collections.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "account_manager", "creative_media", "client_viewer"] },
+        "assignedClientIds": { "type": "array" },
+        "allowedSections": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "invited", "revoked"] },
+        "agencyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberEmail", "memberName", "role", "assignedClientIds", "status", "agencyName", "createdAt", "updatedAt"]
     },
     "Client": {
       "title": "Client",
@@ -32,7 +67,7 @@
         "monthlyRetainer": { "type": "number" },
         "retainerHours": { "type": "number" },
         "billingCycle": { "type": "string", "enum": ["monthly", "quarterly", "project"] },
-        "accountManager": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "accountManager": { "type": "string", "minLength": 0, "maxLength": 100 },
         "renewalDate": { "type": "string", "maxLength": 20 },
         "notes": { "type": "string", "maxLength": 1000 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -322,6 +357,7 @@
         "email": { "type": "string", "minLength": 3, "maxLength": 160 },
         "role": { "type": "string", "enum": ["owner", "account_manager", "creative_media", "client_viewer"] },
         "assignedClientIds": { "type": "array" },
+        "allowedSections": { "type": "array" },
         "status": { "type": "string", "enum": ["active", "invited", "revoked"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -392,12 +428,44 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "clientId", "clientName", "quarter", "channel", "month1Budget", "month2Budget", "month3Budget", "actualSpend", "targetRoas", "notes", "createdAt", "updatedAt"]
+    },
+    "CalendarEvent": {
+      "title": "CalendarEvent",
+      "description": "Google-Calendar-style studio schedule item for agency events, social posts, and timed work details.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["event", "post", "work"] },
+        "date": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "startTime": { "type": "string", "maxLength": 10 },
+        "endTime": { "type": "string", "maxLength": 10 },
+        "platform": { "type": "string", "maxLength": 40 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "maxLength": 120 },
+        "assignee": { "type": "string", "maxLength": 100 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "status": { "type": "string", "enum": ["scheduled", "in_progress", "completed", "missed"] },
+        "location": { "type": "string", "maxLength": 240 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "category", "date", "startTime", "endTime", "platform", "clientId", "clientName", "assignee", "priority", "status", "location", "notes", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private agency owner profile and ERP configuration isolated to the owning UID."
+    },
+    "/workspaceSettings/{ownerId}": {
+      "schema": { "$ref": "#/entities/WorkspaceSettings" },
+      "description": "Shared non-PII workspace defaults, MRR goal, and studio theme readable by active team members."
+    },
+    "/workspaceAccess/{accessId}": {
+      "schema": { "$ref": "#/entities/WorkspaceAccess" },
+      "description": "Deterministic RBAC team access membership records (ownerId__memberEmailLower)."
     },
     "/clients/{clientId}": {
       "schema": { "$ref": "#/entities/Client" },
@@ -470,6 +538,10 @@
     "/mediaPlans/{planId}": {
       "schema": { "$ref": "#/entities/MediaPlanRow" },
       "description": "Quarterly channel media plan budgets and variance tracking scoped by ownerId."
+    },
+    "/calendarEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/CalendarEvent" },
+      "description": "Studio calendar events, social media posts, and timed work schedules scoped by ownerId."
     }
   }
 }

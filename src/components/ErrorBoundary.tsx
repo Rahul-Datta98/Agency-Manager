@@ -20,7 +20,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   }
 
   componentDidCatch(error: Error): void {
-    console.error('Meridian ERP ErrorBoundary:', error);
+    console.error('Desi Muchads ERP ErrorBoundary:', error);
   }
 
   render() {
@@ -43,7 +43,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
               <h1 className="text-lg font-semibold text-slate-900">Something went wrong</h1>
             </div>
             <p className="text-sm text-slate-600 leading-relaxed mb-4">
-              Meridian ERP encountered an error while syncing or rendering workspace data.
+              Desi Muchads ERP encountered an error while syncing or rendering workspace data.
             </p>
             <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs font-mono text-slate-700 break-words mb-6">
               {displayDetail}

@@ -3,32 +3,52 @@ import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebas
 import {
   AlertTriangle,
   Bell,
+  Briefcase,
+  CalendarDays,
   CheckCircle2,
   Database,
+  FolderKanban,
   LayoutGrid,
   LogIn,
   LogOut,
   MessageSquare,
   Palette,
+  Receipt,
   RefreshCw,
   Search,
+  Settings,
   Shield,
+  ShieldCheck,
   Sparkles,
+  Users,
   X,
 } from 'lucide-react';
-import { auth, googleProvider } from './lib/firebase';
+import {
+  auth,
+  googleProvider,
+  registerWithEmailPassword,
+  requestEmailPasswordReset,
+  signInWithEmailPassword,
+} from './lib/firebase';
 import {
   clearWorkspaceInFirestore,
   createFirestoreRecord,
+  createWorkspaceRoleWithAccess,
   deleteFirestoreRecord,
+  deleteWorkspaceRoleWithAccess,
+  fetchAccessibleWorkspaces,
   loadWorkspaceFromFirestore,
+  saveWorkspaceSettingsInFirestore,
+  syncLocalWorkspaceToFirestore,
   updateFirestoreRecord,
   updateUserProfileInFirestore,
+  updateWorkspaceRoleWithAccess,
 } from './lib/erpStore';
 import { createEmptyDataset, type ErpDataset } from './data/demoSeed';
 import type {
   AutomationFlow,
   AutomationStatus,
+  CalendarEvent,
   Campaign,
   ChatterLog,
   Client,
@@ -47,11 +67,13 @@ import type {
   QuotaCounters,
   Quotation,
   QuotationStatus,
+  StudioThemeId,
   TeamMember,
   TicketStage,
   TimeEntry,
   UserProfile,
   UtmLink,
+  WorkspaceAccess,
   WorkspaceRole,
   WorkspaceRoleType,
 } from './types/erp';
@@ -61,10 +83,14 @@ import {
   computeAgencySummary,
   computeInvoiceTotal,
   computeQuotationTotal,
+  countDatasetRecords,
   generateSafeId,
+  getEffectiveAllowedSections,
+  isSectionAllowed,
+  normalizeEmail,
   type RetainerAlert,
 } from './utils/erpCalculations';
-import { OdooHomeView, type StudioThemeId } from './components/OdooHomeView';
+import { OdooHomeView } from './components/OdooHomeView';
 import { OdooChatterDrawer, type ChatterRecordContext } from './components/OdooChatterDrawer';
 import { OverviewView } from './components/OverviewView';
 import { DiscussChatterView } from './components/DiscussChatterView';
@@ -79,7 +105,15 @@ import { HelpdeskView } from './components/HelpdeskView';
 import { KnowledgeWikiView } from './components/KnowledgeWikiView';
 import { ClientPortalView, SettingsView } from './components/PortalAndSettingsView';
 import { AiCopilotView } from './components/AiCopilotView';
+import { CalendarView } from './components/CalendarView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { DESI_MUCHADS_LOGO, LoginView, type AdminSessionInfo } from './components/LoginView';
+import { AdminPanelView } from './components/AdminPanelView';
+import {
+  formatIsoDateLocal,
+  formatNowTimeLocal,
+  isCalendarEventOverdue,
+} from './utils/calendarUtils';
 
 const LEGACY_SANDBOX_KEY = 'meridian_erp_sandbox_v3';
 const WORKSPACE_STORAGE_KEY = 'meridian_erp_workspace_v4';
@@ -88,21 +122,23 @@ const MRR_GOAL_KEY = 'meridian_mrr_goal_v1';
 const ACTIVE_ROLE_KEY = 'meridian_active_role_v1';
 
 const APP_META: Record<NavSection, { label: string; peers: NavSection[] }> = {
-  home: { label: 'Meridian Studio', peers: ['copilot', 'overview', 'crm', 'sales', 'finance'] },
-  copilot: { label: 'AI Copilot', peers: ['crm', 'sales', 'campaigns', 'deliverables', 'knowledge'] },
-  overview: { label: 'Dashboards', peers: ['copilot', 'crm', 'sales', 'campaigns', 'finance'] },
-  discuss: { label: 'Discuss', peers: ['crm', 'sales', 'deliverables', 'helpdesk'] },
-  crm: { label: 'CRM', peers: ['copilot', 'sales', 'campaigns', 'finance'] },
+  home: { label: 'Desi Muchads', peers: ['calendar', 'copilot', 'overview', 'crm', 'finance'] },
+  copilot: { label: 'AI Copilot', peers: ['calendar', 'crm', 'sales', 'campaigns', 'deliverables'] },
+  calendar: { label: 'Calendar', peers: ['deliverables', 'campaigns', 'discuss', 'crm'] },
+  overview: { label: 'Dashboards', peers: ['calendar', 'copilot', 'crm', 'sales', 'finance'] },
+  discuss: { label: 'Discuss', peers: ['calendar', 'crm', 'sales', 'deliverables', 'helpdesk'] },
+  crm: { label: 'CRM', peers: ['calendar', 'copilot', 'sales', 'campaigns', 'finance'] },
   sales: { label: 'Sales', peers: ['copilot', 'crm', 'finance', 'portal'] },
-  campaigns: { label: 'Marketing', peers: ['copilot', 'crm', 'deliverables', 'overview'] },
-  deliverables: { label: 'Projects', peers: ['time', 'helpdesk', 'knowledge', 'portal'] },
-  time: { label: 'Timesheets', peers: ['deliverables', 'hr', 'finance'] },
+  campaigns: { label: 'Marketing', peers: ['calendar', 'copilot', 'crm', 'deliverables', 'overview'] },
+  deliverables: { label: 'Projects', peers: ['calendar', 'time', 'helpdesk', 'knowledge', 'portal'] },
+  time: { label: 'Timesheets', peers: ['calendar', 'deliverables', 'hr', 'finance'] },
   finance: { label: 'Accounting', peers: ['sales', 'crm', 'time', 'portal'] },
-  hr: { label: 'Employees & HR', peers: ['time', 'deliverables', 'knowledge'] },
+  hr: { label: 'Employees & HR', peers: ['calendar', 'time', 'deliverables', 'knowledge'] },
   helpdesk: { label: 'Helpdesk', peers: ['deliverables', 'crm', 'discuss', 'knowledge'] },
   knowledge: { label: 'Knowledge', peers: ['copilot', 'deliverables', 'hr', 'helpdesk'] },
   portal: { label: 'Client Portal', peers: ['overview', 'campaigns', 'deliverables', 'finance'] },
   settings: { label: 'Settings', peers: ['overview', 'hr', 'finance'] },
+  admin: { label: 'Admin Panel', peers: ['calendar', 'overview', 'crm', 'finance', 'settings'] },
 };
 
 const THEME_OPTIONS: { id: StudioThemeId; label: string; swatch: string }[] = [
@@ -120,7 +156,7 @@ function loadLocalWorkspace(): ErpDataset {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<ErpDataset>;
       if (parsed && parsed.profile && Array.isArray(parsed.clients)) {
-        return {
+        const merged: ErpDataset = {
           ...defaults,
           ...parsed,
           quotations: Array.isArray(parsed.quotations) ? parsed.quotations : [],
@@ -133,7 +169,22 @@ function loadLocalWorkspace(): ErpDataset {
           utmLinks: Array.isArray(parsed.utmLinks) ? parsed.utmLinks : [],
           creativeAssets: Array.isArray(parsed.creativeAssets) ? parsed.creativeAssets : [],
           mediaPlans: Array.isArray(parsed.mediaPlans) ? parsed.mediaPlans : [],
+          calendarEvents: Array.isArray(parsed.calendarEvents) ? parsed.calendarEvents : [],
         };
+        // Auto-upgrade empty legacy default profile to Desi Muchads + INR + 18% GST
+        if (countDatasetRecords(merged) === 0) {
+          const isLegacyName =
+            !merged.profile.agencyName || merged.profile.agencyName === 'My Marketing Agency';
+          if (isLegacyName) {
+            merged.profile = {
+              ...merged.profile,
+              agencyName: 'Desi Muchads',
+              currency: 'INR',
+              defaultTaxRate: 18,
+            };
+          }
+        }
+        return merged;
       }
     }
   } catch {
@@ -159,20 +210,26 @@ function loadMrrGoal(): number {
   } catch {
     // ignore
   }
-  return 60000;
+  return 500000;
 }
 
-function parseInitialPortalParams(): { portalClientId: string | null; forceClientView: boolean } {
+function parseInitialUrlParams(): {
+  portalClientId: string | null;
+  forceClientView: boolean;
+  invitedWorkspaceId: string | null;
+} {
   try {
     const params = new URLSearchParams(window.location.search);
     const portalClientId = params.get('portal');
     const view = params.get('view');
+    const workspace = params.get('workspace');
     return {
       portalClientId: portalClientId ? portalClientId.trim() : null,
       forceClientView: view === 'client' && Boolean(portalClientId),
+      invitedWorkspaceId: workspace ? workspace.trim() : null,
     };
   } catch {
-    return { portalClientId: null, forceClientView: false };
+    return { portalClientId: null, forceClientView: false, invitedWorkspaceId: null };
   }
 }
 
@@ -195,17 +252,16 @@ function loadActiveRole(forceClientView: boolean): WorkspaceRoleType {
 }
 
 export default function App() {
-  const initialPortal = useMemo(() => parseInitialPortalParams(), []);
+  const initialUrl = useMemo(() => parseInitialUrlParams(), []);
   const [activeNav, setActiveNav] = useState<NavSection>(
-    initialPortal.portalClientId ? 'portal' : 'home',
+    initialUrl.portalClientId ? 'portal' : 'home',
   );
-  const [lastApp, setLastApp] = useState<NavSection>('overview');
   const [studioTheme, setStudioTheme] = useState<StudioThemeId>(() => loadStudioTheme());
   const [mrrGoal, setMrrGoal] = useState<number>(() => loadMrrGoal());
   const [activeRole, setActiveRole] = useState<WorkspaceRoleType>(() =>
-    loadActiveRole(initialPortal.forceClientView),
+    loadActiveRole(initialUrl.forceClientView),
   );
-  const [portalClientId, setPortalClientId] = useState<string | null>(initialPortal.portalClientId);
+  const [portalClientId, setPortalClientId] = useState<string | null>(initialUrl.portalClientId);
   const [notifOpen, setNotifOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandQuery, setCommandQuery] = useState('');
@@ -214,45 +270,61 @@ export default function App() {
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  // In-memory only admin Bearer session (never persisted to localStorage/sessionStorage)
+  const [adminSession, setAdminSession] = useState<AdminSessionInfo | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [clearingData, setClearingData] = useState(false);
+  const [syncingLocal, setSyncingLocal] = useState(false);
+
+  const [sharedWorkspaces, setSharedWorkspaces] = useState<WorkspaceAccess[]>([]);
+  const [activeWorkspaceOwnerId, setActiveWorkspaceOwnerId] = useState<string | null>(null);
+  const [localPendingCount, setLocalPendingCount] = useState<number>(0);
 
   const [data, setData] = useState<ErpDataset>(() => loadLocalWorkspace());
   const [quota, setQuota] = useState<QuotaCounters>({ reads: 0, writes: 0, deletes: 0 });
 
-  const handleChangeTheme = useCallback((next: StudioThemeId) => {
-    setStudioTheme(next);
-    try {
-      window.localStorage.setItem(STUDIO_THEME_KEY, next);
-    } catch {
-      // ignore
-    }
-  }, []);
+  const isOwnWorkspace = !user || !activeWorkspaceOwnerId || activeWorkspaceOwnerId === user.uid;
+  const activeMembership = useMemo(
+    () =>
+      !isOwnWorkspace && activeWorkspaceOwnerId
+        ? sharedWorkspaces.find((w) => w.ownerId === activeWorkspaceOwnerId) ?? null
+        : null,
+    [isOwnWorkspace, activeWorkspaceOwnerId, sharedWorkspaces],
+  );
+  const canManageTeam = Boolean(adminSession) || isOwnWorkspace || activeMembership?.role === 'owner';
 
-  const handleChangeMrrGoal = useCallback((nextGoal: number) => {
-    const safe = Math.max(1000, Math.round(nextGoal));
-    setMrrGoal(safe);
-    try {
-      window.localStorage.setItem(MRR_GOAL_KEY, String(safe));
-    } catch {
-      // ignore
-    }
-  }, []);
+  const allowedSections = useMemo(
+    () =>
+      getEffectiveAllowedSections(
+        activeRole,
+        activeMembership?.allowedSections,
+        Boolean(adminSession) || (isOwnWorkspace && activeRole === 'owner'),
+      ),
+    [activeRole, activeMembership?.allowedSections, adminSession, isOwnWorkspace],
+  );
 
-  const handleChangeActiveRole = useCallback((nextRole: WorkspaceRoleType) => {
-    setActiveRole(nextRole);
-    try {
-      window.localStorage.setItem(ACTIVE_ROLE_KEY, nextRole);
-    } catch {
-      // ignore
-    }
-    if (nextRole === 'client_viewer') {
-      setActiveNav('portal');
-    } else if (nextRole === 'owner') {
-      setPortalClientId(null);
-    }
-  }, []);
+  const ownerId = user ? activeWorkspaceOwnerId ?? user.uid : 'local_workspace';
+
+  const handleChangeActiveRole = useCallback(
+    (nextRole: WorkspaceRoleType) => {
+      if (!canManageTeam && activeMembership && nextRole !== activeMembership.role) {
+        return;
+      }
+      setActiveRole(nextRole);
+      try {
+        window.localStorage.setItem(ACTIVE_ROLE_KEY, nextRole);
+      } catch {
+        // ignore
+      }
+      if (nextRole === 'client_viewer') {
+        setActiveNav('portal');
+      } else if (nextRole === 'owner') {
+        setPortalClientId(null);
+      }
+    },
+    [canManageTeam, activeMembership],
+  );
 
   const showToast = useCallback(
     (text: string, actionLabel?: string, actionNav?: NavSection) => {
@@ -281,23 +353,19 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const navigateTo = useCallback((section: NavSection) => {
-    if (section !== 'home') {
-      setLastApp(section);
-    }
-    setActiveNav(section);
-    setCommandOpen(false);
-    setNotifOpen(false);
-    setCommandQuery('');
-  }, []);
-
-  const toggleAppSwitcher = () => {
-    if (activeNav === 'home') {
-      setActiveNav(lastApp);
-    } else {
-      setActiveNav('home');
-    }
-  };
+  const navigateTo = useCallback(
+    (section: NavSection) => {
+      if (section !== 'home' && !isSectionAllowed(section, allowedSections)) {
+        showToast('Access to that section is restricted by the Desi Muchads Admin.');
+        return;
+      }
+      setActiveNav(section);
+      setCommandOpen(false);
+      setNotifOpen(false);
+      setCommandQuery('');
+    },
+    [allowedSections, showToast],
+  );
 
   const bumpQuota = useCallback((delta: Partial<QuotaCounters>) => {
     setQuota((prev) => ({
@@ -306,6 +374,88 @@ export default function App() {
       deletes: prev.deletes + (delta.deletes ?? 0),
     }));
   }, []);
+
+  const persistCloud = useCallback(
+    async (task: () => Promise<void>, fallbackMsg = 'Could not sync change to Firebase.') => {
+      if (!user) return;
+      try {
+        await task();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : fallbackMsg;
+        if (msg.includes('Missing or insufficient permissions') || msg.includes('PERMISSION_DENIED')) {
+          setAuthError('Your assigned workspace role does not have permission for that change.');
+        } else if (msg.includes('Quota exceeded')) {
+          setAuthError('Firebase daily free-tier quota exceeded. Quota resets at midnight Pacific.');
+        } else {
+          setAuthError(fallbackMsg);
+        }
+      }
+    },
+    [user],
+  );
+
+  const handleChangeTheme = useCallback(
+    (next: StudioThemeId) => {
+      setStudioTheme(next);
+      try {
+        window.localStorage.setItem(STUDIO_THEME_KEY, next);
+      } catch {
+        // ignore
+      }
+      if (user && canManageTeam) {
+        void persistCloud(
+          () =>
+            saveWorkspaceSettingsInFirestore(
+              ownerId,
+              {
+                ownerId,
+                agencyName: data.profile.agencyName,
+                currency: data.profile.currency,
+                defaultTaxRate: data.profile.defaultTaxRate,
+                targetUtilization: data.profile.targetUtilization,
+                mrrGoal,
+                studioTheme: next,
+              },
+              bumpQuota,
+            ),
+          'Could not save studio theme to Firebase.',
+        );
+      }
+    },
+    [user, canManageTeam, ownerId, data.profile, mrrGoal, bumpQuota, persistCloud],
+  );
+
+  const handleChangeMrrGoal = useCallback(
+    (nextGoal: number) => {
+      const safe = Math.max(1000, Math.round(nextGoal));
+      setMrrGoal(safe);
+      try {
+        window.localStorage.setItem(MRR_GOAL_KEY, String(safe));
+      } catch {
+        // ignore
+      }
+      if (user && canManageTeam) {
+        void persistCloud(
+          () =>
+            saveWorkspaceSettingsInFirestore(
+              ownerId,
+              {
+                ownerId,
+                agencyName: data.profile.agencyName,
+                currency: data.profile.currency,
+                defaultTaxRate: data.profile.defaultTaxRate,
+                targetUtilization: data.profile.targetUtilization,
+                mrrGoal: safe,
+                studioTheme,
+              },
+              bumpQuota,
+            ),
+          'Could not save MRR goal to Firebase.',
+        );
+      }
+    },
+    [user, canManageTeam, ownerId, data.profile, studioTheme, bumpQuota, persistCloud],
+  );
 
   // Persist local workspace whenever signed out
   useEffect(() => {
@@ -318,17 +468,75 @@ export default function App() {
   }, [data, authReady, user]);
 
   const refreshCloudWorkspace = useCallback(
-    async (firebaseUser: User) => {
+    async (firebaseUser: User, explicitWorkspaceOwnerId?: string) => {
       setLoadingCloud(true);
       setAuthError(null);
       try {
-        const cloudData = await loadWorkspaceFromFirestore(
+        // 1. Discover any team workspaces this user has been invited to
+        const memberships = firebaseUser.email
+          ? await fetchAccessibleWorkspaces(firebaseUser.email, bumpQuota)
+          : [];
+        const otherWorkspaces = memberships.filter((m) => m.ownerId !== firebaseUser.uid);
+        setSharedWorkspaces(otherWorkspaces);
+
+        // 2. Resolve target workspace: explicit switch > ?workspace= link > current > own UID
+        let targetOwnerId = explicitWorkspaceOwnerId ?? activeWorkspaceOwnerId ?? firebaseUser.uid;
+        if (!explicitWorkspaceOwnerId && initialUrl.invitedWorkspaceId) {
+          if (initialUrl.invitedWorkspaceId === firebaseUser.uid) {
+            targetOwnerId = firebaseUser.uid;
+          } else {
+            const matchedInvite = otherWorkspaces.find(
+              (m) => m.ownerId === initialUrl.invitedWorkspaceId,
+            );
+            if (matchedInvite) {
+              targetOwnerId = matchedInvite.ownerId;
+            } else {
+              setAuthError(
+                `Your Google account (${firebaseUser.email ?? 'unknown'}) is not yet on the invited team list for that workspace. Ask the workspace owner to add your email in Settings → Team Access.`,
+              );
+              targetOwnerId = firebaseUser.uid;
+            }
+          }
+        }
+
+        const matchedMembership =
+          targetOwnerId !== firebaseUser.uid
+            ? otherWorkspaces.find((m) => m.ownerId === targetOwnerId) ?? null
+            : null;
+        if (targetOwnerId !== firebaseUser.uid && !matchedMembership) {
+          targetOwnerId = firebaseUser.uid;
+        }
+
+        setActiveWorkspaceOwnerId(targetOwnerId);
+
+        const loaded = await loadWorkspaceFromFirestore(
+          targetOwnerId,
           firebaseUser.uid,
           firebaseUser.email ?? '',
           firebaseUser.displayName ?? 'Agency Owner',
           bumpQuota,
         );
-        setData(cloudData);
+        setData(loaded.dataset);
+        setStudioTheme(loaded.settings.studioTheme);
+        if (loaded.settings.mrrGoal >= 1000) {
+          setMrrGoal(loaded.settings.mrrGoal);
+        }
+
+        if (matchedMembership) {
+          setActiveRole(matchedMembership.role);
+          if (matchedMembership.role === 'client_viewer') {
+            setActiveNav('portal');
+            if (matchedMembership.assignedClientIds.length > 0) {
+              setPortalClientId(matchedMembership.assignedClientIds[0]);
+            }
+          }
+        } else {
+          // Check if local browser storage has unsynced records we can migrate
+          const localSnap = loadLocalWorkspace();
+          const localCount = countDatasetRecords(localSnap);
+          const cloudCount = countDatasetRecords(loaded.dataset);
+          setLocalPendingCount(localCount > 0 && cloudCount === 0 ? localCount : 0);
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to sync with Firestore.';
         if (msg.includes('Quota exceeded')) {
@@ -336,13 +544,13 @@ export default function App() {
             'Firestore daily free-tier quota exceeded. Quota resets at midnight Pacific time.',
           );
         } else {
-          setAuthError('Could not load cloud records. Please verify Firebase rules and retry.');
+          setAuthError('Could not load cloud records. Please check your connection and retry.');
         }
       } finally {
         setLoadingCloud(false);
       }
     },
-    [bumpQuota],
+    [bumpQuota, activeWorkspaceOwnerId, initialUrl.invitedWorkspaceId],
   );
 
   useEffect(() => {
@@ -352,6 +560,9 @@ export default function App() {
       if (nextUser) {
         void refreshCloudWorkspace(nextUser);
       } else {
+        setSharedWorkspaces([]);
+        setActiveWorkspaceOwnerId(null);
+        setLocalPendingCount(0);
         setData(loadLocalWorkspace());
       }
     });
@@ -365,14 +576,150 @@ export default function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
       if (!msg.includes('popup-closed-by-user')) {
-        setAuthError('Google sign-in failed. Allow popups for this workspace and try again.');
+        const friendly = 'Google sign-in failed. Allow popups for this workspace and try again.';
+        setAuthError(friendly);
+        throw new Error(friendly);
       }
     }
   };
 
+  const handleEmailSignIn = async (email: string, password: string) => {
+    setAuthError(null);
+    try {
+      await signInWithEmailPassword(email, password);
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : '';
+      if (raw.includes('operation-not-allowed')) {
+        throw new Error(
+          'Email/Password sign-in is not yet enabled in Firebase Console → Authentication → Sign-in method. Use Google Sign-In or enable Email/Password.',
+        );
+      }
+      if (raw.includes('invalid-credential') || raw.includes('wrong-password') || raw.includes('user-not-found')) {
+        throw new Error('Incorrect email or password. Double-check your credentials or reset your password.');
+      }
+      if (raw.includes('too-many-requests')) {
+        throw new Error('Too many failed sign-in attempts. Please wait a few minutes before retrying.');
+      }
+      throw new Error('Email sign-in failed. Please verify your email and password.');
+    }
+  };
+
+  const handleEmailRegister = async (name: string, email: string, password: string) => {
+    setAuthError(null);
+    try {
+      await registerWithEmailPassword(name, email, password);
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : '';
+      if (raw.includes('operation-not-allowed')) {
+        throw new Error(
+          'Email/Password registration is not yet enabled in Firebase Console → Authentication → Sign-in method.',
+        );
+      }
+      if (raw.includes('email-already-in-use')) {
+        throw new Error('An account with this email already exists. Switch to Sign In instead.');
+      }
+      if (raw.includes('weak-password')) {
+        throw new Error('Password is too weak. Use at least 8 characters with letters and numbers.');
+      }
+      throw new Error('Could not create account. Please try again.');
+    }
+  };
+
+  const handlePasswordReset = async (email: string) => {
+    try {
+      await requestEmailPasswordReset(email);
+    } catch {
+      throw new Error('Could not send reset email. Check the email address and try again.');
+    }
+  };
+
+  const handleAdminAuthenticated = (session: AdminSessionInfo) => {
+    setAdminSession(session);
+    setActiveRole('owner');
+    setActiveNav('admin');
+    showToast(`Signed in as ${session.username}. Desi Muchads Admin Panel unlocked.`);
+  };
+
+  const handleRevokeAllAdminSessions = async () => {
+    if (adminSession) {
+      try {
+        await fetch('/api/auth/revoke-all', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminSession.token}` },
+        });
+      } catch {
+        // best-effort server revocation
+      }
+      setAdminSession(null);
+      if (!user) {
+        setActiveNav('home');
+      }
+      showToast('All active Admin Panel sessions were revoked.');
+    }
+  };
+
   const handleSignOut = async () => {
-    await signOut(auth);
+    if (adminSession) {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminSession.token}` },
+        });
+      } catch {
+        // best-effort logout
+      }
+      setAdminSession(null);
+    }
+    if (user) {
+      await signOut(auth);
+    }
+    setSharedWorkspaces([]);
+    setActiveWorkspaceOwnerId(null);
+    setLocalPendingCount(0);
+    setActiveRole('owner');
+    setActiveNav('home');
     setData(loadLocalWorkspace());
+  };
+
+  const handleSwitchWorkspace = async (targetOwnerId: string) => {
+    if (!user) return;
+    await refreshCloudWorkspace(user, targetOwnerId);
+    showToast(
+      targetOwnerId === user.uid
+        ? 'Switched back to your personal workspace.'
+        : 'Switched to shared team workspace.',
+    );
+  };
+
+  const handleSyncLocalToCloud = async () => {
+    if (!user || !isOwnWorkspace) return;
+    setSyncingLocal(true);
+    setAuthError(null);
+    try {
+      const localSnap = loadLocalWorkspace();
+      const uploaded = await syncLocalWorkspaceToFirestore(
+        user.uid,
+        localSnap,
+        mrrGoal,
+        studioTheme,
+        bumpQuota,
+      );
+      setData(uploaded);
+      setLocalPendingCount(0);
+      try {
+        window.localStorage.setItem(
+          WORKSPACE_STORAGE_KEY,
+          JSON.stringify(createEmptyDataset('local_workspace')),
+        );
+      } catch {
+        // ignore
+      }
+      showToast('All local browser records synced to Firebase!');
+    } catch {
+      setAuthError('Failed to upload local records to Firebase. Please retry.');
+    } finally {
+      setSyncingLocal(false);
+    }
   };
 
   const handleClearAllData = async () => {
@@ -380,7 +727,12 @@ export default function App() {
     setAuthError(null);
     try {
       if (user) {
-        const cleared = await clearWorkspaceInFirestore(user.uid, data.profile, bumpQuota);
+        const cleared = await clearWorkspaceInFirestore(
+          ownerId,
+          data.profile,
+          isOwnWorkspace,
+          bumpQuota,
+        );
         setData(cleared);
         showToast('All Firestore workspace records cleared.');
       } else {
@@ -403,17 +755,17 @@ export default function App() {
     }
   };
 
-  const ownerId = user?.uid ?? 'local_workspace';
-
   // --- CRUD Handlers (Unified Cloud Firestore + Local Sandbox) ---
 
   const handleCreateClient = async (client: Client) => {
-    if (user) await createFirestoreRecord('clients', client, bumpQuota);
+    await persistCloud(() => createFirestoreRecord('clients', client, bumpQuota));
     setData((prev) => ({ ...prev, clients: [client, ...prev.clients] }));
   };
 
   const handleUpdateClient = async (id: string, patch: Partial<Client>) => {
-    if (user) await updateFirestoreRecord('clients', id, patch as Record<string, unknown>, bumpQuota);
+    await persistCloud(() =>
+      updateFirestoreRecord('clients', id, patch as Record<string, unknown>, bumpQuota),
+    );
     setData((prev) => ({
       ...prev,
       clients: prev.clients.map((c) => (c.id === id ? { ...c, ...patch } : c)),
@@ -421,17 +773,19 @@ export default function App() {
   };
 
   const handleDeleteClient = async (id: string) => {
-    if (user) await deleteFirestoreRecord('clients', id, bumpQuota);
+    await persistCloud(() => deleteFirestoreRecord('clients', id, bumpQuota));
     setData((prev) => ({ ...prev, clients: prev.clients.filter((c) => c.id !== id) }));
   };
 
   const handleCreateDeal = async (deal: Deal) => {
-    if (user) await createFirestoreRecord('deals', deal, bumpQuota);
+    await persistCloud(() => createFirestoreRecord('deals', deal, bumpQuota));
     setData((prev) => ({ ...prev, deals: [deal, ...prev.deals] }));
   };
 
   const handleUpdateDeal = async (id: string, patch: Partial<Deal>) => {
-    if (user) await updateFirestoreRecord('deals', id, patch as Record<string, unknown>, bumpQuota);
+    await persistCloud(() =>
+      updateFirestoreRecord('deals', id, patch as Record<string, unknown>, bumpQuota),
+    );
     setData((prev) => ({
       ...prev,
       deals: prev.deals.map((d) => (d.id === id ? { ...d, ...patch } : d)),
@@ -442,15 +796,15 @@ export default function App() {
   };
 
   const handleDeleteDeal = async (id: string) => {
-    if (user) await deleteFirestoreRecord('deals', id, bumpQuota);
+    await persistCloud(() => deleteFirestoreRecord('deals', id, bumpQuota));
     setData((prev) => ({ ...prev, deals: prev.deals.filter((d) => d.id !== id) }));
   };
 
   const handleConvertDealToClient = async (deal: Deal, newClient: Client) => {
-    if (user) {
+    await persistCloud(async () => {
       await createFirestoreRecord('clients', newClient, bumpQuota);
       await updateFirestoreRecord('deals', deal.id, { stage: 'won', probability: 100 }, bumpQuota);
-    }
+    });
     setData((prev) => ({
       ...prev,
       clients: [newClient, ...prev.clients],
@@ -464,7 +818,7 @@ export default function App() {
   // Quotations (Sales)
   const handleAddQuotation = (input: Omit<Quotation, 'id' | 'ownerId'>) => {
     const rec: Quotation = { ...input, id: generateSafeId('quo'), ownerId };
-    if (user) void createFirestoreRecord('quotations', rec, bumpQuota);
+    void persistCloud(() => createFirestoreRecord('quotations', rec, bumpQuota));
     setData((prev) => ({ ...prev, quotations: [rec, ...prev.quotations] }));
     showToast(`Quotation ${rec.quoteNumber} created.`);
   };
@@ -473,7 +827,9 @@ export default function App() {
     id: string,
     patch: Partial<Omit<Quotation, 'id' | 'ownerId'>>,
   ) => {
-    if (user) void updateFirestoreRecord('quotations', id, patch as Record<string, unknown>, bumpQuota);
+    void persistCloud(() =>
+      updateFirestoreRecord('quotations', id, patch as Record<string, unknown>, bumpQuota),
+    );
     setData((prev) => ({
       ...prev,
       quotations: prev.quotations.map((q) => (q.id === id ? { ...q, ...patch } : q)),
@@ -482,7 +838,7 @@ export default function App() {
   };
 
   const handleUpdateQuotationStatus = (id: string, status: QuotationStatus) => {
-    if (user) void updateFirestoreRecord('quotations', id, { status }, bumpQuota);
+    void persistCloud(() => updateFirestoreRecord('quotations', id, { status }, bumpQuota));
     setData((prev) => ({
       ...prev,
       quotations: prev.quotations.map((q) => (q.id === id ? { ...q, status } : q)),
@@ -491,7 +847,7 @@ export default function App() {
   };
 
   const handleDeleteQuotation = (id: string) => {
-    if (user) void deleteFirestoreRecord('quotations', id, bumpQuota);
+    void persistCloud(() => deleteFirestoreRecord('quotations', id, bumpQuota));
     setData((prev) => ({ ...prev, quotations: prev.quotations.filter((q) => q.id !== id) }));
   };
 
@@ -501,6 +857,7 @@ export default function App() {
     );
     const totals = computeQuotationTotal(deal.value, 0, 0, data.profile.defaultTaxRate);
     const quoteNumber = `S${String(44 + data.quotations.length).padStart(5, '0')}`;
+    const validUntilDate = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
     const rec: Quotation = {
       id: generateSafeId('quo'),
       ownerId,
@@ -509,7 +866,7 @@ export default function App() {
       clientName: deal.companyName,
       title: deal.title,
       status: 'draft',
-      validUntil: deal.expectedCloseDate || '2027-01-31',
+      validUntil: deal.expectedCloseDate || validUntilDate,
       retainerAmount: deal.value,
       setupFee: 0,
       discountPct: 0,
@@ -521,7 +878,7 @@ export default function App() {
           : [deal.title],
       notes: deal.notes || `Generated from CRM opportunity for ${deal.contactName}.`,
     };
-    if (user) void createFirestoreRecord('quotations', rec, bumpQuota);
+    void persistCloud(() => createFirestoreRecord('quotations', rec, bumpQuota));
     setData((prev) => ({ ...prev, quotations: [rec, ...prev.quotations] }));
     navigateTo('sales');
     showToast(`Draft quotation ${quoteNumber} created from CRM deal.`);
@@ -530,12 +887,12 @@ export default function App() {
   // Discuss & Chatter
   const handleAddChatterLog = (input: Omit<ChatterLog, 'id' | 'ownerId'>) => {
     const rec: ChatterLog = { ...input, id: generateSafeId('cht'), ownerId };
-    if (user) void createFirestoreRecord('chatterLogs', rec, bumpQuota);
+    void persistCloud(() => createFirestoreRecord('chatterLogs', rec, bumpQuota));
     setData((prev) => ({ ...prev, chatterLogs: [rec, ...prev.chatterLogs] }));
   };
 
   const handleToggleChatterDone = (id: string, done: boolean) => {
-    if (user) void updateFirestoreRecord('chatterLogs', id, { done }, bumpQuota);
+    void persistCloud(() => updateFirestoreRecord('chatterLogs', id, { done }, bumpQuota));
     setData((prev) => ({
       ...prev,
       chatterLogs: prev.chatterLogs.map((l) => (l.id === id ? { ...l, done } : l)),
@@ -543,18 +900,20 @@ export default function App() {
   };
 
   const handleDeleteChatterLog = (id: string) => {
-    if (user) void deleteFirestoreRecord('chatterLogs', id, bumpQuota);
+    void persistCloud(() => deleteFirestoreRecord('chatterLogs', id, bumpQuota));
     setData((prev) => ({ ...prev, chatterLogs: prev.chatterLogs.filter((l) => l.id !== id) }));
   };
 
   // Accounting (Invoices & Expenses)
   const handleCreateInvoice = async (inv: Invoice) => {
-    if (user) await createFirestoreRecord('invoices', inv, bumpQuota);
+    await persistCloud(() => createFirestoreRecord('invoices', inv, bumpQuota));
     setData((prev) => ({ ...prev, invoices: [inv, ...prev.invoices] }));
   };
 
   const handleUpdateInvoice = async (id: string, patch: Partial<Invoice>) => {
-    if (user) await updateFirestoreRecord('invoices', id, patch as Record<string, unknown>, bumpQuota);
+    await persistCloud(() =>
+      updateFirestoreRecord('invoices', id, patch as Record<string, unknown>, bumpQuota),
+    );
     setData((prev) => ({
       ...prev,
       invoices: prev.invoices.map((i) => (i.id === id ? { ...i, ...patch } : i)),
@@ -562,17 +921,19 @@ export default function App() {
   };
 
   const handleDeleteInvoice = async (id: string) => {
-    if (user) await deleteFirestoreRecord('invoices', id, bumpQuota);
+    await persistCloud(() => deleteFirestoreRecord('invoices', id, bumpQuota));
     setData((prev) => ({ ...prev, invoices: prev.invoices.filter((i) => i.id !== id) }));
   };
 
   const handleCreateExpense = async (exp: Expense) => {
-    if (user) await createFirestoreRecord('expenses', exp, bumpQuota);
+    await persistCloud(() => createFirestoreRecord('expenses', exp, bumpQuota));
     setData((prev) => ({ ...prev, expenses: [exp, ...prev.expenses] }));
   };
 
   const handleUpdateExpense = async (id: string, patch: Partial<Expense>) => {
-    if (user) await updateFirestoreRecord('expenses', id, patch as Record<string, unknown>, bumpQuota);
+    await persistCloud(() =>
+      updateFirestoreRecord('expenses', id, patch as Record<string, unknown>, bumpQuota),
+    );
     setData((prev) => ({
       ...prev,
       expenses: prev.expenses.map((e) => (e.id === id ? { ...e, ...patch } : e)),
@@ -580,7 +941,7 @@ export default function App() {
   };
 
   const handleDeleteExpense = async (id: string) => {
-    if (user) await deleteFirestoreRecord('expenses', id, bumpQuota);
+    await persistCloud(() => deleteFirestoreRecord('expenses', id, bumpQuota));
     setData((prev) => ({ ...prev, expenses: prev.expenses.filter((e) => e.id !== id) }));
   };
 
@@ -596,6 +957,7 @@ export default function App() {
         targetClientId = existing.id;
         targetClientName = existing.name;
       } else {
+        const renewalDefault = new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10);
         const createdClient: Client = {
           id: generateSafeId('cli'),
           ownerId,
@@ -609,7 +971,7 @@ export default function App() {
           retainerHours: Math.max(20, Math.round(quote.retainerAmount / 200)),
           billingCycle: 'monthly',
           accountManager: data.profile.displayName || 'Agency Owner',
-          renewalDate: '2027-12-31',
+          renewalDate: renewalDefault,
           notes: `Auto-created from confirmed Sales Order ${quote.quoteNumber}.`,
         };
         await handleCreateClient(createdClient);
@@ -622,7 +984,9 @@ export default function App() {
       Math.round(quote.retainerAmount * (1 - quote.discountPct / 100) * 100) / 100;
     const discountedSetup = Math.round(quote.setupFee * (1 - quote.discountPct / 100) * 100) / 100;
     const total = computeInvoiceTotal(discountedRetainer, discountedSetup, 0, quote.taxRate);
-    const invNum = `INV-2026-${1046 + data.invoices.length}`;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const dueStr = new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10);
+    const invNum = `INV-${todayStr.slice(0, 4)}-${1046 + data.invoices.length}`;
 
     const newInvoice: Invoice = {
       id: generateSafeId('inv'),
@@ -630,8 +994,8 @@ export default function App() {
       clientId: targetClientId,
       clientName: targetClientName,
       invoiceNumber: invNum,
-      issueDate: '2026-12-12',
-      dueDate: '2026-12-27',
+      issueDate: todayStr,
+      dueDate: dueStr,
       status: 'draft',
       retainerFee: discountedRetainer,
       projectFee: discountedSetup,
@@ -660,13 +1024,14 @@ export default function App() {
 
   // Campaigns & Automations
   const handleCreateCampaign = async (campaign: Campaign) => {
-    if (user) await createFirestoreRecord('campaigns', campaign, bumpQuota);
+    await persistCloud(() => createFirestoreRecord('campaigns', campaign, bumpQuota));
     setData((prev) => ({ ...prev, campaigns: [campaign, ...prev.campaigns] }));
   };
 
   const handleUpdateCampaign = async (id: string, patch: Partial<Campaign>) => {
-    if (user)
-      await updateFirestoreRecord('campaigns', id, patch as Record<string, unknown>, bumpQuota);
+    await persistCloud(() =>
+      updateFirestoreRecord('campaigns', id, patch as Record<string, unknown>, bumpQuota),
+    );
     setData((prev) => ({
       ...prev,
       campaigns: prev.campaigns.map((c) => (c.id === id ? { ...c, ...patch } : c)),
@@ -674,18 +1039,18 @@ export default function App() {
   };
 
   const handleDeleteCampaign = async (id: string) => {
-    if (user) await deleteFirestoreRecord('campaigns', id, bumpQuota);
+    await persistCloud(() => deleteFirestoreRecord('campaigns', id, bumpQuota));
     setData((prev) => ({ ...prev, campaigns: prev.campaigns.filter((c) => c.id !== id) }));
   };
 
   const handleCreateAutomation = (input: Omit<AutomationFlow, 'id' | 'ownerId'>) => {
     const rec: AutomationFlow = { ...input, id: generateSafeId('aut'), ownerId };
-    if (user) void createFirestoreRecord('automations', rec, bumpQuota);
+    void persistCloud(() => createFirestoreRecord('automations', rec, bumpQuota));
     setData((prev) => ({ ...prev, automations: [rec, ...prev.automations] }));
   };
 
   const handleUpdateAutomationStatus = (id: string, status: AutomationStatus) => {
-    if (user) void updateFirestoreRecord('automations', id, { status }, bumpQuota);
+    void persistCloud(() => updateFirestoreRecord('automations', id, { status }, bumpQuota));
     setData((prev) => ({
       ...prev,
       automations: prev.automations.map((a) => (a.id === id ? { ...a, status } : a)),
@@ -694,7 +1059,9 @@ export default function App() {
 
   const handleRunAutomation = (flow: AutomationFlow) => {
     const nextCount = flow.enrolledCount + 1;
-    if (user) void updateFirestoreRecord('automations', flow.id, { enrolledCount: nextCount }, bumpQuota);
+    void persistCloud(() =>
+      updateFirestoreRecord('automations', flow.id, { enrolledCount: nextCount }, bumpQuota),
+    );
     setData((prev) => ({
       ...prev,
       automations: prev.automations.map((a) =>
@@ -716,18 +1083,20 @@ export default function App() {
   };
 
   const handleDeleteAutomation = (id: string) => {
-    if (user) void deleteFirestoreRecord('automations', id, bumpQuota);
+    void persistCloud(() => deleteFirestoreRecord('automations', id, bumpQuota));
     setData((prev) => ({ ...prev, automations: prev.automations.filter((a) => a.id !== id) }));
   };
 
   // Deliverables
   const handleCreateTask = async (task: DeliverableTask) => {
-    if (user) await createFirestoreRecord('tasks', task, bumpQuota);
+    await persistCloud(() => createFirestoreRecord('tasks', task, bumpQuota));
     setData((prev) => ({ ...prev, tasks: [task, ...prev.tasks] }));
   };
 
   const handleUpdateTask = async (id: string, patch: Partial<DeliverableTask>) => {
-    if (user) await updateFirestoreRecord('tasks', id, patch as Record<string, unknown>, bumpQuota);
+    await persistCloud(() =>
+      updateFirestoreRecord('tasks', id, patch as Record<string, unknown>, bumpQuota),
+    );
     setData((prev) => ({
       ...prev,
       tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
@@ -738,13 +1107,37 @@ export default function App() {
   };
 
   const handleDeleteTask = async (id: string) => {
-    if (user) await deleteFirestoreRecord('tasks', id, bumpQuota);
+    await persistCloud(() => deleteFirestoreRecord('tasks', id, bumpQuota));
     setData((prev) => ({ ...prev, tasks: prev.tasks.filter((t) => t.id !== id) }));
+  };
+
+  // Studio Calendar (Events, Social Posts & Work Details)
+  const handleCreateCalendarEvent = async (ev: CalendarEvent) => {
+    await persistCloud(() => createFirestoreRecord('calendarEvents', ev, bumpQuota));
+    setData((prev) => ({ ...prev, calendarEvents: [ev, ...prev.calendarEvents] }));
+  };
+
+  const handleUpdateCalendarEvent = async (id: string, patch: Partial<CalendarEvent>) => {
+    await persistCloud(() =>
+      updateFirestoreRecord('calendarEvents', id, patch as Record<string, unknown>, bumpQuota),
+    );
+    setData((prev) => ({
+      ...prev,
+      calendarEvents: prev.calendarEvents.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+    }));
+  };
+
+  const handleDeleteCalendarEvent = async (id: string) => {
+    await persistCloud(() => deleteFirestoreRecord('calendarEvents', id, bumpQuota));
+    setData((prev) => ({
+      ...prev,
+      calendarEvents: prev.calendarEvents.filter((e) => e.id !== id),
+    }));
   };
 
   // HR & Time Off
   const handleCreateMember = async (member: TeamMember) => {
-    if (user) await createFirestoreRecord('teamMembers', member, bumpQuota);
+    await persistCloud(() => createFirestoreRecord('teamMembers', member, bumpQuota));
     setData((prev) => ({ ...prev, teamMembers: [member, ...prev.teamMembers] }));
   };
 
@@ -757,7 +1150,9 @@ export default function App() {
     id: string,
     patch: Partial<Omit<TeamMember, 'id' | 'ownerId'>>,
   ) => {
-    if (user) void updateFirestoreRecord('teamMembers', id, patch as Record<string, unknown>, bumpQuota);
+    void persistCloud(() =>
+      updateFirestoreRecord('teamMembers', id, patch as Record<string, unknown>, bumpQuota),
+    );
     setData((prev) => ({
       ...prev,
       teamMembers: prev.teamMembers.map((m) => (m.id === id ? { ...m, ...patch } : m)),
@@ -766,18 +1161,18 @@ export default function App() {
   };
 
   const handleDeleteMember = async (id: string) => {
-    if (user) await deleteFirestoreRecord('teamMembers', id, bumpQuota);
+    await persistCloud(() => deleteFirestoreRecord('teamMembers', id, bumpQuota));
     setData((prev) => ({ ...prev, teamMembers: prev.teamMembers.filter((m) => m.id !== id) }));
   };
 
   const handleAddLeaveRequest = (input: Omit<LeaveRequest, 'id' | 'ownerId'>) => {
     const rec: LeaveRequest = { ...input, id: generateSafeId('lvr'), ownerId };
-    if (user) void createFirestoreRecord('leaveRequests', rec, bumpQuota);
+    void persistCloud(() => createFirestoreRecord('leaveRequests', rec, bumpQuota));
     setData((prev) => ({ ...prev, leaveRequests: [rec, ...prev.leaveRequests] }));
   };
 
   const handleUpdateLeaveStatus = (id: string, status: LeaveStatus) => {
-    if (user) void updateFirestoreRecord('leaveRequests', id, { status }, bumpQuota);
+    void persistCloud(() => updateFirestoreRecord('leaveRequests', id, { status }, bumpQuota));
     setData((prev) => ({
       ...prev,
       leaveRequests: prev.leaveRequests.map((l) => (l.id === id ? { ...l, status } : l)),
@@ -785,26 +1180,26 @@ export default function App() {
   };
 
   const handleDeleteLeaveRequest = (id: string) => {
-    if (user) void deleteFirestoreRecord('leaveRequests', id, bumpQuota);
+    void persistCloud(() => deleteFirestoreRecord('leaveRequests', id, bumpQuota));
     setData((prev) => ({ ...prev, leaveRequests: prev.leaveRequests.filter((l) => l.id !== id) }));
   };
 
   // Timesheets
   const handleCreateTimeEntry = async (entry: TimeEntry) => {
-    if (user) await createFirestoreRecord('timeEntries', entry, bumpQuota);
+    await persistCloud(() => createFirestoreRecord('timeEntries', entry, bumpQuota));
     setData((prev) => ({ ...prev, timeEntries: [entry, ...prev.timeEntries] }));
     showToast(`Logged ${entry.hours}h for ${entry.clientName}.`);
   };
 
   const handleDeleteTimeEntry = async (id: string) => {
-    if (user) await deleteFirestoreRecord('timeEntries', id, bumpQuota);
+    await persistCloud(() => deleteFirestoreRecord('timeEntries', id, bumpQuota));
     setData((prev) => ({ ...prev, timeEntries: prev.timeEntries.filter((t) => t.id !== id) }));
   };
 
   // Helpdesk Tickets
   const handleAddTicket = (input: Omit<HelpdeskTicket, 'id' | 'ownerId'>) => {
     const rec: HelpdeskTicket = { ...input, id: generateSafeId('tkt'), ownerId };
-    if (user) void createFirestoreRecord('tickets', rec, bumpQuota);
+    void persistCloud(() => createFirestoreRecord('tickets', rec, bumpQuota));
     setData((prev) => ({ ...prev, tickets: [rec, ...prev.tickets] }));
   };
 
@@ -812,7 +1207,9 @@ export default function App() {
     id: string,
     patch: Partial<Omit<HelpdeskTicket, 'id' | 'ownerId'>>,
   ) => {
-    if (user) void updateFirestoreRecord('tickets', id, patch as Record<string, unknown>, bumpQuota);
+    void persistCloud(() =>
+      updateFirestoreRecord('tickets', id, patch as Record<string, unknown>, bumpQuota),
+    );
     setData((prev) => ({
       ...prev,
       tickets: prev.tickets.map((t) => (t.id === id ? { ...t, ...patch } : t)),
@@ -821,7 +1218,7 @@ export default function App() {
   };
 
   const handleUpdateTicketStage = (id: string, stage: TicketStage) => {
-    if (user) void updateFirestoreRecord('tickets', id, { stage }, bumpQuota);
+    void persistCloud(() => updateFirestoreRecord('tickets', id, { stage }, bumpQuota));
     setData((prev) => ({
       ...prev,
       tickets: prev.tickets.map((t) => (t.id === id ? { ...t, stage } : t)),
@@ -830,13 +1227,14 @@ export default function App() {
   };
 
   const handleDeleteTicket = (id: string) => {
-    if (user) void deleteFirestoreRecord('tickets', id, bumpQuota);
+    void persistCloud(() => deleteFirestoreRecord('tickets', id, bumpQuota));
     setData((prev) => ({ ...prev, tickets: prev.tickets.filter((t) => t.id !== id) }));
   };
 
   // Client Portal -> Revision Request creates a real Helpdesk ticket
   const handleRequestRevisionFromPortal = (client: Client, task: DeliverableTask) => {
     const tktNum = `HD-${String(105 + data.tickets.length).padStart(4, '0')}`;
+    const defaultDue = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
     handleAddTicket({
       ticketNumber: tktNum,
       clientId: client.id,
@@ -845,8 +1243,8 @@ export default function App() {
       category: 'Creative Revision',
       priority: 'high',
       stage: 'new',
-      assignee: task.assignee || client.accountManager,
-      dueDate: task.dueDate || '2026-12-20',
+      assignee: task.assignee || client.accountManager || 'Unassigned',
+      dueDate: task.dueDate || defaultDue,
       notes: `Requested via Client Portal for deliverable "${task.title}" (${task.deliverableType}).`,
     });
     showToast(`Revision ticket ${tktNum} opened in Helpdesk.`, 'Open Helpdesk', 'helpdesk');
@@ -855,7 +1253,7 @@ export default function App() {
   // Knowledge Wiki
   const handleAddKnowledgeDoc = (input: Omit<KnowledgeDoc, 'id' | 'ownerId'>) => {
     const rec: KnowledgeDoc = { ...input, id: generateSafeId('knw'), ownerId };
-    if (user) void createFirestoreRecord('knowledgeDocs', rec, bumpQuota);
+    void persistCloud(() => createFirestoreRecord('knowledgeDocs', rec, bumpQuota));
     setData((prev) => ({ ...prev, knowledgeDocs: [rec, ...prev.knowledgeDocs] }));
   };
 
@@ -863,7 +1261,9 @@ export default function App() {
     id: string,
     patch: Partial<Omit<KnowledgeDoc, 'id' | 'ownerId'>>,
   ) => {
-    if (user) void updateFirestoreRecord('knowledgeDocs', id, patch as Record<string, unknown>, bumpQuota);
+    void persistCloud(() =>
+      updateFirestoreRecord('knowledgeDocs', id, patch as Record<string, unknown>, bumpQuota),
+    );
     setData((prev) => ({
       ...prev,
       knowledgeDocs: prev.knowledgeDocs.map((d) => (d.id === id ? { ...d, ...patch } : d)),
@@ -871,56 +1271,89 @@ export default function App() {
   };
 
   const handleDeleteKnowledgeDoc = (id: string) => {
-    if (user) void deleteFirestoreRecord('knowledgeDocs', id, bumpQuota);
+    void persistCloud(() => deleteFirestoreRecord('knowledgeDocs', id, bumpQuota));
     setData((prev) => ({ ...prev, knowledgeDocs: prev.knowledgeDocs.filter((d) => d.id !== id) }));
   };
 
-  // Workspace Roles (Team RBAC)
+  // Workspace Roles & Real Firebase Team Access (Atomic workspaceRoles + workspaceAccess)
   const handleCreateWorkspaceRole = (input: Omit<WorkspaceRole, 'id' | 'ownerId'>) => {
-    const rec: WorkspaceRole = { ...input, id: generateSafeId('rol'), ownerId };
-    if (user) void createFirestoreRecord('workspaceRoles', rec, bumpQuota);
+    const rec: WorkspaceRole = {
+      ...input,
+      email: normalizeEmail(input.email),
+      id: generateSafeId('rol'),
+      ownerId,
+    };
+    void persistCloud(
+      () => createWorkspaceRoleWithAccess(ownerId, data.profile.agencyName, rec, bumpQuota),
+      'Could not grant Firebase team access.',
+    );
     setData((prev) => ({ ...prev, workspaceRoles: [rec, ...prev.workspaceRoles] }));
-    showToast(`Invited ${rec.name} (${rec.role.replace('_', ' ')}).`);
+    showToast(`Granted ${rec.role.replace('_', ' ')} access to ${rec.name}.`);
   };
 
   const handleUpdateWorkspaceRole = (id: string, patch: Partial<WorkspaceRole>) => {
-    if (user) void updateFirestoreRecord('workspaceRoles', id, patch as Record<string, unknown>, bumpQuota);
+    const existingRole = data.workspaceRoles.find((r) => r.id === id);
+    if (existingRole) {
+      void persistCloud(
+        () =>
+          updateWorkspaceRoleWithAccess(
+            ownerId,
+            data.profile.agencyName,
+            existingRole,
+            patch,
+            bumpQuota,
+          ),
+        'Could not update Firebase team access.',
+      );
+    }
     setData((prev) => ({
       ...prev,
       workspaceRoles: prev.workspaceRoles.map((r) => (r.id === id ? { ...r, ...patch } : r)),
     }));
+    showToast(
+      patch.status === 'revoked'
+        ? 'Team access revoked immediately.'
+        : 'Team permissions updated.',
+    );
   };
 
   const handleDeleteWorkspaceRole = (id: string) => {
-    if (user) void deleteFirestoreRecord('workspaceRoles', id, bumpQuota);
+    const existingRole = data.workspaceRoles.find((r) => r.id === id);
+    if (existingRole) {
+      void persistCloud(
+        () => deleteWorkspaceRoleWithAccess(ownerId, id, existingRole.email, bumpQuota),
+        'Could not remove team access from Firebase.',
+      );
+    }
     setData((prev) => ({
       ...prev,
       workspaceRoles: prev.workspaceRoles.filter((r) => r.id !== id),
     }));
+    showToast('Removed team member access.');
   };
 
   // Marketing Attribution: UTM Links, Creative Library, Media Plans
   const handleCreateUtmLink = (input: Omit<UtmLink, 'id' | 'ownerId'>) => {
     const rec: UtmLink = { ...input, id: generateSafeId('utm'), ownerId };
-    if (user) void createFirestoreRecord('utmLinks', rec, bumpQuota);
+    void persistCloud(() => createFirestoreRecord('utmLinks', rec, bumpQuota));
     setData((prev) => ({ ...prev, utmLinks: [rec, ...prev.utmLinks] }));
     showToast(`Saved UTM tracking link "${rec.label}".`);
   };
 
   const handleDeleteUtmLink = (id: string) => {
-    if (user) void deleteFirestoreRecord('utmLinks', id, bumpQuota);
+    void persistCloud(() => deleteFirestoreRecord('utmLinks', id, bumpQuota));
     setData((prev) => ({ ...prev, utmLinks: prev.utmLinks.filter((u) => u.id !== id) }));
   };
 
   const handleCreateCreativeAsset = (input: Omit<CreativeAsset, 'id' | 'ownerId'>) => {
     const rec: CreativeAsset = { ...input, id: generateSafeId('cre'), ownerId };
-    if (user) void createFirestoreRecord('creativeAssets', rec, bumpQuota);
+    void persistCloud(() => createFirestoreRecord('creativeAssets', rec, bumpQuota));
     setData((prev) => ({ ...prev, creativeAssets: [rec, ...prev.creativeAssets] }));
     showToast(`Added creative asset "${rec.title}".`);
   };
 
   const handleUpdateCreativeStatus = (id: string, status: CreativeStatus) => {
-    if (user) void updateFirestoreRecord('creativeAssets', id, { status }, bumpQuota);
+    void persistCloud(() => updateFirestoreRecord('creativeAssets', id, { status }, bumpQuota));
     setData((prev) => ({
       ...prev,
       creativeAssets: prev.creativeAssets.map((c) => (c.id === id ? { ...c, status } : c)),
@@ -928,7 +1361,7 @@ export default function App() {
   };
 
   const handleDeleteCreativeAsset = (id: string) => {
-    if (user) void deleteFirestoreRecord('creativeAssets', id, bumpQuota);
+    void persistCloud(() => deleteFirestoreRecord('creativeAssets', id, bumpQuota));
     setData((prev) => ({
       ...prev,
       creativeAssets: prev.creativeAssets.filter((c) => c.id !== id),
@@ -937,13 +1370,13 @@ export default function App() {
 
   const handleCreateMediaPlan = (input: Omit<MediaPlanRow, 'id' | 'ownerId'>) => {
     const rec: MediaPlanRow = { ...input, id: generateSafeId('mpl'), ownerId };
-    if (user) void createFirestoreRecord('mediaPlans', rec, bumpQuota);
+    void persistCloud(() => createFirestoreRecord('mediaPlans', rec, bumpQuota));
     setData((prev) => ({ ...prev, mediaPlans: [rec, ...prev.mediaPlans] }));
     showToast(`Added media plan allocation for ${rec.clientName}.`);
   };
 
   const handleDeleteMediaPlan = (id: string) => {
-    if (user) void deleteFirestoreRecord('mediaPlans', id, bumpQuota);
+    void persistCloud(() => deleteFirestoreRecord('mediaPlans', id, bumpQuota));
     setData((prev) => ({ ...prev, mediaPlans: prev.mediaPlans.filter((m) => m.id !== id) }));
   };
 
@@ -951,6 +1384,7 @@ export default function App() {
   const handleCreateChangeOrderFromAlert = (alert: RetainerAlert) => {
     const totals = computeQuotationTotal(0, alert.suggestedOverageFee, 0, data.profile.defaultTaxRate);
     const quoteNumber = `S${String(44 + data.quotations.length).padStart(5, '0')}`;
+    const validUntil = new Date(Date.now() + 21 * 86400000).toISOString().slice(0, 10);
     const rec: Quotation = {
       id: generateSafeId('quo'),
       ownerId,
@@ -959,7 +1393,7 @@ export default function App() {
       clientName: alert.clientName,
       title: `Retainer Overage Change-Order (${alert.burnPct}% burn)`,
       status: 'draft',
-      validUntil: '2027-01-15',
+      validUntil,
       retainerAmount: 0,
       setupFee: alert.suggestedOverageFee,
       discountPct: 0,
@@ -973,7 +1407,7 @@ export default function App() {
       ],
       notes: `Auto-generated from Retainer Overburn Alert (${alert.burnPct}% utilization).`,
     };
-    if (user) void createFirestoreRecord('quotations', rec, bumpQuota);
+    void persistCloud(() => createFirestoreRecord('quotations', rec, bumpQuota));
     setData((prev) => ({ ...prev, quotations: [rec, ...prev.quotations] }));
     navigateTo('sales');
     showToast(`Change-Order Quote ${quoteNumber} created for ${alert.clientName}.`);
@@ -982,28 +1416,48 @@ export default function App() {
   // AI Copilot Save Callbacks
   const handleSaveAiQuotation = async (draft: Omit<Quotation, 'id' | 'ownerId'>) => {
     const rec: Quotation = { ...draft, id: generateSafeId('quo'), ownerId };
-    if (user) await createFirestoreRecord('quotations', rec, bumpQuota);
+    await persistCloud(() => createFirestoreRecord('quotations', rec, bumpQuota));
     setData((prev) => ({ ...prev, quotations: [rec, ...prev.quotations] }));
     showToast(`AI Proposal saved as Quotation ${rec.quoteNumber}.`, 'Open Sales', 'sales');
   };
 
   const handleSaveAiTask = async (draft: Omit<DeliverableTask, 'id' | 'ownerId'>) => {
     const rec: DeliverableTask = { ...draft, id: generateSafeId('tsk'), ownerId };
-    if (user) await createFirestoreRecord('tasks', rec, bumpQuota);
+    await persistCloud(() => createFirestoreRecord('tasks', rec, bumpQuota));
     setData((prev) => ({ ...prev, tasks: [rec, ...prev.tasks] }));
     showToast(`Saved "${rec.title}" to Projects.`, 'Open Projects', 'deliverables');
   };
 
   const handleSaveAiKnowledgeDoc = async (draft: Omit<KnowledgeDoc, 'id' | 'ownerId'>) => {
     const rec: KnowledgeDoc = { ...draft, id: generateSafeId('knw'), ownerId };
-    if (user) await createFirestoreRecord('knowledgeDocs', rec, bumpQuota);
+    await persistCloud(() => createFirestoreRecord('knowledgeDocs', rec, bumpQuota));
     setData((prev) => ({ ...prev, knowledgeDocs: [rec, ...prev.knowledgeDocs] }));
     showToast(`Saved "${rec.title}" to Knowledge Base.`, 'Open Wiki', 'knowledge');
   };
 
   const handleSaveProfile = async (patch: Partial<Omit<UserProfile, 'id' | 'email'>>) => {
-    if (user) await updateUserProfileInFirestore(user.uid, patch, bumpQuota);
-    setData((prev) => ({ ...prev, profile: { ...prev.profile, ...patch } }));
+    const nextProfile = { ...data.profile, ...patch };
+    await persistCloud(async () => {
+      if (user && isOwnWorkspace) {
+        await updateUserProfileInFirestore(user.uid, patch, bumpQuota);
+      }
+      if (user && canManageTeam) {
+        await saveWorkspaceSettingsInFirestore(
+          ownerId,
+          {
+            ownerId,
+            agencyName: nextProfile.agencyName,
+            currency: nextProfile.currency,
+            defaultTaxRate: nextProfile.defaultTaxRate,
+            targetUtilization: nextProfile.targetUtilization,
+            mrrGoal,
+            studioTheme,
+          },
+          bumpQuota,
+        );
+      }
+    }, 'Could not save agency settings to Firebase.');
+    setData((prev) => ({ ...prev, profile: nextProfile }));
   };
 
   const handleJumpToRecord = (recordType: string) => {
@@ -1033,8 +1487,17 @@ export default function App() {
     [data],
   );
 
-  const badgeCounts = useMemo(
-    () => ({
+  const badgeCounts = useMemo(() => {
+    const now = new Date();
+    const todayIso = formatIsoDateLocal(now);
+    const nowTime = formatNowTimeLocal(now);
+    const calendarDueCount = data.calendarEvents.filter(
+      (ev) =>
+        ev.status !== 'completed' &&
+        (ev.date === todayIso || isCalendarEventOverdue(ev, todayIso, nowTime)),
+    ).length;
+
+    return {
       openActivities: data.chatterLogs.filter((l) => l.logType === 'activity' && !l.done).length,
       openDeals: data.deals.filter((d) => d.stage !== 'won' && d.stage !== 'lost').length,
       draftQuotes: data.quotations.filter((q) => q.status === 'draft' || q.status === 'sent').length,
@@ -1044,9 +1507,9 @@ export default function App() {
       pendingLeaves: data.leaveRequests.filter((l) => l.status === 'pending').length,
       openTickets: data.tickets.filter((t) => t.stage !== 'solved').length,
       knowledgeDocs: data.knowledgeDocs.length,
-    }),
-    [data],
-  );
+      calendarDueCount,
+    };
+  }, [data]);
 
   const notifications = useMemo(
     () =>
@@ -1057,6 +1520,7 @@ export default function App() {
         tickets: data.tickets,
         leaveRequests: data.leaveRequests,
         timeEntries: data.timeEntries,
+        calendarEvents: data.calendarEvents,
       }),
     [
       data.clients,
@@ -1065,10 +1529,11 @@ export default function App() {
       data.tickets,
       data.leaveRequests,
       data.timeEntries,
+      data.calendarEvents,
     ],
   );
 
-  // Upgraded Universal Command Palette (Apps + Clients + Deals + Sales + Deliverables + Tickets + Playbooks)
+  // Upgraded Universal Command Palette (Apps + Calendar + Clients + Deals + Sales + Deliverables + Tickets + Playbooks)
   const commandResults = useMemo(() => {
     const q = commandQuery.trim().toLowerCase();
     const appEntries = (Object.keys(APP_META) as NavSection[])
@@ -1079,6 +1544,12 @@ export default function App() {
         sub: `Open ${APP_META[id].label} workspace`,
         nav: id,
       }));
+    const calendarEntries = data.calendarEvents.map((ev) => ({
+      kind: ev.category === 'post' ? 'Post' : ev.category === 'work' ? 'Work' : 'Event',
+      label: ev.title,
+      sub: `${ev.date}${ev.startTime ? ` · ${ev.startTime}` : ''}${ev.platform ? ` · ${ev.platform}` : ''}${ev.clientName ? ` · ${ev.clientName}` : ''}`,
+      nav: 'calendar' as NavSection,
+    }));
     const clientEntries = data.clients.map((c) => ({
       kind: 'Client',
       label: c.name,
@@ -1118,14 +1589,16 @@ export default function App() {
 
     const combined = [
       ...appEntries,
+      ...calendarEntries,
       ...clientEntries,
       ...dealEntries,
       ...quoteEntries,
       ...taskEntries,
       ...ticketEntries,
       ...docEntries,
-    ];
-    if (!q) return appEntries.slice(0, 8);
+    ].filter((item) => isSectionAllowed(item.nav, allowedSections));
+    const allowedAppEntries = appEntries.filter((item) => isSectionAllowed(item.nav, allowedSections));
+    if (!q) return allowedAppEntries.slice(0, 8);
     return combined
       .filter(
         (item) =>
@@ -1136,6 +1609,8 @@ export default function App() {
       .slice(0, 12);
   }, [
     commandQuery,
+    allowedSections,
+    data.calendarEvents,
     data.clients,
     data.deals,
     data.quotations,
@@ -1145,32 +1620,65 @@ export default function App() {
   ]);
 
   const currentMeta = APP_META[activeNav];
+  const visiblePeers = currentMeta.peers.filter((peerId) => isSectionAllowed(peerId, allowedSections));
+
+  // Wait for Firebase auth restoration before showing login or workspace
+  if (!authReady) {
+    return (
+      <div className="min-h-screen studio-grid-bg flex flex-col items-center justify-center p-6 text-center">
+        <div className="h-16 w-16 rounded-2xl border-2 border-[#14121E] bg-[#14121E] p-2.5 shadow-[4px_4px_0_#D7FF40] flex items-center justify-center">
+          <img src={DESI_MUCHADS_LOGO} alt="Desi Muchads" className="w-full h-full object-contain" />
+        </div>
+        <p className="mt-4 font-display text-sm font-extrabold text-[#14121E]">
+          Loading Desi Muchads ERP...
+        </p>
+      </div>
+    );
+  }
+
+  // Enforce Login Page Gate when neither Firebase user nor Admin session is active
+  if (!user && !adminSession) {
+    return (
+      <LoginView
+        invitedWorkspaceId={initialUrl.invitedWorkspaceId}
+        onGoogleSignIn={handleSignIn}
+        onEmailSignIn={handleEmailSignIn}
+        onEmailRegister={handleEmailRegister}
+        onPasswordReset={handlePasswordReset}
+        onAdminAuthenticated={handleAdminAuthenticated}
+      />
+    );
+  }
 
   return (
     <div
       data-studio-theme={studioTheme}
-      className="min-h-screen studio-grid-bg flex flex-col text-[#14121E]"
+      className="min-h-screen studio-grid-bg flex flex-col text-[#14121E] overflow-x-clip"
     >
       {/* Neo-Pop Deep Studio Ink Top Application Ribbon */}
-      <header className="h-14 bg-[var(--studio-ribbon)] text-white px-3 sm:px-5 flex items-center justify-between gap-3 sticky top-0 z-40 border-b-2 border-[#14121E] no-print">
-        <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
-          {/* Acid-Pop 9-Dot App Switcher */}
+      <header className="h-14 bg-[var(--studio-ribbon)] text-white px-2.5 sm:px-5 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-40 border-b-2 border-[#14121E] no-print">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          {/* Desi Muchads Branded Logo Home Button */}
           <button
             type="button"
-            onClick={toggleAppSwitcher}
-            aria-label={activeNav === 'home' ? 'Return to last app' : 'Open Apps Home'}
-            title="Studio Apps Switcher"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border-2 border-[#14121E] bg-[var(--studio-pop)] text-[#14121E] hover:brightness-95 transition shrink-0 shadow-[2px_2px_0_rgba(255,255,255,0.22)]"
+            onClick={() => navigateTo('home')}
+            aria-label="Desi Muchads Home"
+            title="Desi Muchads Home"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border-2 border-[#D7FF40] bg-[#14121E] p-1.5 hover:brightness-110 transition shrink-0 shadow-[2px_2px_0_rgba(215,255,64,0.45)]"
           >
-            <LayoutGrid className="w-4 h-4 stroke-[2.5]" />
+            <img
+              src={DESI_MUCHADS_LOGO}
+              alt="Desi Muchads Logo"
+              className="h-full w-full object-contain"
+            />
           </button>
 
           <button
             type="button"
             onClick={() => navigateTo('home')}
-            className="font-display font-extrabold text-sm sm:text-base tracking-tight text-white whitespace-nowrap hover:text-[var(--studio-pop)] transition"
+            className="font-display font-extrabold text-sm sm:text-base tracking-tight text-white truncate hover:text-[var(--studio-pop)] transition"
           >
-            {currentMeta.label}
+            {activeNav === 'home' ? data.profile.agencyName || 'Desi Muchads' : currentMeta.label}
           </button>
 
           {/* Contextual Module Links */}
@@ -1178,7 +1686,7 @@ export default function App() {
             aria-label="Quick module navigation"
             className="hidden md:flex items-center gap-1 ml-1 border-l border-white/20 pl-3"
           >
-            {currentMeta.peers.map((peerId) => (
+            {visiblePeers.map((peerId) => (
               <button
                 key={peerId}
                 type="button"
@@ -1191,8 +1699,30 @@ export default function App() {
           </nav>
         </div>
 
-        {/* Right Systray: Theme Swatches, Command Palette, Activities, Firebase Sync */}
+        {/* Right Systray: Workspace Switcher, Theme Swatches, Command Palette, Alerts, Firebase Sync */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Shared Team Workspace Switcher (visible when invited to shared workspaces) */}
+          {user && sharedWorkspaces.length > 0 && (
+            <div className="hidden md:flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2 py-1">
+              <Users className="w-3.5 h-3.5 text-[var(--studio-pop)] shrink-0" />
+              <select
+                aria-label="Switch active agency workspace"
+                value={ownerId}
+                onChange={(e) => void handleSwitchWorkspace(e.target.value)}
+                className="bg-transparent text-xs font-bold text-white outline-none cursor-pointer max-w-[140px]"
+              >
+                <option value={user.uid} className="text-[#14121E]">
+                  My Workspace
+                </option>
+                {sharedWorkspaces.map((ws) => (
+                  <option key={ws.id} value={ws.ownerId} className="text-[#14121E]">
+                    {ws.agencyName} ({ws.role.replace('_', ' ')})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Compact Theme Palette Switcher */}
           <div
             className="hidden xl:flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2 py-1"
@@ -1220,31 +1750,33 @@ export default function App() {
             type="button"
             onClick={() => setCommandOpen(true)}
             aria-label="Open Command Palette"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-white/20 transition whitespace-nowrap"
+            className="hidden sm:inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-2.5 text-xs font-bold text-white hover:bg-white/20 transition whitespace-nowrap"
           >
             <Search className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Jump</span>
+            <span>Jump</span>
             <kbd className="hidden lg:inline rounded bg-black/30 px-1.5 py-0.5 text-[10px] font-mono text-[var(--studio-pop)]">
               Ctrl+K
             </kbd>
           </button>
 
-          {/* Compact Role Preview Switcher */}
-          <div className="hidden lg:flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2 py-1">
-            <Shield className="w-3.5 h-3.5 text-[var(--studio-pop)] shrink-0" />
-            <select
-              aria-label="Active workspace role preview"
-              value={activeRole}
-              onChange={(e) => handleChangeActiveRole(e.target.value as WorkspaceRoleType)}
-              className="bg-transparent text-xs font-bold text-white outline-none cursor-pointer"
-            >
-              {WORKSPACE_ROLES.map((r) => (
-                <option key={r.value} value={r.value} className="text-[#14121E]">
-                  {r.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          {/* Compact Role Preview Switcher (Owners only) */}
+          {canManageTeam && (
+            <div className="hidden lg:flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2 py-1">
+              <Shield className="w-3.5 h-3.5 text-[var(--studio-pop)] shrink-0" />
+              <select
+                aria-label="Active workspace role preview"
+                value={activeRole}
+                onChange={(e) => handleChangeActiveRole(e.target.value as WorkspaceRoleType)}
+                className="bg-transparent text-xs font-bold text-white outline-none cursor-pointer"
+              >
+                {WORKSPACE_ROLES.map((r) => (
+                  <option key={r.value} value={r.value} className="text-[#14121E]">
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Agency Notification Center & SLA Radar */}
           <div className="relative">
@@ -1264,7 +1796,7 @@ export default function App() {
             </button>
 
             {notifOpen && (
-              <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border-2 border-[#14121E] bg-white text-[#14121E] shadow-[6px_6px_0_#14121E] z-50 overflow-hidden">
+              <div className="fixed sm:absolute right-3 sm:right-0 top-16 sm:top-auto sm:mt-2 w-[calc(100vw-1.5rem)] max-w-sm sm:w-96 rounded-2xl border-2 border-[#14121E] bg-white text-[#14121E] shadow-[6px_6px_0_#14121E] z-50 overflow-hidden">
                 <div className="px-4 py-3 bg-[#14121E] text-white flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <AlertTriangle className="w-4 h-4 text-[#D7FF40]" />
@@ -1321,40 +1853,57 @@ export default function App() {
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => navigateTo('discuss')}
-            aria-label="Open Discuss & Activities"
-            title="Discuss & Scheduled Activities"
-            className="relative hidden sm:inline-flex h-9 items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2.5 text-xs text-white hover:bg-white/20 transition"
-          >
-            <MessageSquare className="w-4 h-4" />
-            {badgeCounts.openActivities > 0 && (
-              <span className="rounded-md bg-[var(--studio-pop)] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#14121E]">
-                {badgeCounts.openActivities}
-              </span>
-            )}
-          </button>
+          {isSectionAllowed('discuss', allowedSections) && (
+            <button
+              type="button"
+              onClick={() => navigateTo('discuss')}
+              aria-label="Open Discuss & Activities"
+              title="Discuss & Scheduled Activities"
+              className="relative hidden sm:inline-flex h-9 items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2.5 text-xs text-white hover:bg-white/20 transition"
+            >
+              <MessageSquare className="w-4 h-4" />
+              {badgeCounts.openActivities > 0 && (
+                <span className="rounded-md bg-[var(--studio-pop)] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#14121E]">
+                  {badgeCounts.openActivities}
+                </span>
+              )}
+            </button>
+          )}
 
-          <div className="hidden md:block">
-            <PWAInstallButton compact />
-          </div>
+          {canManageTeam && (
+            <button
+              type="button"
+              onClick={() => navigateTo('admin')}
+              aria-label="Open Admin Panel"
+              title="Desi Muchads Admin Panel"
+              className={`hidden sm:inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-extrabold transition whitespace-nowrap ${
+                activeNav === 'admin'
+                  ? 'border-[#14121E] bg-[#D7FF40] text-[#14121E]'
+                  : 'border-white/25 bg-white/10 text-[#D7FF40] hover:bg-white/20'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Admin</span>
+            </button>
+          )}
+
+          <PWAInstallButton compact />
 
           {user ? (
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => void refreshCloudWorkspace(user)}
+                onClick={() => void refreshCloudWorkspace(user, ownerId)}
                 disabled={loadingCloud}
                 title="Refresh Firebase Cloud"
-                className="inline-flex items-center gap-1 rounded-xl border border-white/25 bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-white/20 transition whitespace-nowrap"
+                className="inline-flex h-9 items-center gap-1 rounded-xl border border-white/25 bg-white/10 px-2.5 text-xs font-bold text-white hover:bg-white/20 transition whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingCloud ? 'animate-spin' : ''}`} />
                 <span className="hidden sm:inline">{loadingCloud ? 'Syncing' : 'Cloud'}</span>
               </button>
               <button
                 type="button"
-                onClick={handleSignOut}
+                onClick={() => void handleSignOut()}
                 title={`Sign out (${user.email ?? 'Account'})`}
                 aria-label="Sign out"
                 className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-white/20 bg-white/10 text-white hover:bg-white/20"
@@ -1363,22 +1912,55 @@ export default function App() {
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={handleSignIn}
-              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[var(--studio-accent)] px-3 py-1.5 text-xs font-extrabold text-white hover:brightness-110 transition whitespace-nowrap"
-            >
-              <LogIn className="w-3.5 h-3.5 shrink-0" />
-              <span className="sm:hidden">Sync</span>
-              <span className="hidden sm:inline">Connect Firebase</span>
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void handleSignIn()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[var(--studio-accent)] px-2.5 sm:px-3 text-xs font-extrabold text-white hover:brightness-110 transition whitespace-nowrap"
+              >
+                <LogIn className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Sync Cloud</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                title="Lock & Sign Out"
+                aria-label="Lock & Sign Out"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-white/20 bg-white/10 text-white hover:bg-white/20"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
           )}
         </div>
       </header>
 
-      {/* Role Preview Banner (when non-owner role is active) */}
-      {activeRole !== 'owner' && (
-        <div className="bg-[#D7FF40] border-b-2 border-[#14121E] px-4 py-2 text-xs font-bold text-[#14121E] flex flex-wrap items-center justify-between gap-2 no-print">
+      {/* Shared Team Workspace Banner */}
+      {user && !isOwnWorkspace && activeMembership && (
+        <div className="bg-[#6D3BFF] border-b-2 border-[#14121E] px-3 sm:px-4 py-2 text-xs font-bold text-white flex flex-wrap items-center justify-between gap-2 no-print">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 text-[#D7FF40] shrink-0" />
+            <span>
+              Collaborating in <strong className="underline">{data.profile.agencyName}</strong> as{' '}
+              <strong className="text-[#D7FF40]">
+                {WORKSPACE_ROLES.find((r) => r.value === activeMembership.role)?.label ??
+                  activeMembership.role}
+              </strong>
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleSwitchWorkspace(user.uid)}
+            className="rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-0.5 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
+          >
+            Switch to My Workspace
+          </button>
+        </div>
+      )}
+
+      {/* Role Preview Banner (when owner previews a non-owner role) */}
+      {isOwnWorkspace && activeRole !== 'owner' && (
+        <div className="bg-[#D7FF40] border-b-2 border-[#14121E] px-3 sm:px-4 py-2 text-xs font-bold text-[#14121E] flex flex-wrap items-center justify-between gap-2 no-print">
           <div className="flex items-center gap-2">
             <Shield className="w-4 h-4 shrink-0" />
             <span>
@@ -1403,6 +1985,21 @@ export default function App() {
         </div>
       )}
 
+      {/* Global Alert Banner (visible on home screen too) */}
+      {authError && activeNav === 'home' && (
+        <div className="px-3 sm:px-8 pt-4 max-w-6xl w-full mx-auto">
+          <div
+            role="alert"
+            className="p-3.5 text-xs font-bold text-[#9F1239] bg-[#FFE4E6] border-2 border-[#14121E] rounded-2xl flex items-center justify-between gap-4"
+          >
+            <span>{authError}</span>
+            <button type="button" onClick={() => setAuthError(null)} className="underline shrink-0">
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Content Area */}
       {activeNav === 'home' ? (
         <OdooHomeView
@@ -1415,10 +2012,12 @@ export default function App() {
           mrrGoal={mrrGoal}
           onChangeMrrGoal={handleChangeMrrGoal}
           activeRole={activeRole}
+          allowedSections={allowedSections}
+          canOpenAdmin={canManageTeam}
           onOpenApp={navigateTo}
         />
       ) : (
-        <main className="flex-1 p-4 sm:p-6 lg:p-7 max-w-[1440px] w-full mx-auto space-y-5">
+        <main className="flex-1 px-3 pt-4 pb-24 sm:p-6 lg:p-7 md:pb-10 max-w-[1440px] w-full mx-auto space-y-5">
           {authError && (
             <div
               role="alert"
@@ -1483,6 +2082,23 @@ export default function App() {
                   onSaveQuotation={handleSaveAiQuotation}
                   onSaveTask={handleSaveAiTask}
                   onSaveKnowledgeDoc={handleSaveAiKnowledgeDoc}
+                  onNotify={(msg) => showToast(msg)}
+                />
+              )}
+
+              {activeNav === 'calendar' && (
+                <CalendarView
+                  ownerId={ownerId}
+                  agencyName={data.profile.agencyName}
+                  events={data.calendarEvents}
+                  clients={data.clients}
+                  teamMembers={data.teamMembers}
+                  tasks={data.tasks}
+                  leaveRequests={data.leaveRequests}
+                  defaultAssignee={data.profile.displayName || 'Agency Owner'}
+                  onCreateEvent={handleCreateCalendarEvent}
+                  onUpdateEvent={handleUpdateCalendarEvent}
+                  onDeleteEvent={handleDeleteCalendarEvent}
                   onNotify={(msg) => showToast(msg)}
                 />
               )}
@@ -1639,6 +2255,9 @@ export default function App() {
 
               {activeNav === 'hr' && (
                 <HrTimeOffView
+                  ownerId={ownerId}
+                  agencyName={data.profile.agencyName}
+                  canManageTeam={canManageTeam}
                   teamMembers={data.teamMembers}
                   leaveRequests={data.leaveRequests}
                   clients={data.clients}
@@ -1699,8 +2318,38 @@ export default function App() {
                 />
               )}
 
+              {activeNav === 'admin' && canManageTeam && (
+                <AdminPanelView
+                  ownerId={ownerId}
+                  agencyName={data.profile.agencyName}
+                  isFirebaseAuthenticated={Boolean(user)}
+                  firebaseEmail={user?.email ?? null}
+                  adminSession={adminSession}
+                  workspaceRoles={data.workspaceRoles}
+                  localPendingCount={localPendingCount}
+                  syncingLocal={syncingLocal}
+                  onCreateRole={(role) =>
+                    handleCreateWorkspaceRole({
+                      name: role.name,
+                      email: role.email,
+                      role: role.role,
+                      assignedClientIds: role.assignedClientIds,
+                      allowedSections: role.allowedSections,
+                      status: role.status,
+                    })
+                  }
+                  onUpdateRole={handleUpdateWorkspaceRole}
+                  onDeleteRole={handleDeleteWorkspaceRole}
+                  onConnectFirebase={handleSignIn}
+                  onSyncLocalToCloud={handleSyncLocalToCloud}
+                  onRevokeAllAdminSessions={handleRevokeAllAdminSessions}
+                  onLockAndSignOut={handleSignOut}
+                />
+              )}
+
               {activeNav === 'settings' && (
                 <SettingsView
+                  ownerId={user?.uid ?? 'local_workspace'}
                   isAuthenticated={Boolean(user)}
                   userEmail={user?.email ?? null}
                   profile={data.profile}
@@ -1713,12 +2362,24 @@ export default function App() {
                   timeEntries={data.timeEntries}
                   invoices={data.invoices}
                   expenses={data.expenses}
+                  workspaceRoles={data.workspaceRoles}
+                  sharedWorkspaces={sharedWorkspaces}
+                  activeWorkspaceOwnerId={ownerId}
+                  isOwnWorkspace={isOwnWorkspace}
+                  canManageTeam={canManageTeam}
+                  localPendingCount={localPendingCount}
+                  syncingLocal={syncingLocal}
                   activeRole={activeRole}
                   onChangeActiveRole={handleChangeActiveRole}
                   onSignIn={handleSignIn}
                   onSignOut={handleSignOut}
                   onSaveProfile={handleSaveProfile}
                   onClearAllData={handleClearAllData}
+                  onSyncLocalToCloud={handleSyncLocalToCloud}
+                  onSwitchWorkspace={handleSwitchWorkspace}
+                  onCreateWorkspaceRole={handleCreateWorkspaceRole}
+                  onUpdateWorkspaceRole={handleUpdateWorkspaceRole}
+                  onDeleteWorkspaceRole={handleDeleteWorkspaceRole}
                   clearingData={clearingData}
                 />
               )}
@@ -1794,14 +2455,69 @@ export default function App() {
         </div>
       )}
 
+      {/* Fixed Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile quick navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--studio-ribbon)] border-t-2 border-[#14121E] px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] no-print"
+      >
+        <div className="grid grid-cols-5 gap-1 max-w-md mx-auto">
+          {(activeRole === 'client_viewer'
+            ? [
+                { id: 'home' as NavSection, label: 'Apps', icon: LayoutGrid },
+                { id: 'portal' as NavSection, label: 'Portal', icon: Briefcase },
+                { id: 'deliverables' as NavSection, label: 'Work', icon: FolderKanban },
+                { id: 'helpdesk' as NavSection, label: 'Support', icon: MessageSquare },
+                { id: 'settings' as NavSection, label: 'Settings', icon: Settings },
+              ]
+            : canManageTeam
+              ? [
+                  { id: 'home' as NavSection, label: 'Apps', icon: LayoutGrid },
+                  { id: 'calendar' as NavSection, label: 'Calendar', icon: CalendarDays },
+                  { id: 'crm' as NavSection, label: 'CRM', icon: Briefcase },
+                  { id: 'finance' as NavSection, label: 'Finance', icon: Receipt },
+                  { id: 'admin' as NavSection, label: 'Admin', icon: ShieldCheck },
+                ]
+              : [
+                  { id: 'home' as NavSection, label: 'Apps', icon: LayoutGrid },
+                  { id: 'calendar' as NavSection, label: 'Calendar', icon: CalendarDays },
+                  { id: 'crm' as NavSection, label: 'CRM', icon: Briefcase },
+                  { id: 'finance' as NavSection, label: 'Finance', icon: Receipt },
+                  { id: 'settings' as NavSection, label: 'Settings', icon: Settings },
+                ]
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = activeNav === item.id;
+            const allowed = item.id === 'home' || isSectionAllowed(item.id, allowedSections);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                disabled={!allowed}
+                onClick={() => navigateTo(item.id)}
+                className={`flex flex-col items-center justify-center min-h-[48px] rounded-xl px-1 py-1 text-[10px] font-extrabold transition ${
+                  active
+                    ? 'bg-[var(--studio-pop)] text-[#14121E]'
+                    : allowed
+                      ? 'text-white/80 hover:bg-white/10 hover:text-white'
+                      : 'text-white/30 cursor-not-allowed'
+                }`}
+              >
+                <Icon className="w-4 h-4 mb-0.5 stroke-[2.25]" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
       {/* Neo-Pop Toast Notification */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-5 right-5 z-50 flex items-center gap-3 rounded-2xl border-2 border-[#14121E] bg-[#14121E] px-4 py-3 text-xs font-bold text-white shadow-[5px_5px_0_#D7FF40] no-print"
+          className="fixed bottom-20 md:bottom-5 left-3 right-3 md:left-auto md:right-5 z-50 flex items-center gap-3 rounded-2xl border-2 border-[#14121E] bg-[#14121E] px-4 py-3 text-xs font-bold text-white shadow-[5px_5px_0_#D7FF40] no-print"
         >
           <CheckCircle2 className="h-4 w-4 text-[#D7FF40] shrink-0" />
-          <span>{toast.text}</span>
+          <span className="flex-1">{toast.text}</span>
           {toast.actionLabel && toast.actionNav && (
             <button
               type="button"

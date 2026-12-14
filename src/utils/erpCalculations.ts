@@ -1,4 +1,5 @@
 import type {
+  CalendarEvent,
   Campaign,
   Client,
   CurrencyCode,
@@ -6,10 +7,17 @@ import type {
   Expense,
   Invoice,
   LeaveRequest,
+  NavSection,
   TeamMember,
   TimeEntry,
+  WorkspaceRoleType,
 } from '../types/erp';
-import { BLUEPRINT_LIMITS } from '../types/erp';
+import { ALL_ASSIGNABLE_SECTIONS, BLUEPRINT_LIMITS } from '../types/erp';
+import {
+  formatIsoDateLocal,
+  formatNowTimeLocal,
+  isCalendarEventOverdue,
+} from './calendarUtils';
 
 export interface CampaignMetrics {
   ctr: number;
@@ -81,18 +89,20 @@ export interface AgencySummaryKPIs {
   avgTeamUtilizationPct: number;
 }
 
-export function formatCurrency(amount: number, currency: CurrencyCode = 'USD'): string {
+export function formatCurrency(amount: number, currency: CurrencyCode = 'INR'): string {
   const safe = Number.isFinite(amount) ? amount : 0;
-  return new Intl.NumberFormat('en-US', {
+  const locale = currency === 'INR' ? 'en-IN' : 'en-US';
+  return new Intl.NumberFormat(locale, {
     style: 'currency',
     currency,
     maximumFractionDigits: Math.abs(safe) >= 1000 ? 0 : 2,
   }).format(safe);
 }
 
-export function formatCurrencyExact(amount: number, currency: CurrencyCode = 'USD'): string {
+export function formatCurrencyExact(amount: number, currency: CurrencyCode = 'INR'): string {
   const safe = Number.isFinite(amount) ? amount : 0;
-  return new Intl.NumberFormat('en-US', {
+  const locale = currency === 'INR' ? 'en-IN' : 'en-US';
+  return new Intl.NumberFormat(locale, {
     style: 'currency',
     currency,
     minimumFractionDigits: 2,
@@ -396,7 +406,7 @@ export function validateClientInput(input: {
   if (!Number.isFinite(input.retainerHours) || input.retainerHours < 0) {
     return 'Retainer hours must be a non-negative number.';
   }
-  if (!input.accountManager.trim()) return 'Account manager is required.';
+  if (input.accountManager.trim().length > 100) return 'Account manager name cannot exceed 100 characters.';
   return null;
 }
 
@@ -914,10 +924,10 @@ export function buildTimeToInvoiceDraft(
 export interface AgencyNotification {
   id: string;
   severity: 'critical' | 'warning' | 'info';
-  category: 'Retainer' | 'Invoice' | 'Helpdesk' | 'HR' | 'Sales';
+  category: 'Retainer' | 'Invoice' | 'Helpdesk' | 'HR' | 'Sales' | 'Calendar';
   title: string;
   detail: string;
-  targetSection: 'finance' | 'helpdesk' | 'hr' | 'sales';
+  targetSection: 'finance' | 'helpdesk' | 'hr' | 'sales' | 'calendar';
 }
 
 export function computeAgencyNotifications(input: {
@@ -927,6 +937,7 @@ export function computeAgencyNotifications(input: {
   tickets: { id: string; ticketNumber: string; clientName: string; subject: string; priority: string; stage: string }[];
   leaveRequests: LeaveRequest[];
   timeEntries: TimeEntry[];
+  calendarEvents?: CalendarEvent[];
 }): AgencyNotification[] {
   const items: AgencyNotification[] = [];
 
@@ -950,6 +961,26 @@ export function computeAgencyNotifications(input: {
       detail: `$${inv.totalAmount.toLocaleString()} past due since ${inv.dueDate}.`,
       targetSection: 'finance',
     });
+  }
+
+  if (input.calendarEvents && input.calendarEvents.length > 0) {
+    const now = new Date();
+    const todayIso = formatIsoDateLocal(now);
+    const nowTime = formatNowTimeLocal(now);
+    for (const ev of input.calendarEvents) {
+      if (isCalendarEventOverdue(ev, todayIso, nowTime)) {
+        const label =
+          ev.category === 'post' ? 'Post' : ev.category === 'work' ? 'Work' : 'Event';
+        items.push({
+          id: `notif_cal_${ev.id}`,
+          severity: ev.priority === 'high' || ev.category === 'post' ? 'critical' : 'warning',
+          category: 'Calendar',
+          title: `Overdue ${label}: ${ev.title}`,
+          detail: `${ev.date}${ev.startTime ? ` · ${ev.startTime}` : ''}${ev.clientName ? ` · ${ev.clientName}` : ''}`,
+          targetSection: 'calendar',
+        });
+      }
+    }
   }
 
   for (const tkt of input.tickets.filter(
@@ -1008,7 +1039,7 @@ export function buildIcsCalendar(
   const lines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    `PRODID:-//${escapeIcsText(agencyName || 'Meridian Studio ERP')}//Agency Schedule//EN`,
+    `PRODID:-//${escapeIcsText(agencyName || 'Agency Studio ERP')}//Agency Schedule//EN`,
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
   ];
@@ -1055,6 +1086,138 @@ export function buildGmailComposeUrl(to: string, subject: string, body: string):
     body: body.trim().slice(0, 1800),
   });
   return `https://mail.google.com/mail/?${params.toString()}`;
+}
+
+export function normalizeEmail(raw: string): string {
+  return raw.trim().toLowerCase().slice(0, 160);
+}
+
+export function isValidEmailAddress(raw: string): boolean {
+  const clean = normalizeEmail(raw);
+  return /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(clean);
+}
+
+export function buildWorkspaceAccessId(ownerId: string, memberEmail: string): string {
+  return `${ownerId.trim()}__${normalizeEmail(memberEmail)}`;
+}
+
+export function buildTeamInviteUrl(origin: string, pathname: string, ownerId: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const cleanPath = pathname.startsWith('/') ? pathname : `/${pathname}`;
+  return `${cleanOrigin}${cleanPath}?workspace=${encodeURIComponent(ownerId.trim())}`;
+}
+
+export function countDatasetRecords(data: {
+  clients: unknown[];
+  deals: unknown[];
+  quotations: unknown[];
+  campaigns: unknown[];
+  automations: unknown[];
+  tasks: unknown[];
+  teamMembers: unknown[];
+  leaveRequests: unknown[];
+  timeEntries: unknown[];
+  invoices: unknown[];
+  expenses: unknown[];
+  tickets: unknown[];
+  knowledgeDocs: unknown[];
+  chatterLogs: unknown[];
+  workspaceRoles: unknown[];
+  utmLinks: unknown[];
+  creativeAssets: unknown[];
+  mediaPlans: unknown[];
+  calendarEvents?: unknown[];
+}): number {
+  return (
+    data.clients.length +
+    data.deals.length +
+    data.quotations.length +
+    data.campaigns.length +
+    data.automations.length +
+    data.tasks.length +
+    data.teamMembers.length +
+    data.leaveRequests.length +
+    data.timeEntries.length +
+    data.invoices.length +
+    data.expenses.length +
+    data.tickets.length +
+    data.knowledgeDocs.length +
+    data.chatterLogs.length +
+    data.workspaceRoles.length +
+    data.utmLinks.length +
+    data.creativeAssets.length +
+    data.mediaPlans.length +
+    (data.calendarEvents?.length ?? 0)
+  );
+}
+
+export function canManageTeamForRole(role: string): boolean {
+  return role === 'owner';
+}
+
+export function canEditFinanceForRole(role: string): boolean {
+  return role === 'owner' || role === 'account_manager';
+}
+
+export function canEditOperationsForRole(role: string): boolean {
+  return role === 'owner' || role === 'account_manager' || role === 'creative_media';
+}
+
+const VALID_ASSIGNABLE_SET = new Set<string>(ALL_ASSIGNABLE_SECTIONS.map((s) => s.id));
+
+export function getDefaultSectionsForRole(role: WorkspaceRoleType): NavSection[] {
+  switch (role) {
+    case 'owner':
+      return ALL_ASSIGNABLE_SECTIONS.map((s) => s.id);
+    case 'account_manager':
+      return ['copilot', 'calendar', 'overview', 'discuss', 'crm', 'sales', 'campaigns', 'deliverables', 'time', 'finance', 'helpdesk', 'knowledge', 'portal'];
+    case 'creative_media':
+      return ['copilot', 'calendar', 'discuss', 'campaigns', 'deliverables', 'time', 'helpdesk', 'knowledge'];
+    case 'client_viewer':
+      return ['portal', 'deliverables', 'helpdesk'];
+    default:
+      return ['portal'];
+  }
+}
+
+export function sanitizeAllowedSections(sections?: string[] | null): NavSection[] {
+  if (!Array.isArray(sections)) return [];
+  const unique = new Set<NavSection>();
+  for (const s of sections) {
+    if (typeof s === 'string' && VALID_ASSIGNABLE_SET.has(s)) {
+      unique.add(s as NavSection);
+    }
+  }
+  return Array.from(unique);
+}
+
+export function getEffectiveAllowedSections(
+  role: WorkspaceRoleType,
+  customAllowedSections?: NavSection[] | null,
+  isAdminSession = false,
+): Set<NavSection> {
+  if (isAdminSession || role === 'owner') {
+    const full = new Set<NavSection>(['home', ...ALL_ASSIGNABLE_SECTIONS.map((s) => s.id)]);
+    if (isAdminSession || role === 'owner') full.add('admin');
+    return full;
+  }
+  const sanitized = sanitizeAllowedSections(customAllowedSections);
+  const chosen = sanitized.length > 0 ? sanitized : getDefaultSectionsForRole(role);
+  return new Set<NavSection>(['home', ...chosen]);
+}
+
+export function isSectionAllowed(
+  section: NavSection,
+  allowedOrRole: Set<NavSection> | WorkspaceRoleType,
+  customAllowedSections?: NavSection[] | null,
+  isAdminSession = false,
+): boolean {
+  if (allowedOrRole instanceof Set) {
+    return allowedOrRole.has(section);
+  }
+  return getEffectiveAllowedSections(allowedOrRole, customAllowedSections, isAdminSession).has(
+    section,
+  );
 }
 
 function round1(n: number): number {
