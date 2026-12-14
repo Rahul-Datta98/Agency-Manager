@@ -17,6 +17,7 @@ export default defineConfig(() => {
           type: 'module',
         },
         includeAssets: [
+          'icon.svg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -27,13 +28,17 @@ export default defineConfig(() => {
           id: '/',
           name: 'Desi Muchads ERP',
           short_name: 'DesiMuchads',
-          description: 'Desi Muchads Marketing Agency ERP with INR billing, Firebase cloud sync, section permissions, and offline mobile app support.',
+          description:
+            'Desi Muchads Marketing Agency ERP with live CRM, Lead Sheet, Calendar, INR billing, Firebase cloud sync, and offline mobile support.',
           start_url: '/',
           scope: '/',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
           orientation: 'any',
           theme_color: '#14121E',
           background_color: '#14121E',
+          prefer_related_applications: false,
+          categories: ['business', 'productivity'],
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -54,10 +59,43 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
           ],
+          shortcuts: [
+            {
+              name: 'CRM & Lead Sheet',
+              short_name: 'CRM',
+              description: 'Open Clients, Deals, Lead Sheet & Area Search',
+              url: '/?section=crm',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Studio Calendar',
+              short_name: 'Calendar',
+              description: 'Open Events, Social Posts & Work Schedule',
+              url: '/?section=calendar',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'INR Accounting',
+              short_name: 'Finance',
+              description: 'Open Invoices, Expenses & Recurring Bills',
+              url: '/?section=finance',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Live Dashboard',
+              short_name: 'Dashboard',
+              description: 'Open Executive Agency BI & Live Team Feed',
+              url: '/?section=overview',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
             {
@@ -65,6 +103,20 @@ export default defineConfig(() => {
               handler: 'CacheFirst',
               options: {
                 cacheName: 'google-fonts-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'gstatic-fonts-cache',
                 expiration: {
                   maxEntries: 10,
                   maxAgeSeconds: 60 * 60 * 24 * 365,

@@ -3,8 +3,10 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  CheckSquare,
   ClipboardCopy,
   Cloud,
+  Copy,
   Database,
   Download,
   ExternalLink,
@@ -13,13 +15,19 @@ import {
   LogIn,
   LogOut,
   Mail,
+  MessageCircle,
   Printer,
+  RefreshCw,
   RotateCcw,
   Save,
   Shield,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
+  Upload,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import type {
   Campaign,
@@ -30,22 +38,33 @@ import type {
   Expense,
   Invoice,
   LeaveRequest,
+  NavSection,
   QuotaCounters,
   TimeEntry,
   UserProfile,
+  WorkspaceRole,
   WorkspaceRoleType,
 } from '../types/erp';
-import { WORKSPACE_ROLES } from '../types/erp';
+import { ALL_ASSIGNABLE_SECTIONS, WORKSPACE_ROLES } from '../types/erp';
 import {
   buildAgencyFinancialReportCsv,
   buildGmailComposeUrl,
   buildIcsCalendar,
   computeCampaignMetrics,
   formatCurrency,
+  getDefaultSectionsForRole,
   isSafeHttpUrl,
   toCsv,
 } from '../utils/erpCalculations';
+import {
+  buildTeamInviteMessage,
+  buildWhatsAppInviteUrl,
+  DESI_MUCHADS_SHARED_WORKSPACE_ID,
+  type CloudSyncState,
+} from '../utils/workspaceSync';
+import { formatRelativeActivityTime } from '../utils/liveActivity';
 import { PWAInstallButton } from './PWAInstallButton';
+import { parseWorkspaceBackupJson, type ParsedBackupSummary } from '../utils/backupRestore';
 
 interface ClientPortalViewProps {
   agencyName: string;
@@ -458,21 +477,30 @@ interface SettingsViewProps {
   activeWorkspaceOwnerId?: string;
   isOwnWorkspace?: boolean;
   canManageTeam?: boolean;
+  canEditWorkspace?: boolean;
+  syncState?: CloudSyncState;
+  lastSyncedAt?: number | null;
+  isOnline?: boolean;
   localPendingCount?: number;
   syncingLocal?: boolean;
   activeRole: WorkspaceRoleType;
   onChangeActiveRole: (role: WorkspaceRoleType) => void;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
+  onForceRefresh?: () => Promise<void>;
   onSaveProfile: (patch: Partial<Omit<UserProfile, 'id' | 'email'>>) => Promise<void>;
   onClearAllData: () => Promise<void>;
   onSyncLocalToCloud?: () => Promise<void>;
   onSwitchWorkspace?: (targetOwnerId: string) => Promise<void>;
-  onCreateWorkspaceRole?: (input: Omit<import('../types/erp').WorkspaceRole, 'id' | 'ownerId'>) => void;
-  onUpdateWorkspaceRole?: (id: string, patch: Partial<import('../types/erp').WorkspaceRole>) => void;
+  onCreateWorkspaceRole?: (input: Omit<WorkspaceRole, 'id' | 'ownerId'>) => void;
+  onUpdateWorkspaceRole?: (id: string, patch: Partial<WorkspaceRole>) => void;
   onDeleteWorkspaceRole?: (id: string) => void;
   fullDataset?: import('../data/demoSeed').ErpDataset;
   clearingData?: boolean;
+  onImportWorkspaceBackup?: (
+    dataset: import('../data/demoSeed').ErpDataset,
+    summary: ParsedBackupSummary,
+  ) => Promise<void>;
 }
 
 export function SettingsView({
@@ -494,12 +522,17 @@ export function SettingsView({
   activeWorkspaceOwnerId,
   isOwnWorkspace = true,
   canManageTeam = true,
+  canEditWorkspace = true,
+  syncState = 'local_only',
+  lastSyncedAt = null,
+  isOnline = true,
   localPendingCount = 0,
   syncingLocal = false,
   activeRole,
   onChangeActiveRole,
   onSignIn,
   onSignOut,
+  onForceRefresh,
   onSaveProfile,
   onClearAllData,
   onSyncLocalToCloud,
@@ -509,6 +542,7 @@ export function SettingsView({
   onDeleteWorkspaceRole,
   fullDataset,
   clearingData = false,
+  onImportWorkspaceBackup,
 }: SettingsViewProps) {
   const [agencyName, setAgencyName] = useState(profile.agencyName);
   const [displayName, setDisplayName] = useState(profile.displayName);
@@ -517,6 +551,15 @@ export function SettingsView({
   const [targetUtilization, setTargetUtilization] = useState(String(profile.targetUtilization));
   const [savedBanner, setSavedBanner] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [pendingBackup, setPendingBackup] = useState<{
+    dataset: import('../data/demoSeed').ErpDataset;
+    summary: ParsedBackupSummary;
+    fileName: string;
+  } | null>(null);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [refreshingSync, setRefreshingSync] = useState(false);
+  const backupInputRef = React.useRef<HTMLInputElement | null>(null);
 
   // Team Access invite form state
   const [memberName, setMemberName] = useState('');
@@ -524,6 +567,9 @@ export function SettingsView({
   const [memberRole, setMemberRole] = useState<WorkspaceRoleType>('account_manager');
   const [teamError, setTeamError] = useState<string | null>(null);
   const [copiedInviteUrl, setCopiedInviteUrl] = useState(false);
+  const [copiedMemberId, setCopiedMemberId] = useState<string | null>(null);
+  const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
 
   useEffect(() => {
     setAgencyName(profile.agencyName);
@@ -534,6 +580,16 @@ export function SettingsView({
   }, [profile]);
 
   const effectiveOwnerId = activeWorkspaceOwnerId || ownerId;
+  const activeExternalWorkspaces = useMemo(
+    () =>
+      sharedWorkspaces.filter(
+        (ws) =>
+          ws.status !== 'revoked' &&
+          ws.ownerId !== DESI_MUCHADS_SHARED_WORKSPACE_ID &&
+          ws.ownerId !== ownerId,
+      ),
+    [sharedWorkspaces, ownerId],
+  );
   const teamInviteUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}${window.location.pathname}?workspace=${encodeURIComponent(effectiveOwnerId)}`
@@ -549,6 +605,48 @@ export function SettingsView({
     window.setTimeout(() => setCopiedInviteUrl(false), 2500);
   };
 
+  const handleCopyMemberInvite = async (memberId: string, msg: string) => {
+    try {
+      await navigator.clipboard.writeText(msg);
+    } catch {
+      // ignore
+    }
+    setCopiedMemberId(memberId);
+    window.setTimeout(() => setCopiedMemberId((prev) => (prev === memberId ? null : prev)), 2200);
+  };
+
+  const handleForceRefreshClick = async () => {
+    if (!onForceRefresh) return;
+    setRefreshingSync(true);
+    try {
+      await onForceRefresh();
+    } finally {
+      setRefreshingSync(false);
+    }
+  };
+
+  const toggleMemberSection = (member: WorkspaceRole, section: NavSection) => {
+    if (!onUpdateWorkspaceRole) return;
+    const current =
+      member.allowedSections && member.allowedSections.length > 0
+        ? member.allowedSections
+        : getDefaultSectionsForRole(member.role);
+    const next = current.includes(section)
+      ? current.filter((s) => s !== section)
+      : [...current, section];
+    if (next.length === 0) return;
+    onUpdateWorkspaceRole(member.id, { allowedSections: next });
+  };
+
+  const toggleMemberClient = (member: WorkspaceRole, clientId: string) => {
+    if (!onUpdateWorkspaceRole) return;
+    const current = member.assignedClientIds ?? [];
+    const next = current.includes(clientId)
+      ? current.filter((id) => id !== clientId)
+      : [...current, clientId];
+    onUpdateWorkspaceRole(member.id, { assignedClientIds: next.slice(0, 25) });
+  };
+
   const handleInviteTeammate = (e: React.FormEvent) => {
     e.preventDefault();
     setTeamError(null);
@@ -559,7 +657,7 @@ export function SettingsView({
       return;
     }
     if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(cleanEmail)) {
-      setTeamError('Enter a valid Google email address for your teammate.');
+      setTeamError('Enter a valid email address (Google or Email Sign-In).');
       return;
     }
     if (workspaceRoles.some((r) => r.email.toLowerCase() === cleanEmail)) {
@@ -571,6 +669,7 @@ export function SettingsView({
       email: cleanEmail.slice(0, 160),
       role: memberRole,
       assignedClientIds: [],
+      allowedSections: getDefaultSectionsForRole(memberRole),
       status: 'active',
     });
     setMemberName('');
@@ -687,10 +786,10 @@ export function SettingsView({
               <span>Multi-User Firebase Team Access</span>
             </div>
             <h2 className="font-display text-lg font-extrabold text-[#14121E]">
-              Give Your Team Access to Work Together
+              Give Your Team Live Access Across Mobile &amp; PC
             </h2>
             <p className="text-xs text-[#5B586B] mt-0.5">
-              Add teammates by their Google email below, then share your workspace invite link. Once they sign in with Google, Firebase grants their exact role automatically.
+              Add teammates by their Google or Email sign-in address below. Role changes, section permissions, and revocations sync instantaneously in real time across every open device.
             </p>
           </div>
           <button
@@ -703,16 +802,31 @@ export function SettingsView({
           </button>
         </div>
 
-        {/* Shared Workspace Switcher when invited to other workspaces */}
-        {isAuthenticated && sharedWorkspaces.length > 0 && onSwitchWorkspace && (
+        {/* Workspace Switcher — always available when signed in (Shared HQ, Personal, or Invited) */}
+        {isAuthenticated && onSwitchWorkspace && (
           <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="text-xs font-bold text-[#14121E]">
-              Active Workspace:{' '}
+              Active Cloud Workspace:{' '}
               <span className="text-[#6D3BFF]">
-                {isOwnWorkspace ? `${profile.agencyName} (Your Workspace)` : `${profile.agencyName} (Shared Team)`}
+                {effectiveOwnerId === DESI_MUCHADS_SHARED_WORKSPACE_ID
+                  ? `${profile.agencyName} HQ (Live Shared Team)`
+                  : isOwnWorkspace
+                    ? 'My Personal Workspace'
+                    : `${profile.agencyName} (Shared Team)`}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void onSwitchWorkspace(DESI_MUCHADS_SHARED_WORKSPACE_ID)}
+                className={`rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-xs font-bold ${
+                  effectiveOwnerId === DESI_MUCHADS_SHARED_WORKSPACE_ID
+                    ? 'bg-[#14121E] text-[#D7FF40]'
+                    : 'bg-white text-[#14121E]'
+                }`}
+              >
+                Desi Muchads HQ (Shared)
+              </button>
               <button
                 type="button"
                 onClick={() => void onSwitchWorkspace(ownerId)}
@@ -720,15 +834,15 @@ export function SettingsView({
                   isOwnWorkspace ? 'bg-[#14121E] text-[#D7FF40]' : 'bg-white text-[#14121E]'
                 }`}
               >
-                My Workspace
+                My Personal Workspace
               </button>
-              {sharedWorkspaces.map((ws) => (
+              {activeExternalWorkspaces.map((ws) => (
                 <button
                   key={ws.id}
                   type="button"
                   onClick={() => void onSwitchWorkspace(ws.ownerId)}
                   className={`rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-xs font-bold ${
-                    activeWorkspaceOwnerId === ws.ownerId
+                    effectiveOwnerId === ws.ownerId
                       ? 'bg-[#14121E] text-[#D7FF40]'
                       : 'bg-white text-[#14121E]'
                   }`}
@@ -743,7 +857,7 @@ export function SettingsView({
         {!isAuthenticated && (
           <div className="rounded-xl border-2 border-[#14121E] bg-[#FEF3C7] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs font-bold text-[#92400E]">
             <span>
-              Connect Google Firebase first so your team invites sync to the cloud and teammates can join from their own devices.
+              Connect Firebase first so your team invites sync live to the cloud and teammates can join from their own Mobile or PC devices.
             </span>
             <button
               type="button"
@@ -773,27 +887,27 @@ export function SettingsView({
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
               <div className="sm:col-span-3">
                 <label htmlFor="team-member-name" className="block text-[11px] font-bold text-[#14121E] mb-1">
-                  Teammate Name *
+                  Teammate / Client Name *
                 </label>
                 <input
                   id="team-member-name"
                   type="text"
                   value={memberName}
                   onChange={(e) => setMemberName(e.target.value)}
-                  placeholder="Alex Rivera"
+                  placeholder="Rohan Verma"
                   className="studio-input w-full px-3 py-2 text-sm"
                 />
               </div>
               <div className="sm:col-span-4">
                 <label htmlFor="team-member-email" className="block text-[11px] font-bold text-[#14121E] mb-1">
-                  Google Email *
+                  Login Email (Google or Email) *
                 </label>
                 <input
                   id="team-member-email"
                   type="email"
                   value={memberEmail}
                   onChange={(e) => setMemberEmail(e.target.value)}
-                  placeholder="alex@youragency.com"
+                  placeholder="rohan@desimuchads.com"
                   className="studio-input w-full px-3 py-2 text-sm"
                 />
               </div>
@@ -827,104 +941,274 @@ export function SettingsView({
         {workspaceRoles.length > 0 ? (
           <div className="divide-y-2 divide-[#14121E]/10 rounded-xl border-2 border-[#14121E] overflow-hidden bg-white">
             {workspaceRoles.map((member) => {
+              const memberSections =
+                member.allowedSections && member.allowedSections.length > 0
+                  ? member.allowedSections
+                  : getDefaultSectionsForRole(member.role);
+              const isExpanded = expandedMemberId === member.id;
+              const isConfirmingRemove = confirmRemoveId === member.id;
               const roleLabel =
                 WORKSPACE_ROLES.find((r) => r.value === member.role)?.label ?? member.role;
+              const inviteMsg = buildTeamInviteMessage({
+                memberName: member.name,
+                memberEmail: member.email,
+                agencyName: profile.agencyName,
+                roleLabel,
+                sectionCount: memberSections.length,
+                inviteUrl: teamInviteUrl,
+              });
               const inviteGmail = buildGmailComposeUrl(
                 member.email,
-                `Invitation: Join ${profile.agencyName} Workspace`,
-                `Hi ${member.name},\n\nI've granted you ${roleLabel} access to our ${profile.agencyName} workspace.\n\nOpen this link and click "Connect Firebase" using your Google account (${member.email}):\n${teamInviteUrl}\n\nSee you inside!`,
+                `Invitation: Join ${profile.agencyName} Live Workspace`,
+                inviteMsg,
               );
+              const inviteWhatsApp = buildWhatsAppInviteUrl(inviteMsg);
               return (
-                <div
-                  key={member.id}
-                  className="p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-display text-sm font-extrabold text-[#14121E]">
-                        {member.name}
-                      </span>
-                      <span
-                        className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded border border-[#14121E] ${
-                          member.status === 'active'
-                            ? 'bg-[#CCFBF1] text-[#0F766E]'
-                            : member.status === 'invited'
-                              ? 'bg-[#FEF3C7] text-[#92400E]'
-                              : 'bg-[#FFE4E6] text-[#9F1239]'
-                        }`}
-                      >
-                        {member.status}
-                      </span>
+                <div key={member.id}>
+                  <div className="p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-display text-sm font-extrabold text-[#14121E]">
+                          {member.name}
+                        </span>
+                        <span
+                          className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded border border-[#14121E] ${
+                            member.status === 'active'
+                              ? 'bg-[#CCFBF1] text-[#0F766E]'
+                              : member.status === 'invited'
+                                ? 'bg-[#FEF3C7] text-[#92400E]'
+                                : 'bg-[#FFE4E6] text-[#9F1239]'
+                          }`}
+                        >
+                          {member.status}
+                        </span>
+                        <span className="text-[11px] font-bold text-[#6D3BFF]">
+                          {memberSections.length} sections
+                        </span>
+                      </div>
+                      <div className="text-xs font-mono text-[#5B586B] truncate">{member.email}</div>
                     </div>
-                    <div className="text-xs font-mono text-[#5B586B] truncate">{member.email}</div>
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    {canManageTeam && onUpdateWorkspaceRole ? (
-                      <select
-                        aria-label={`Role for ${member.name}`}
-                        value={member.role}
-                        onChange={(e) =>
-                          onUpdateWorkspaceRole(member.id, {
-                            role: e.target.value as WorkspaceRoleType,
-                          })
-                        }
-                        className="studio-input !w-auto !py-1.5 !px-2.5 text-xs font-bold"
-                      >
-                        {WORKSPACE_ROLES.map((r) => (
-                          <option key={r.value} value={r.value}>
-                            {r.label}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="text-xs font-bold text-[#14121E] px-2 py-1 rounded-lg bg-[#F5F2EB] border border-[#14121E]">
-                        {roleLabel}
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canManageTeam && onUpdateWorkspaceRole && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedMemberId(isExpanded ? null : member.id)
+                          }
+                          className={`rounded-xl border-2 border-[#14121E] px-2.5 py-1.5 text-xs font-extrabold transition ${
+                            isExpanded
+                              ? 'bg-[#14121E] text-[#D7FF40]'
+                              : 'bg-[#F5F2EB] text-[#14121E] hover:bg-[#D7FF40]'
+                          }`}
+                        >
+                          {isExpanded ? 'Hide Access' : 'Edit Access'}
+                        </button>
+                      )}
 
-                    <a
-                      href={inviteGmail}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="studio-btn-outline px-2.5 py-1.5 text-xs"
-                    >
-                      <Mail className="w-3.5 h-3.5" />
-                      Send Invite
-                    </a>
+                      {canManageTeam && onUpdateWorkspaceRole ? (
+                        <select
+                          aria-label={`Role for ${member.name}`}
+                          value={member.role}
+                          onChange={(e) => {
+                            const nextRole = e.target.value as WorkspaceRoleType;
+                            onUpdateWorkspaceRole(member.id, {
+                              role: nextRole,
+                              allowedSections: getDefaultSectionsForRole(nextRole),
+                            });
+                          }}
+                          className="studio-input !w-auto !py-1.5 !px-2.5 text-xs font-bold"
+                        >
+                          {WORKSPACE_ROLES.map((r) => (
+                            <option key={r.value} value={r.value}>
+                              {r.label}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="text-xs font-bold text-[#14121E] px-2 py-1 rounded-lg bg-[#F5F2EB] border border-[#14121E]">
+                          {roleLabel}
+                        </span>
+                      )}
 
-                    {canManageTeam && onUpdateWorkspaceRole && (
                       <button
                         type="button"
-                        onClick={() =>
-                          onUpdateWorkspaceRole(member.id, {
-                            status: member.status === 'revoked' ? 'active' : 'revoked',
-                          })
-                        }
+                        onClick={() => void handleCopyMemberInvite(member.id, inviteMsg)}
                         className="studio-btn-outline px-2.5 py-1.5 text-xs"
                       >
-                        {member.status === 'revoked' ? 'Reactivate' : 'Revoke'}
+                        {copiedMemberId === member.id ? (
+                          <Check className="w-3.5 h-3.5 text-[#0F766E]" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        {copiedMemberId === member.id ? 'Copied' : 'Copy'}
                       </button>
-                    )}
 
-                    {canManageTeam && onDeleteWorkspaceRole && (
-                      <button
-                        type="button"
-                        onClick={() => onDeleteWorkspaceRole(member.id)}
-                        aria-label={`Remove team access for ${member.name}`}
-                        className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[#FFE4E6] hover:text-[#9F1239]"
+                      <a
+                        href={inviteWhatsApp}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="studio-btn-outline px-2.5 py-1.5 text-xs"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                        <MessageCircle className="w-3.5 h-3.5 text-[#0F766E]" />
+                        WhatsApp
+                      </a>
+
+                      <a
+                        href={inviteGmail}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="studio-btn-outline px-2.5 py-1.5 text-xs"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        Email
+                      </a>
+
+                      {canManageTeam && onUpdateWorkspaceRole && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateWorkspaceRole(member.id, {
+                              status: member.status === 'revoked' ? 'active' : 'revoked',
+                            })
+                          }
+                          className="studio-btn-outline px-2.5 py-1.5 text-xs"
+                        >
+                          {member.status === 'revoked' ? 'Reactivate' : 'Revoke'}
+                        </button>
+                      )}
+
+                      {canManageTeam && onDeleteWorkspaceRole && (
+                        isConfirmingRemove ? (
+                          <div className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#FFE4E6] px-2 py-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteWorkspaceRole(member.id);
+                                setConfirmRemoveId(null);
+                              }}
+                              className="rounded border border-[#14121E] bg-[#E11D48] px-2 py-0.5 text-[11px] font-extrabold text-white"
+                            >
+                              Remove
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveId(null)}
+                              className="rounded border border-[#14121E] bg-white px-2 py-0.5 text-[11px] font-bold text-[#14121E]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveId(member.id)}
+                            aria-label={`Remove team access for ${member.name}`}
+                            className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[#FFE4E6] hover:text-[#9F1239]"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )
+                      )}
+                    </div>
                   </div>
+
+                  {isExpanded && canManageTeam && onUpdateWorkspaceRole && (
+                    <div className="border-t-2 border-[#14121E]/15 bg-[#FAF7F0] p-3.5 space-y-3">
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#5B586B]">
+                            Allowed ERP Sections ({memberSections.length})
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateWorkspaceRole(member.id, {
+                                  allowedSections: ALL_ASSIGNABLE_SECTIONS.map((s) => s.id),
+                                })
+                              }
+                              className="text-[11px] font-extrabold text-[#6D3BFF] hover:underline"
+                            >
+                              All Sections
+                            </button>
+                            <span className="text-[#5B586B]">·</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateWorkspaceRole(member.id, {
+                                  allowedSections: getDefaultSectionsForRole(member.role),
+                                })
+                              }
+                              className="text-[11px] font-extrabold text-[#14121E] hover:underline"
+                            >
+                              Role Default
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                          {ALL_ASSIGNABLE_SECTIONS.map((sec) => {
+                            const enabled = memberSections.includes(sec.id);
+                            return (
+                              <button
+                                key={sec.id}
+                                type="button"
+                                onClick={() => toggleMemberSection(member, sec.id)}
+                                aria-pressed={enabled}
+                                className={`flex items-center gap-2 rounded-xl border-2 px-2.5 py-1.5 text-left text-xs font-bold transition ${
+                                  enabled
+                                    ? 'border-[#14121E] bg-[#D7FF40] text-[#14121E]'
+                                    : 'border-[#14121E]/20 bg-white text-[#5B586B] hover:border-[#14121E]'
+                                }`}
+                              >
+                                {enabled ? (
+                                  <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <Square className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span className="truncate">{sec.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {clients.length > 0 && (
+                        <div className="space-y-1.5 pt-2 border-t border-[#14121E]/10">
+                          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#5B586B]">
+                            Assigned Client Brands ({member.assignedClientIds.length})
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {clients.map((cli) => {
+                              const picked = member.assignedClientIds.includes(cli.id);
+                              return (
+                                <button
+                                  key={cli.id}
+                                  type="button"
+                                  onClick={() => toggleMemberClient(member, cli.id)}
+                                  aria-pressed={picked}
+                                  className={`rounded-lg border-2 px-2.5 py-1 text-xs font-bold transition ${
+                                    picked
+                                      ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40]'
+                                      : 'border-[#14121E]/25 bg-white text-[#14121E] hover:border-[#14121E]'
+                                  }`}
+                                >
+                                  {cli.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         ) : (
           <div className="rounded-xl border-2 border-dashed border-[#14121E]/25 bg-[#F5F2EB]/60 p-4 text-center text-xs text-[#5B586B]">
-            No team members added yet. Add a teammate&apos;s Google email above to share live Firebase access.
+            No team members added yet. Add a teammate&apos;s Google or Email login above to share live Firebase access.
           </div>
         )}
       </div>
@@ -1034,24 +1318,41 @@ export function SettingsView({
                 </h2>
               </div>
               <span
-                className={`text-xs font-extrabold uppercase tracking-wider ${
-                  isAuthenticated ? 'text-[#0F766E]' : 'text-[#B45309]'
+                className={`inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider ${
+                  !isOnline
+                    ? 'text-[#B45309]'
+                    : isAuthenticated && syncState === 'live'
+                      ? 'text-[#0F766E]'
+                      : isAuthenticated && (syncState === 'saving' || syncState === 'connecting')
+                        ? 'text-[#6D3BFF]'
+                        : 'text-[#B45309]'
                 }`}
               >
-                {isAuthenticated ? '● Cloud Synced' : '○ Local Browser'}
+                {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+                {!isOnline
+                  ? 'Offline (Queued)'
+                  : !isAuthenticated
+                    ? 'Local Browser'
+                    : syncState === 'live'
+                      ? `Live Sync${lastSyncedAt ? ` · ${formatRelativeActivityTime(lastSyncedAt)}` : ''}`
+                      : syncState === 'saving' || syncState === 'connecting'
+                        ? 'Syncing...'
+                        : syncState === 'unverified_email'
+                          ? 'Verify Email'
+                          : 'Cloud Attention'}
               </span>
             </div>
 
             <p className="text-xs text-[#5B586B]">
               {isAuthenticated
-                ? `Signed in as ${userEmail}. All 22 Firestore collections — including Lead Sheet, Studio Calendar, Recurring Expenses, settings, and team permissions — are backed to Firebase.`
-                : 'Currently storing changes in your browser. Connect Google Firebase to back up all 22 ERP collections, Lead Sheet, Calendar, Recurring Expenses, and team permissions to the cloud.'}
+                ? `Signed in as ${userEmail}. All 22 Firestore collections + live team permissions are synced in real time across Mobile & PC with multi-tab offline persistence.`
+                : 'Currently storing changes in your browser. Connect Firebase with Google or Email to sync all 22 ERP collections and team permissions live across devices.'}
             </p>
 
-            {isAuthenticated && isOwnWorkspace && localPendingCount > 0 && onSyncLocalToCloud && (
+            {isAuthenticated && canEditWorkspace && localPendingCount > 0 && onSyncLocalToCloud && (
               <div className="rounded-xl border-2 border-[#14121E] bg-[#D7FF40]/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <span className="text-xs font-bold text-[#14121E]">
-                  Found {localPendingCount} local browser record{localPendingCount === 1 ? '' : 's'} not yet uploaded.
+                  Found {localPendingCount} local browser record{localPendingCount === 1 ? '' : 's'} not yet uploaded to cloud.
                 </span>
                 <button
                   type="button"
@@ -1086,14 +1387,27 @@ export function SettingsView({
 
             <div className="flex flex-wrap items-center gap-2">
               {isAuthenticated ? (
-                <button
-                  type="button"
-                  onClick={() => void onSignOut()}
-                  className="studio-btn-outline px-3.5 py-2 text-xs"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  Sign Out
-                </button>
+                <>
+                  {onForceRefresh && (
+                    <button
+                      type="button"
+                      disabled={refreshingSync}
+                      onClick={() => void handleForceRefreshClick()}
+                      className="studio-btn-pop px-3.5 py-2 text-xs disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${refreshingSync ? 'animate-spin' : ''}`} />
+                      {refreshingSync ? 'Re-Syncing...' : 'Force Sync Now'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void onSignOut()}
+                    className="studio-btn-outline px-3.5 py-2 text-xs"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign Out
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
@@ -1101,7 +1415,7 @@ export function SettingsView({
                   className="studio-btn-primary px-4 py-2 text-xs"
                 >
                   <LogIn className="w-4 h-4" />
-                  Connect Google Firebase
+                  Connect Firebase Cloud
                 </button>
               )}
 
@@ -1152,7 +1466,7 @@ export function SettingsView({
                   {canManageTeam ? 'Active Workspace Role Preview' : 'Your Assigned Team Role'}
                 </h2>
               </div>
-              <PWAInstallButton />
+              <PWAInstallButton showWhenInstalled />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {WORKSPACE_ROLES.map((r) => {
@@ -1228,7 +1542,120 @@ export function SettingsView({
                 <Download className="w-3.5 h-3.5" />
                 Full JSON Snapshot
               </button>
+              {onImportWorkspaceBackup && canManageTeam && (
+                <>
+                  <input
+                    ref={backupInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    aria-label="Upload JSON workspace backup"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      setBackupError(null);
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        const text = typeof reader.result === 'string' ? reader.result : '';
+                        const parsed = parseWorkspaceBackupJson(
+                          text,
+                          effectiveOwnerId,
+                          userEmail ?? profile.email,
+                        );
+                        if (parsed.ok) {
+                          setPendingBackup({
+                            dataset: parsed.dataset,
+                            summary: parsed.summary,
+                            fileName: file.name,
+                          });
+                        } else {
+                          setPendingBackup(null);
+                          setBackupError(parsed.error);
+                        }
+                      };
+                      reader.onerror = () => {
+                        setPendingBackup(null);
+                        setBackupError('Could not read the selected file.');
+                      };
+                      reader.readAsText(file);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => backupInputRef.current?.click()}
+                    className="studio-btn-outline px-3.5 py-2 text-xs"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Import JSON Backup
+                  </button>
+                </>
+              )}
             </div>
+
+            {backupError && (
+              <div
+                role="alert"
+                className="rounded-xl border-2 border-[#E11D48] bg-[#FFF1F2] px-3.5 py-2.5 text-xs font-bold text-[#9F1239]"
+              >
+                {backupError}
+              </div>
+            )}
+
+            {pendingBackup && onImportWorkspaceBackup && (
+              <div className="rounded-xl border-2 border-[#14121E] bg-[#ECFDF5] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-display text-xs font-extrabold uppercase tracking-wider text-[#065F46]">
+                      Ready to Restore: {pendingBackup.fileName}
+                    </div>
+                    <div className="text-xs font-medium text-[#14121E] mt-0.5">
+                      {pendingBackup.summary.agencyName} ({pendingBackup.summary.currency}) ·{' '}
+                      <strong>{pendingBackup.summary.totalRecords}</strong> total records (
+                      {pendingBackup.summary.counts.clients} clients,{' '}
+                      {pendingBackup.summary.counts.leadContacts} leads,{' '}
+                      {pendingBackup.summary.counts.deals} deals,{' '}
+                      {pendingBackup.summary.counts.invoices} invoices,{' '}
+                      {pendingBackup.summary.counts.recurringExpenses} recurring,{' '}
+                      {pendingBackup.summary.counts.calendarEvents} calendar)
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={restoringBackup}
+                    onClick={async () => {
+                      setRestoringBackup(true);
+                      setBackupError(null);
+                      try {
+                        await onImportWorkspaceBackup(
+                          pendingBackup.dataset,
+                          pendingBackup.summary,
+                        );
+                        setPendingBackup(null);
+                      } catch {
+                        setBackupError('Failed to apply workspace backup. Please try again.');
+                      } finally {
+                        setRestoringBackup(false);
+                      }
+                    }}
+                    className="studio-btn-primary px-3.5 py-1.5 text-xs disabled:opacity-60"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {restoringBackup ? 'Restoring...' : 'Confirm & Restore'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={restoringBackup}
+                    onClick={() => setPendingBackup(null)}
+                    className="studio-btn-outline px-3 py-1.5 text-xs"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

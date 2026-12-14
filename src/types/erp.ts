@@ -402,6 +402,8 @@ export interface ChatterLog {
   logType: ChatterLogType;
   activityDueDate: string;
   done: boolean;
+  /** Client-derived millisecond timestamp from Firestore updatedAt/createdAt (stripped before writes). */
+  updatedAtMs?: number;
 }
 
 export interface CalendarEvent {

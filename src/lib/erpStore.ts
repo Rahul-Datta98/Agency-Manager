@@ -106,6 +106,41 @@ function coerceTheme(val: unknown): StudioThemeId {
   return VALID_THEMES.includes(val as StudioThemeId) ? (val as StudioThemeId) : 'pop';
 }
 
+function toMillis(val: unknown): number | null {
+  if (!val) return null;
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'object' && val !== null && 'toMillis' in val) {
+    const fn = (val as { toMillis?: unknown }).toMillis;
+    if (typeof fn === 'function') {
+      try {
+        const ms = fn.call(val);
+        return typeof ms === 'number' && Number.isFinite(ms) ? ms : null;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function extractDocTimestampMs(raw: Record<string, unknown>, fallbackNow: number): number {
+  const updatedMs = toMillis(raw.updatedAt);
+  const createdMs = toMillis(raw.createdAt);
+  if (updatedMs !== null && createdMs !== null) return Math.max(updatedMs, createdMs);
+  if (updatedMs !== null) return updatedMs;
+  if (createdMs !== null) return createdMs;
+  return fallbackNow;
+}
+
+function stripClientMetaFields<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(obj)) {
+    if (key === 'updatedAtMs' || val === undefined) continue;
+    cleaned[key] = val;
+  }
+  return cleaned;
+}
+
 export async function fetchAccessibleWorkspaces(
   email: string,
   onQuota: (delta: Partial<QuotaCounters>) => void,
@@ -140,10 +175,79 @@ export async function fetchAccessibleWorkspaces(
           agencyName: String(raw.agencyName ?? 'Desi Muchads'),
         };
       })
-      .filter((m) => m.status !== 'revoked' && m.ownerId.length > 0);
+      .filter((m) => m.ownerId.length > 0);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'workspaceAccess');
   }
+}
+
+export interface RealtimeUserAccessCallbacks {
+  onAccessList: (memberships: WorkspaceAccess[], meta: SnapshotSyncMeta) => void;
+  onQuota: (delta: Partial<QuotaCounters>) => void;
+  onError: (error: unknown) => void;
+}
+
+/**
+ * Subscribes in real time to the signed-in user's `workspaceAccess` documents so any
+ * role promotion/demotion, section toggle, assigned-client change, or revocation made
+ * by an owner/admin takes effect instantaneously on all open Mobile & PC sessions.
+ */
+export function subscribeToUserWorkspaceAccess(
+  memberEmail: string,
+  callbacks: RealtimeUserAccessCallbacks,
+): () => void {
+  const emailLower = normalizeEmail(memberEmail);
+  if (!isValidEmailAddress(emailLower)) {
+    return () => {};
+  }
+
+  const q = query(
+    collection(db, 'workspaceAccess'),
+    where('memberEmail', '==', emailLower),
+    limit(25),
+  );
+
+  return onSnapshot(
+    q,
+    { includeMetadataChanges: true },
+    (snap) => {
+      const memberships: WorkspaceAccess[] = snap.docs
+        .map((docSnap) => {
+          const raw = docSnap.data();
+          return {
+            id: docSnap.id,
+            ownerId: String(raw.ownerId ?? ''),
+            memberEmail: String(raw.memberEmail ?? ''),
+            memberName: String(raw.memberName ?? ''),
+            role: (raw.role ?? 'client_viewer') as WorkspaceAccess['role'],
+            assignedClientIds: Array.isArray(raw.assignedClientIds)
+              ? raw.assignedClientIds.map(String)
+              : [],
+            allowedSections: Array.isArray(raw.allowedSections)
+              ? (raw.allowedSections.map(String) as WorkspaceAccess['allowedSections'])
+              : undefined,
+            status: (raw.status ?? 'invited') as WorkspaceAccess['status'],
+            agencyName: String(raw.agencyName ?? 'Desi Muchads'),
+          };
+        })
+        .filter((m) => m.ownerId.length > 0);
+
+      if (!snap.metadata.fromCache) {
+        const changed = snap.docChanges().length;
+        if (changed > 0) {
+          callbacks.onQuota({ reads: changed });
+        }
+      }
+
+      callbacks.onAccessList(memberships, {
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+      });
+    },
+    (error) => {
+      callbacks.onError(error);
+    },
+  );
 }
 
 export async function loadWorkspaceFromFirestore(
@@ -273,11 +377,20 @@ export async function loadWorkspaceFromFirestore(
       );
       const snap = await getDocs(q);
       onQuota({ reads: Math.max(1, snap.size) });
-      return snap.docs.map((docSnap) => {
-        const raw = docSnap.data();
-        const { createdAt: _c, updatedAt: _u, ...rest } = raw;
-        return { id: docSnap.id, ...rest } as T;
-      });
+      const nowFallback = Date.now();
+      return snap.docs
+        .map((docSnap) => {
+          const raw = docSnap.data();
+          const sortMs = extractDocTimestampMs(raw, nowFallback);
+          const { createdAt: _c, updatedAt: _u, ...rest } = raw;
+          const record =
+            colName === 'chatterLogs'
+              ? { id: docSnap.id, ...rest, updatedAtMs: sortMs }
+              : { id: docSnap.id, ...rest };
+          return { record: record as unknown as T, sortMs };
+        })
+        .sort((a, b) => b.sortMs - a.sortMs)
+        .map((entry) => entry.record);
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, colName);
     }
@@ -394,11 +507,20 @@ export function subscribeToWorkspaceRealtime(
       q,
       { includeMetadataChanges: true },
       (snap) => {
-        const items = snap.docs.map((docSnap) => {
-          const raw = docSnap.data();
-          const { createdAt: _c, updatedAt: _u, ...rest } = raw;
-          return { id: docSnap.id, ...rest };
-        });
+        const nowFallback = Date.now();
+        const items = snap.docs
+          .map((docSnap) => {
+            const raw = docSnap.data();
+            const sortMs = extractDocTimestampMs(raw, nowFallback);
+            const { createdAt: _c, updatedAt: _u, ...rest } = raw;
+            const record: Record<string, unknown> =
+              colName === 'chatterLogs'
+                ? { id: docSnap.id, ...rest, updatedAtMs: sortMs }
+                : { id: docSnap.id, ...rest };
+            return { record, sortMs };
+          })
+          .sort((a, b) => b.sortMs - a.sortMs)
+          .map((entry) => entry.record);
         if (!snap.metadata.fromCache) {
           const changedCount = snap.docChanges().length;
           if (changedCount > 0) {
@@ -465,7 +587,7 @@ export async function createFirestoreRecord<T extends { id: string }>(
   const { id, ...fields } = record;
   try {
     await setDoc(doc(db, colName, id), {
-      ...fields,
+      ...stripClientMetaFields(fields as Record<string, unknown>),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -488,7 +610,7 @@ export async function createFirestoreRecordsBatch<T extends { id: string }>(
     for (const record of chunk) {
       const { id, ...fields } = record;
       batch.set(doc(db, colName, id), {
-        ...fields,
+        ...stripClientMetaFields(fields as Record<string, unknown>),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -510,7 +632,7 @@ export async function updateFirestoreRecord(
 ): Promise<void> {
   try {
     await updateDoc(doc(db, colName, id), {
-      ...patch,
+      ...stripClientMetaFields(patch),
       updatedAt: serverTimestamp(),
     });
     onQuota({ writes: 1 });
@@ -608,18 +730,40 @@ export async function createWorkspaceRoleWithAccess(
   });
 
   if (isValidEmailAddress(emailLower)) {
-    batch.set(doc(db, 'workspaceAccess', accessId), {
-      ownerId: workspaceOwnerId,
-      memberEmail: emailLower,
-      memberName: roleRecord.name.trim().slice(0, 120) || 'Team Member',
-      role: roleRecord.role,
-      assignedClientIds: roleRecord.assignedClientIds.slice(0, 25),
-      ...(safeSections ? { allowedSections: safeSections } : {}),
-      status: roleRecord.status,
-      agencyName: agencyName.trim().slice(0, 120) || 'Desi Muchads',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    const accessRef = doc(db, 'workspaceAccess', accessId);
+    let accessExists = false;
+    try {
+      const snap = await getDoc(accessRef);
+      onQuota({ reads: 1 });
+      accessExists = snap.exists();
+    } catch {
+      accessExists = false;
+    }
+
+    if (accessExists) {
+      batch.update(accessRef, {
+        memberName: roleRecord.name.trim().slice(0, 120) || 'Team Member',
+        role: roleRecord.role,
+        assignedClientIds: roleRecord.assignedClientIds.slice(0, 25),
+        ...(safeSections ? { allowedSections: safeSections } : {}),
+        status: roleRecord.status,
+        agencyName: agencyName.trim().slice(0, 120) || 'Desi Muchads',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(accessRef, {
+        ownerId: workspaceOwnerId,
+        memberEmail: emailLower,
+        memberName: roleRecord.name.trim().slice(0, 120) || 'Team Member',
+        role: roleRecord.role,
+        assignedClientIds: roleRecord.assignedClientIds.slice(0, 25),
+        ...(safeSections ? { allowedSections: safeSections } : {}),
+        status: roleRecord.status,
+        agencyName: agencyName.trim().slice(0, 120) || 'Desi Muchads',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   }
 
   try {
@@ -766,7 +910,7 @@ export async function syncLocalWorkspaceToFirestore(
         col,
         id,
         data: {
-          ...fields,
+          ...stripClientMetaFields(fields as Record<string, unknown>),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         },
@@ -798,27 +942,45 @@ export async function syncLocalWorkspaceToFirestore(
   pushCol('recurringExpenses', scoped.recurringExpenses);
   pushCol('leadContacts', scoped.leadContacts);
 
+  const accessUpdates: { id: string; data: Record<string, unknown> }[] = [];
   if (canWriteAdminCollections) {
     for (const roleRec of scoped.workspaceRoles) {
       if (isValidEmailAddress(roleRec.email)) {
-        orderedOps.push({
-          col: 'workspaceAccess',
-          id: buildWorkspaceAccessId(targetOwnerId, roleRec.email),
-          data: {
-            ownerId: targetOwnerId,
-            memberEmail: roleRec.email,
-            memberName: roleRec.name.trim().slice(0, 120) || 'Team Member',
-            role: roleRec.role,
-            assignedClientIds: roleRec.assignedClientIds.slice(0, 25),
-            ...(Array.isArray(roleRec.allowedSections) && roleRec.allowedSections.length > 0
-              ? { allowedSections: roleRec.allowedSections.slice(0, 16) }
-              : {}),
-            status: roleRec.status,
-            agencyName: scoped.profile.agencyName.trim().slice(0, 120) || 'Desi Muchads',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          },
-        });
+        const accessId = buildWorkspaceAccessId(targetOwnerId, roleRec.email);
+        const accessRef = doc(db, 'workspaceAccess', accessId);
+        let existsAlready = false;
+        try {
+          const existingSnap = await getDoc(accessRef);
+          onQuota({ reads: 1 });
+          existsAlready = existingSnap.exists();
+        } catch {
+          existsAlready = false;
+        }
+        const sharedFields = {
+          memberName: roleRec.name.trim().slice(0, 120) || 'Team Member',
+          role: roleRec.role,
+          assignedClientIds: roleRec.assignedClientIds.slice(0, 25),
+          ...(Array.isArray(roleRec.allowedSections) && roleRec.allowedSections.length > 0
+            ? { allowedSections: roleRec.allowedSections.slice(0, 16) }
+            : {}),
+          status: roleRec.status,
+          agencyName: scoped.profile.agencyName.trim().slice(0, 120) || 'Desi Muchads',
+          updatedAt: serverTimestamp(),
+        };
+        if (existsAlready) {
+          accessUpdates.push({ id: accessId, data: sharedFields });
+        } else {
+          orderedOps.push({
+            col: 'workspaceAccess',
+            id: accessId,
+            data: {
+              ownerId: targetOwnerId,
+              memberEmail: roleRec.email,
+              ...sharedFields,
+              createdAt: serverTimestamp(),
+            },
+          });
+        }
       }
     }
   }
@@ -835,6 +997,19 @@ export async function syncLocalWorkspaceToFirestore(
       onQuota({ writes: chunk.length });
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'batch_sync_local');
+    }
+  }
+
+  if (accessUpdates.length > 0) {
+    const batch = writeBatch(db);
+    for (const upd of accessUpdates) {
+      batch.update(doc(db, 'workspaceAccess', upd.id), upd.data);
+    }
+    try {
+      await batch.commit();
+      onQuota({ writes: accessUpdates.length });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'workspaceAccess/batch');
     }
   }
 

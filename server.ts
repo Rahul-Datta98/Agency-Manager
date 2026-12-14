@@ -143,10 +143,32 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
+    app.get(['/manifest.webmanifest', '/manifest.json'], (_req, res) => {
+      const manifestFile = path.join(distDir, 'manifest.webmanifest');
+      if (fs.existsSync(manifestFile)) {
+        res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+        res.sendFile(manifestFile);
+      } else {
+        res.status(404).end();
+      }
+    });
+    app.get('/sw.js', (_req, res) => {
+      const swFile = path.join(distDir, 'sw.js');
+      if (fs.existsSync(swFile)) {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Service-Worker-Allowed', '/');
+        res.sendFile(swFile);
+      } else {
+        res.status(404).end();
+      }
+    });
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Build output not found. Run npm run build first.');

@@ -250,6 +250,7 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isAdmin() ||
         resource.data.ownerId == request.auth.uid ||
+        isWorkspaceOwner(resource.data.ownerId) ||
         (request.auth.token.email is string && resource.data.memberEmail == request.auth.token.email.lower())
       );
       allow create: if isVerified() && isValidAccessId(accessId) &&

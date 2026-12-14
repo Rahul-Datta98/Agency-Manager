@@ -8,9 +8,20 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, CheckCircle2, Filter, Flame, MapPin, Table2, TrendingUp } from 'lucide-react';
+import {
+  Activity,
+  ArrowRight,
+  CheckCircle2,
+  Filter,
+  Flame,
+  MapPin,
+  Radio,
+  Table2,
+  TrendingUp,
+} from 'lucide-react';
 import type {
   Campaign,
+  ChatterLog,
   Client,
   CurrencyCode,
   Deal,
@@ -30,6 +41,13 @@ import {
   formatCurrency,
   formatCurrencyCompact,
 } from '../utils/erpCalculations';
+import {
+  filterActivityLogsByScope,
+  formatRelativeActivityTime,
+  mapRecordTypeToNav,
+  type ActivityScopeFilter,
+} from '../utils/liveActivity';
+import type { CloudSyncState } from '../utils/workspaceSync';
 
 interface OverviewViewProps {
   currency: CurrencyCode;
@@ -42,12 +60,23 @@ interface OverviewViewProps {
   timeEntries: TimeEntry[];
   invoices: Invoice[];
   expenses: Expense[];
+  chatterLogs?: ChatterLog[];
+  syncState?: CloudSyncState;
   activeRole?: WorkspaceRoleType;
   onNavigate: (section: NavSection) => void;
   onOpenCrmTab?: (subTab: 'pipeline' | 'clients' | 'sheet' | 'leads') => void;
+  onJumpToRecord?: (recordType: string) => void;
   onQuickApproveTask?: (taskId: string) => void;
   onQuickMarkInvoicePaid?: (invoiceId: string) => void;
 }
+
+const ACTIVITY_SCOPE_TABS: { id: ActivityScopeFilter; label: string }[] = [
+  { id: 'all', label: 'All Changes' },
+  { id: 'crm', label: 'CRM & Sales' },
+  { id: 'finance', label: 'Finance' },
+  { id: 'delivery', label: 'Delivery' },
+  { id: 'ops', label: 'Ops' },
+];
 
 export function OverviewView({
   currency,
@@ -60,14 +89,23 @@ export function OverviewView({
   timeEntries,
   invoices,
   expenses,
+  chatterLogs = [],
+  syncState = 'local_only',
   activeRole = 'owner',
   onNavigate,
   onOpenCrmTab,
+  onJumpToRecord,
   onQuickApproveTask,
   onQuickMarkInvoicePaid,
 }: OverviewViewProps) {
   const [clientScope, setClientScope] = useState<string>('all');
+  const [activityScope, setActivityScope] = useState<ActivityScopeFilter>('all');
   const hideMargins = activeRole === 'creative_media';
+
+  const visibleActivityLogs = useMemo(
+    () => filterActivityLogsByScope(chatterLogs, activityScope, 20),
+    [chatterLogs, activityScope],
+  );
 
   const scopedClients = useMemo(
     () => (clientScope === 'all' ? clients : clients.filter((c) => c.id === clientScope)),
@@ -94,18 +132,34 @@ export function OverviewView({
     [expenses, clientScope],
   );
 
+  const scopedDeals = useMemo(() => {
+    if (clientScope === 'all') return deals;
+    const targetClient = clients.find((c) => c.id === clientScope);
+    if (!targetClient) return deals;
+    const normalized = targetClient.name.trim().toLowerCase();
+    return deals.filter((d) => d.companyName.trim().toLowerCase() === normalized);
+  }, [deals, clients, clientScope]);
+
   const summary = useMemo(
     () =>
       computeAgencySummary(
         scopedClients,
-        deals,
+        scopedDeals,
         scopedCampaigns,
         teamMembers,
         scopedTime,
         scopedInvoices,
         scopedExpenses,
       ),
-    [scopedClients, deals, scopedCampaigns, teamMembers, scopedTime, scopedInvoices, scopedExpenses],
+    [
+      scopedClients,
+      scopedDeals,
+      scopedCampaigns,
+      teamMembers,
+      scopedTime,
+      scopedInvoices,
+      scopedExpenses,
+    ],
   );
 
   const profitability = useMemo(
@@ -151,14 +205,14 @@ export function OverviewView({
   const funnelStats = useMemo(() => {
     const activeLeads = leadContacts.filter((l) => l.status !== 'not_interested');
     const leadSheetValue = activeLeads.reduce((sum, l) => sum + (l.estimatedValue || 0), 0);
-    const openDealsCount = deals.filter((d) => d.stage !== 'won' && d.stage !== 'lost').length;
+    const openDealsCount = scopedDeals.filter((d) => d.stage !== 'won' && d.stage !== 'lost').length;
     return {
       leadSheetTotal: leadContacts.length,
       leadSheetValue,
       openDealsCount,
       activeClients: summary.activeClientCount,
     };
-  }, [leadContacts, deals, summary.activeClientCount]);
+  }, [leadContacts, scopedDeals, summary.activeClientCount]);
 
   const kpis = [
     {
@@ -368,6 +422,130 @@ export function OverviewView({
         </div>
       </section>
 
+      {/* Live Team Activity & Cross-Device Sync Feed */}
+      <section
+        aria-label="Live team changes and sync feed"
+        className="studio-card overflow-hidden"
+      >
+        <div className="px-4 sm:px-6 py-4 bg-[#14121E] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl border-2 border-[#D7FF40] bg-[#14121E] text-[#D7FF40] shrink-0">
+              <Radio className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-base font-extrabold tracking-tight text-white">
+                  Live Team Activity Feed
+                </h2>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#D7FF40]">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      syncState === 'live'
+                        ? 'bg-[#34D399] animate-pulse'
+                        : syncState === 'saving' || syncState === 'connecting'
+                          ? 'bg-[#D7FF40] animate-pulse'
+                          : 'bg-amber-400'
+                    }`}
+                  />
+                  {syncState === 'live'
+                    ? 'Firebase Live'
+                    : syncState === 'saving'
+                      ? 'Syncing...'
+                      : 'Local Mode'}
+                </span>
+              </div>
+              <p className="text-[11px] font-medium text-white/75 mt-0.5">
+                Every CRM &amp; ERP change by any member on Mobile or PC appears here immediately with full details.
+              </p>
+            </div>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Filter live team activity"
+            className="inline-flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 p-1 overflow-x-auto no-scrollbar max-w-full"
+          >
+            {ACTIVITY_SCOPE_TABS.map((tab) => {
+              const active = activityScope === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActivityScope(tab.id)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition whitespace-nowrap ${
+                    active
+                      ? 'bg-[#D7FF40] text-[#14121E]'
+                      : 'text-white/80 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="divide-y-2 divide-[#14121E]/10 bg-white max-h-[360px] overflow-y-auto">
+          {visibleActivityLogs.length === 0 ? (
+            <div className="px-6 py-8 text-center">
+              <Activity className="w-6 h-6 text-[#58546B] mx-auto mb-2" />
+              <p className="font-display text-sm font-extrabold text-[#14121E]">
+                No live changes recorded in this view yet
+              </p>
+              <p className="text-xs font-medium text-[#58546B] mt-1">
+                Add or update any Client, Deal, Lead Sheet row, Invoice, or Calendar item — every change syncs here instantly with who changed what.
+              </p>
+            </div>
+          ) : (
+            visibleActivityLogs.map((log) => {
+              const target = mapRecordTypeToNav(log.recordType);
+              return (
+                <div
+                  key={log.id}
+                  className="px-4 sm:px-6 py-3.5 hover:bg-[#FFFBF4] transition flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded border border-[#14121E] bg-[var(--studio-pop)] px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#14121E] shrink-0">
+                        {target.label}
+                      </span>
+                      <span className="font-display text-xs font-extrabold text-[#14121E] truncate">
+                        {log.author}
+                      </span>
+                      <span className="text-[11px] font-mono font-bold text-[#58546B] shrink-0">
+                        · {formatRelativeActivityTime(log.updatedAtMs)}
+                      </span>
+                    </div>
+                    <p className="text-xs sm:text-sm font-medium text-[#14121E] leading-snug break-words">
+                      {log.message}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onJumpToRecord) {
+                        onJumpToRecord(log.recordType);
+                      } else if (target.nav === 'crm' && target.crmSubTab && onOpenCrmTab) {
+                        onOpenCrmTab(target.crmSubTab);
+                      } else {
+                        onNavigate(target.nav);
+                      }
+                    }}
+                    className="studio-btn-outline px-2.5 py-1 text-[11px] shrink-0 self-start sm:self-center"
+                  >
+                    Open {target.label}
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+
       {/* Primary Charts */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-6" aria-label="Financial and campaign analytics">
         <div className="studio-card p-6">
@@ -414,8 +592,8 @@ export function OverviewView({
               </button>
             </div>
           ) : (
-            <div className="h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
+            <div className="h-64 w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={240}>
                 <BarChart
                   data={profitability.map((p) => ({
                     name: p.clientName.split(' ')[0],
@@ -502,8 +680,8 @@ export function OverviewView({
               </button>
             </div>
           ) : (
-            <div className="h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
+            <div className="h-64 w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={240}>
                 <BarChart
                   data={channelChartData}
                   margin={{ top: 8, right: 8, left: 0, bottom: 0 }}

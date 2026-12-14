@@ -1,6 +1,7 @@
-import type { WorkspaceAccess } from '../types/erp';
+import type { WorkspaceAccess, WorkspaceRoleType } from '../types/erp';
 
 export const DESI_MUCHADS_SHARED_WORKSPACE_ID = 'desi_muchads_hq';
+export const PRIMARY_ADMIN_EMAIL = 'ddatt280@gmail.com';
 
 export type CloudSyncState =
   | 'local_only'
@@ -44,17 +45,20 @@ export function resolveTargetWorkspaceOwnerId(
     memberships,
   } = input;
 
-  const findMembership = (id: string | null | undefined) =>
+  const findActiveMembership = (id: string | null | undefined) =>
     id
       ? memberships.find((w) => w.ownerId === id && w.status !== 'revoked') ?? null
       : null;
+
+  const findAnyMembership = (id: string | null | undefined) =>
+    id ? memberships.find((w) => w.ownerId === id) ?? null : null;
 
   // 1. Explicit workspace switch by the user always wins
   if (explicitWorkspaceOwnerId) {
     if (explicitWorkspaceOwnerId === DESI_MUCHADS_SHARED_WORKSPACE_ID) {
       return {
         targetOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
-        matchedMembership: findMembership(DESI_MUCHADS_SHARED_WORKSPACE_ID),
+        matchedMembership: findAnyMembership(DESI_MUCHADS_SHARED_WORKSPACE_ID),
         missingInviteWarning: false,
       };
     }
@@ -65,7 +69,7 @@ export function resolveTargetWorkspaceOwnerId(
         missingInviteWarning: false,
       };
     }
-    const matched = findMembership(explicitWorkspaceOwnerId);
+    const matched = findActiveMembership(explicitWorkspaceOwnerId);
     if (matched) {
       return {
         targetOwnerId: matched.ownerId,
@@ -80,7 +84,7 @@ export function resolveTargetWorkspaceOwnerId(
     if (invitedWorkspaceIdFromUrl === DESI_MUCHADS_SHARED_WORKSPACE_ID) {
       return {
         targetOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
-        matchedMembership: findMembership(DESI_MUCHADS_SHARED_WORKSPACE_ID),
+        matchedMembership: findAnyMembership(DESI_MUCHADS_SHARED_WORKSPACE_ID),
         missingInviteWarning: false,
       };
     }
@@ -91,7 +95,7 @@ export function resolveTargetWorkspaceOwnerId(
         missingInviteWarning: false,
       };
     }
-    const matched = findMembership(invitedWorkspaceIdFromUrl);
+    const matched = findActiveMembership(invitedWorkspaceIdFromUrl);
     if (matched) {
       return {
         targetOwnerId: matched.ownerId,
@@ -101,7 +105,7 @@ export function resolveTargetWorkspaceOwnerId(
     }
     return {
       targetOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
-      matchedMembership: findMembership(DESI_MUCHADS_SHARED_WORKSPACE_ID),
+      matchedMembership: findAnyMembership(DESI_MUCHADS_SHARED_WORKSPACE_ID),
       missingInviteWarning: true,
     };
   }
@@ -112,7 +116,7 @@ export function resolveTargetWorkspaceOwnerId(
     if (activeOrSaved === DESI_MUCHADS_SHARED_WORKSPACE_ID) {
       return {
         targetOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
-        matchedMembership: findMembership(DESI_MUCHADS_SHARED_WORKSPACE_ID),
+        matchedMembership: findAnyMembership(DESI_MUCHADS_SHARED_WORKSPACE_ID),
         missingInviteWarning: false,
       };
     }
@@ -123,7 +127,7 @@ export function resolveTargetWorkspaceOwnerId(
         missingInviteWarning: false,
       };
     }
-    const matched = findMembership(activeOrSaved);
+    const matched = findActiveMembership(activeOrSaved);
     if (matched) {
       return {
         targetOwnerId: matched.ownerId,
@@ -136,9 +140,257 @@ export function resolveTargetWorkspaceOwnerId(
   // 4. Default EVERY signed-in Google or Email account to the shared Desi Muchads HQ workspace
   return {
     targetOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
-    matchedMembership: findMembership(DESI_MUCHADS_SHARED_WORKSPACE_ID),
+    matchedMembership: findAnyMembership(DESI_MUCHADS_SHARED_WORKSPACE_ID),
     missingInviteWarning: false,
   };
+}
+
+export interface EffectivePermissionsInput {
+  isFirebaseSignedIn: boolean;
+  userUid: string | null;
+  userEmail: string | null;
+  activeWorkspaceOwnerId: string | null;
+  activeMembership: WorkspaceAccess | null;
+  unlockedAdminMode: boolean;
+  hasAdminSession: boolean;
+}
+
+export interface EffectivePermissionsResult {
+  isPrimaryAdmin: boolean;
+  isOwnWorkspace: boolean;
+  isSharedHq: boolean;
+  isRevoked: boolean;
+  effectiveRole: WorkspaceRoleType;
+  canManageTeam: boolean;
+  canEditFinance: boolean;
+  canEditOperations: boolean;
+}
+
+/**
+ * Mirrors `firestore.rules` RBAC primitives 1:1 so UI controls never offer
+ * mutations that Firestore would reject with PERMISSION_DENIED.
+ */
+export function resolveEffectiveWorkspacePermissions(
+  input: EffectivePermissionsInput,
+): EffectivePermissionsResult {
+  const {
+    isFirebaseSignedIn,
+    userUid,
+    userEmail,
+    activeWorkspaceOwnerId,
+    activeMembership,
+    unlockedAdminMode,
+    hasAdminSession,
+  } = input;
+
+  if (!isFirebaseSignedIn) {
+    return {
+      isPrimaryAdmin: false,
+      isOwnWorkspace: true,
+      isSharedHq: false,
+      isRevoked: false,
+      effectiveRole: 'owner',
+      canManageTeam: unlockedAdminMode || hasAdminSession || true,
+      canEditFinance: true,
+      canEditOperations: true,
+    };
+  }
+
+  const normalizedEmail = (userEmail ?? '').trim().toLowerCase();
+  const targetOwnerId = activeWorkspaceOwnerId ?? DESI_MUCHADS_SHARED_WORKSPACE_ID;
+  const isPrimaryAdmin = normalizedEmail === PRIMARY_ADMIN_EMAIL;
+  const isOwnWorkspace = Boolean(userUid && targetOwnerId === userUid);
+  const isSharedHq = targetOwnerId === DESI_MUCHADS_SHARED_WORKSPACE_ID;
+  const isRevoked =
+    !isPrimaryAdmin && !isOwnWorkspace && activeMembership?.status === 'revoked';
+
+  if (isRevoked) {
+    return {
+      isPrimaryAdmin,
+      isOwnWorkspace,
+      isSharedHq,
+      isRevoked: true,
+      effectiveRole: 'client_viewer',
+      canManageTeam: false,
+      canEditFinance: false,
+      canEditOperations: false,
+    };
+  }
+
+  const membershipRole =
+    activeMembership && activeMembership.status !== 'revoked'
+      ? activeMembership.role
+      : null;
+
+  const canManageTeam =
+    isPrimaryAdmin || isOwnWorkspace || membershipRole === 'owner';
+
+  const canEditOperations =
+    canManageTeam ||
+    membershipRole === 'account_manager' ||
+    membershipRole === 'creative_media' ||
+    (isSharedHq && !membershipRole);
+
+  const canEditFinance =
+    canManageTeam ||
+    membershipRole === 'account_manager' ||
+    (isSharedHq && !membershipRole);
+
+  const effectiveRole: WorkspaceRoleType = canManageTeam
+    ? 'owner'
+    : membershipRole ?? 'account_manager';
+
+  return {
+    isPrimaryAdmin,
+    isOwnWorkspace,
+    isSharedHq,
+    isRevoked: false,
+    effectiveRole,
+    canManageTeam,
+    canEditFinance,
+    canEditOperations,
+  };
+}
+
+export interface AccessPermissionChange {
+  changed: boolean;
+  kind:
+    | 'none'
+    | 'revoked'
+    | 'restored'
+    | 'role_changed'
+    | 'sections_changed'
+    | 'clients_changed'
+    | 'granted'
+    | 'removed';
+  summary: string;
+}
+
+const ROLE_DISPLAY_LABELS: Record<WorkspaceRoleType, string> = {
+  owner: 'Owner / Co-Admin',
+  account_manager: 'Account Manager',
+  creative_media: 'Creative & Media',
+  client_viewer: 'Client Viewer',
+};
+
+function sameStringList(a?: string[], b?: string[]): boolean {
+  const left = [...(a ?? [])].sort();
+  const right = [...(b ?? [])].sort();
+  if (left.length !== right.length) return false;
+  return left.every((val, idx) => val === right[idx]);
+}
+
+/**
+ * Compares previous vs incoming live `workspaceAccess` membership for the active workspace
+ * so teammates immediately receive live updates and clear notifications when an admin edits access.
+ */
+export function detectAccessPermissionChange(
+  prev: WorkspaceAccess | null,
+  next: WorkspaceAccess | null,
+): AccessPermissionChange {
+  if (!prev && !next) {
+    return { changed: false, kind: 'none', summary: '' };
+  }
+
+  if (!prev && next) {
+    if (next.status === 'revoked') {
+      return {
+        changed: true,
+        kind: 'revoked',
+        summary: `Your access to ${next.agencyName} was suspended by an administrator.`,
+      };
+    }
+    return {
+      changed: true,
+      kind: 'granted',
+      summary: `Live access granted: ${ROLE_DISPLAY_LABELS[next.role]} in ${next.agencyName}.`,
+    };
+  }
+
+  if (prev && !next) {
+    return {
+      changed: true,
+      kind: 'removed',
+      summary: `Your custom role assignment for ${prev.agencyName} was removed.`,
+    };
+  }
+
+  // Both prev and next exist
+  const p = prev!;
+  const n = next!;
+
+  if (p.status !== 'revoked' && n.status === 'revoked') {
+    return {
+      changed: true,
+      kind: 'revoked',
+      summary: `Your access to ${n.agencyName} was suspended live by an administrator.`,
+    };
+  }
+
+  if (p.status === 'revoked' && n.status !== 'revoked') {
+    return {
+      changed: true,
+      kind: 'restored',
+      summary: `Your access to ${n.agencyName} was restored (${ROLE_DISPLAY_LABELS[n.role]}).`,
+    };
+  }
+
+  if (p.role !== n.role) {
+    return {
+      changed: true,
+      kind: 'role_changed',
+      summary: `Role updated live: ${ROLE_DISPLAY_LABELS[p.role]} → ${ROLE_DISPLAY_LABELS[n.role]}.`,
+    };
+  }
+
+  if (!sameStringList(p.allowedSections, n.allowedSections)) {
+    const count = n.allowedSections?.length ?? 0;
+    return {
+      changed: true,
+      kind: 'sections_changed',
+      summary:
+        count > 0
+          ? `Your visible ERP sections were updated live (${count} section${count === 1 ? '' : 's'} enabled).`
+          : 'Your visible ERP sections were reset to your role default.',
+    };
+  }
+
+  if (!sameStringList(p.assignedClientIds, n.assignedClientIds)) {
+    return {
+      changed: true,
+      kind: 'clients_changed',
+      summary: `Your assigned client brands were updated live (${n.assignedClientIds.length} assigned).`,
+    };
+  }
+
+  return { changed: false, kind: 'none', summary: '' };
+}
+
+export interface TeamInviteCopyInput {
+  memberName: string;
+  memberEmail: string;
+  agencyName: string;
+  roleLabel: string;
+  sectionCount: number;
+  inviteUrl: string;
+}
+
+export function buildTeamInviteMessage(input: TeamInviteCopyInput): string {
+  const safeName = input.memberName.trim() || 'there';
+  return [
+    `Hi ${safeName},`,
+    '',
+    `You've been granted ${input.roleLabel} access to ${input.agencyName} (${input.sectionCount} section${input.sectionCount === 1 ? '' : 's'} enabled, live Firebase sync).`,
+    '',
+    `Open the link below on Mobile or PC and sign in with Google or Email (${input.memberEmail}):`,
+    input.inviteUrl,
+    '',
+    `— ${input.agencyName} Team`,
+  ].join('\n');
+}
+
+export function buildWhatsAppInviteUrl(message: string): string {
+  return `https://wa.me/?text=${encodeURIComponent(message)}`;
 }
 
 /**

@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildTeamInviteMessage,
+  buildWhatsAppInviteUrl,
   classifySyncError,
   DESI_MUCHADS_SHARED_WORKSPACE_ID,
+  detectAccessPermissionChange,
+  PRIMARY_ADMIN_EMAIL,
+  resolveEffectiveWorkspacePermissions,
   resolveTargetWorkspaceOwnerId,
   shouldOfferLocalMerge,
 } from './workspaceSync';
@@ -15,8 +20,14 @@ const HQ_MEMBERSHIP: WorkspaceAccess = {
   memberName: 'Rohan',
   role: 'account_manager',
   assignedClientIds: [],
+  allowedSections: ['home', 'crm', 'calendar', 'deliverables'],
   status: 'active',
   agencyName: 'Desi Muchads',
+};
+
+const REVOKED_HQ_MEMBERSHIP: WorkspaceAccess = {
+  ...HQ_MEMBERSHIP,
+  status: 'revoked',
 };
 
 const EXTERNAL_WORKSPACE: WorkspaceAccess = {
@@ -41,15 +52,20 @@ test('resolveTargetWorkspaceOwnerId defaults any Google or Email account to shar
   assert.equal(result.missingInviteWarning, false);
 });
 
-test('resolveTargetWorkspaceOwnerId applies Admin RBAC membership when present for desi_muchads_hq', () => {
-  const result = resolveTargetWorkspaceOwnerId({
+test('resolveTargetWorkspaceOwnerId applies Admin RBAC membership (including revoked) for desi_muchads_hq', () => {
+  const activeRes = resolveTargetWorkspaceOwnerId({
     currentUserUid: 'member_123',
     memberships: [HQ_MEMBERSHIP],
   });
+  assert.equal(activeRes.targetOwnerId, DESI_MUCHADS_SHARED_WORKSPACE_ID);
+  assert.equal(activeRes.matchedMembership?.role, 'account_manager');
 
-  assert.equal(result.targetOwnerId, DESI_MUCHADS_SHARED_WORKSPACE_ID);
-  assert.equal(result.matchedMembership?.role, 'account_manager');
-  assert.equal(result.missingInviteWarning, false);
+  const revokedRes = resolveTargetWorkspaceOwnerId({
+    currentUserUid: 'member_123',
+    memberships: [REVOKED_HQ_MEMBERSHIP],
+  });
+  assert.equal(revokedRes.targetOwnerId, DESI_MUCHADS_SHARED_WORKSPACE_ID);
+  assert.equal(revokedRes.matchedMembership?.status, 'revoked');
 });
 
 test('resolveTargetWorkspaceOwnerId respects explicit switch to personal or invited workspace', () => {
@@ -79,6 +95,143 @@ test('resolveTargetWorkspaceOwnerId falls back to shared HQ with warning when in
 
   assert.equal(result.targetOwnerId, DESI_MUCHADS_SHARED_WORKSPACE_ID);
   assert.equal(result.missingInviteWarning, true);
+});
+
+test('resolveEffectiveWorkspacePermissions matches Firestore rules 1:1 for admin, co-owner, member, client, and revoked user', () => {
+  const primaryAdmin = resolveEffectiveWorkspacePermissions({
+    isFirebaseSignedIn: true,
+    userUid: 'uid_admin',
+    userEmail: PRIMARY_ADMIN_EMAIL,
+    activeWorkspaceOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+    activeMembership: null,
+    unlockedAdminMode: false,
+    hasAdminSession: false,
+  });
+  assert.equal(primaryAdmin.canManageTeam, true);
+  assert.equal(primaryAdmin.canEditFinance, true);
+  assert.equal(primaryAdmin.canEditOperations, true);
+  assert.equal(primaryAdmin.effectiveRole, 'owner');
+
+  const defaultTeamMember = resolveEffectiveWorkspacePermissions({
+    isFirebaseSignedIn: true,
+    userUid: 'uid_member',
+    userEmail: 'newmember@gmail.com',
+    activeWorkspaceOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+    activeMembership: null,
+    unlockedAdminMode: false,
+    hasAdminSession: false,
+  });
+  assert.equal(defaultTeamMember.canManageTeam, false);
+  assert.equal(defaultTeamMember.canEditFinance, true);
+  assert.equal(defaultTeamMember.canEditOperations, true);
+  assert.equal(defaultTeamMember.effectiveRole, 'account_manager');
+
+  const coOwner = resolveEffectiveWorkspacePermissions({
+    isFirebaseSignedIn: true,
+    userUid: 'uid_coowner',
+    userEmail: 'cofounder@desimuchads.com',
+    activeWorkspaceOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+    activeMembership: { ...HQ_MEMBERSHIP, role: 'owner' },
+    unlockedAdminMode: false,
+    hasAdminSession: false,
+  });
+  assert.equal(coOwner.canManageTeam, true);
+  assert.equal(coOwner.effectiveRole, 'owner');
+
+  const creative = resolveEffectiveWorkspacePermissions({
+    isFirebaseSignedIn: true,
+    userUid: 'uid_creative',
+    userEmail: 'designer@desimuchads.com',
+    activeWorkspaceOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+    activeMembership: { ...HQ_MEMBERSHIP, role: 'creative_media' },
+    unlockedAdminMode: false,
+    hasAdminSession: false,
+  });
+  assert.equal(creative.canManageTeam, false);
+  assert.equal(creative.canEditFinance, false);
+  assert.equal(creative.canEditOperations, true);
+
+  const clientViewer = resolveEffectiveWorkspacePermissions({
+    isFirebaseSignedIn: true,
+    userUid: 'uid_client',
+    userEmail: 'brand@client.in',
+    activeWorkspaceOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+    activeMembership: { ...HQ_MEMBERSHIP, role: 'client_viewer', assignedClientIds: ['cli_1'] },
+    unlockedAdminMode: false,
+    hasAdminSession: false,
+  });
+  assert.equal(clientViewer.canManageTeam, false);
+  assert.equal(clientViewer.canEditOperations, false);
+  assert.equal(clientViewer.canEditFinance, false);
+  assert.equal(clientViewer.isRevoked, false);
+
+  const revoked = resolveEffectiveWorkspacePermissions({
+    isFirebaseSignedIn: true,
+    userUid: 'uid_revoked',
+    userEmail: 'team@desimuchads.com',
+    activeWorkspaceOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+    activeMembership: REVOKED_HQ_MEMBERSHIP,
+    unlockedAdminMode: false,
+    hasAdminSession: false,
+  });
+  assert.equal(revoked.isRevoked, true);
+  assert.equal(revoked.canManageTeam, false);
+  assert.equal(revoked.canEditOperations, false);
+  assert.equal(revoked.canEditFinance, false);
+});
+
+test('detectAccessPermissionChange detects live revocation, restoration, role change, section change, and client scope change', () => {
+  const revoked = detectAccessPermissionChange(HQ_MEMBERSHIP, REVOKED_HQ_MEMBERSHIP);
+  assert.equal(revoked.changed, true);
+  assert.equal(revoked.kind, 'revoked');
+
+  const restored = detectAccessPermissionChange(REVOKED_HQ_MEMBERSHIP, HQ_MEMBERSHIP);
+  assert.equal(restored.changed, true);
+  assert.equal(restored.kind, 'restored');
+
+  const roleChanged = detectAccessPermissionChange(HQ_MEMBERSHIP, {
+    ...HQ_MEMBERSHIP,
+    role: 'owner',
+  });
+  assert.equal(roleChanged.changed, true);
+  assert.equal(roleChanged.kind, 'role_changed');
+
+  const sectionsChanged = detectAccessPermissionChange(HQ_MEMBERSHIP, {
+    ...HQ_MEMBERSHIP,
+    allowedSections: ['home', 'crm', 'finance'],
+  });
+  assert.equal(sectionsChanged.changed, true);
+  assert.equal(sectionsChanged.kind, 'sections_changed');
+
+  const clientsChanged = detectAccessPermissionChange(HQ_MEMBERSHIP, {
+    ...HQ_MEMBERSHIP,
+    assignedClientIds: ['cli_101'],
+  });
+  assert.equal(clientsChanged.changed, true);
+  assert.equal(clientsChanged.kind, 'clients_changed');
+
+  const unchanged = detectAccessPermissionChange(HQ_MEMBERSHIP, {
+    ...HQ_MEMBERSHIP,
+    allowedSections: ['deliverables', 'calendar', 'crm', 'home'],
+  });
+  assert.equal(unchanged.changed, false);
+});
+
+test('buildTeamInviteMessage and buildWhatsAppInviteUrl build ready-to-share team invite links', () => {
+  const msg = buildTeamInviteMessage({
+    memberName: 'Priya',
+    memberEmail: 'priya@desimuchads.com',
+    agencyName: 'Desi Muchads',
+    roleLabel: 'Account Manager',
+    sectionCount: 8,
+    inviteUrl: 'https://example.com/?workspace=desi_muchads_hq',
+  });
+  assert.match(msg, /Priya/);
+  assert.match(msg, /Google or Email/);
+  assert.match(msg, /https:\/\/example\.com\/\?workspace=desi_muchads_hq/);
+
+  const wa = buildWhatsAppInviteUrl(msg);
+  assert.ok(wa.startsWith('https://wa.me/?text='));
 });
 
 test('shouldOfferLocalMerge offers upload into shared HQ whenever local records exist and user can edit', () => {

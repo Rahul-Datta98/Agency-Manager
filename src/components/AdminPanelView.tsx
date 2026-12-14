@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
   Check,
   CheckSquare,
   Cloud,
@@ -9,15 +10,20 @@ import {
   Lock,
   LogOut,
   Mail,
+  MessageCircle,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Square,
   Trash2,
   UserPlus,
   Users,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import type {
+  Client,
   NavSection,
   WorkspaceRole,
   WorkspaceRoleType,
@@ -31,6 +37,13 @@ import {
   isValidEmailAddress,
   normalizeEmail,
 } from '../utils/erpCalculations';
+import {
+  buildTeamInviteMessage,
+  buildWhatsAppInviteUrl,
+  DESI_MUCHADS_SHARED_WORKSPACE_ID,
+  type CloudSyncState,
+} from '../utils/workspaceSync';
+import { formatRelativeActivityTime } from '../utils/liveActivity';
 import { DESI_MUCHADS_LOGO, type AdminSessionInfo } from './LoginView';
 
 interface SecurityAuditResponse {
@@ -61,12 +74,17 @@ interface AdminPanelViewProps {
   firebaseEmail: string | null;
   adminSession: AdminSessionInfo | null;
   workspaceRoles: WorkspaceRole[];
+  clients?: Client[];
+  syncState?: CloudSyncState;
+  lastSyncedAt?: number | null;
+  isOnline?: boolean;
   localPendingCount: number;
   syncingLocal: boolean;
   onCreateRole: (role: WorkspaceRole) => void;
   onUpdateRole: (id: string, patch: Partial<WorkspaceRole>) => void;
   onDeleteRole: (id: string) => void;
   onConnectFirebase: () => Promise<void>;
+  onForceRefresh?: () => Promise<void>;
   onSyncLocalToCloud: () => Promise<void>;
   onRevokeAllAdminSessions: () => Promise<void>;
   onLockAndSignOut: () => Promise<void>;
@@ -79,12 +97,17 @@ export function AdminPanelView({
   firebaseEmail,
   adminSession,
   workspaceRoles,
+  clients = [],
+  syncState = 'local_only',
+  lastSyncedAt = null,
+  isOnline = true,
   localPendingCount,
   syncingLocal,
   onCreateRole,
   onUpdateRole,
   onDeleteRole,
   onConnectFirebase,
+  onForceRefresh,
   onSyncLocalToCloud,
   onRevokeAllAdminSessions,
   onLockAndSignOut,
@@ -95,9 +118,15 @@ export function AdminPanelView({
   const [selectedSections, setSelectedSections] = useState<NavSection[]>(() =>
     getDefaultSectionsForRole('account_manager'),
   );
+  const [selectedClientIds, setSelectedClientIds] = useState<string[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedMemberId, setCopiedMemberId] = useState<string | null>(null);
   const [expandedUserId, setExpandedUserId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [memberSearch, setMemberSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'invited' | 'revoked'>('all');
+  const [refreshingSync, setRefreshingSync] = useState(false);
 
   // Server security audit telemetry
   const [auditData, setAuditData] = useState<SecurityAuditResponse | null>(null);
@@ -108,6 +137,31 @@ export function AdminPanelView({
     typeof window !== 'undefined'
       ? buildTeamInviteUrl(window.location.origin, window.location.pathname, ownerId)
       : '';
+
+  const roleCounts = useMemo(() => {
+    let active = 0;
+    let invited = 0;
+    let revoked = 0;
+    for (const r of workspaceRoles) {
+      if (r.status === 'active') active += 1;
+      else if (r.status === 'invited') invited += 1;
+      else if (r.status === 'revoked') revoked += 1;
+    }
+    return { total: workspaceRoles.length, active, invited, revoked };
+  }, [workspaceRoles]);
+
+  const filteredMembers = useMemo(() => {
+    const q = memberSearch.trim().toLowerCase();
+    return workspaceRoles.filter((m) => {
+      if (statusFilter !== 'all' && m.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        m.name.toLowerCase().includes(q) ||
+        m.email.toLowerCase().includes(q) ||
+        m.role.toLowerCase().includes(q)
+      );
+    });
+  }, [workspaceRoles, memberSearch, statusFilter]);
 
   const fetchAudit = useCallback(async () => {
     if (!adminSession?.token) return;
@@ -121,7 +175,7 @@ export function AdminPanelView({
         setAuditData(data);
       }
     } catch {
-      // Non-fatal
+      // non-fatal audit load error
     } finally {
       setAuditLoading(false);
     }
@@ -134,24 +188,35 @@ export function AdminPanelView({
   const handleRolePresetChange = (nextRole: WorkspaceRoleType) => {
     setRole(nextRole);
     setSelectedSections(getDefaultSectionsForRole(nextRole));
+    if (nextRole !== 'client_viewer') {
+      setSelectedClientIds([]);
+    }
   };
 
-  const toggleNewUserSection = (secId: NavSection) => {
+  const toggleNewUserSection = (section: NavSection) => {
     setSelectedSections((prev) =>
-      prev.includes(secId) ? prev.filter((s) => s !== secId) : [...prev, secId],
+      prev.includes(section) ? prev.filter((s) => s !== section) : [...prev, section],
+    );
+  };
+
+  const toggleNewUserClient = (clientId: string) => {
+    setSelectedClientIds((prev) =>
+      prev.includes(clientId) ? prev.filter((id) => id !== clientId) : [...prev, clientId],
     );
   };
 
   const handleGrantUser = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     const cleanName = name.trim();
     const cleanEmail = normalizeEmail(email);
+
     if (!cleanName) {
       setFormError('Enter the team member’s full name.');
       return;
     }
     if (!isValidEmailAddress(cleanEmail)) {
-      setFormError('Enter a valid email address.');
+      setFormError('Enter a valid email address (Google or Email Sign-In).');
       return;
     }
     if (selectedSections.length === 0) {
@@ -159,46 +224,77 @@ export function AdminPanelView({
       return;
     }
     if (workspaceRoles.some((r) => normalizeEmail(r.email) === cleanEmail)) {
-      setFormError('This email already has workspace access. Edit their sections below.');
+      setFormError(
+        'This email is already configured below. Use "Edit Access" on their row to update roles, sections, or status.',
+      );
       return;
     }
 
-    const newRecord: WorkspaceRole = {
-      id: generateSafeId('role'),
+    onCreateRole({
+      id: generateSafeId('rol'),
       ownerId,
       name: cleanName.slice(0, 120),
-      email: cleanEmail,
+      email: cleanEmail.slice(0, 160),
       role,
-      assignedClientIds: [],
+      assignedClientIds: selectedClientIds.slice(0, 25),
       allowedSections: selectedSections,
       status: 'active',
-    };
-    onCreateRole(newRecord);
+    });
+
     setName('');
     setEmail('');
-    setFormError(null);
-    setExpandedUserId(newRecord.id);
+    setRole('account_manager');
+    setSelectedSections(getDefaultSectionsForRole('account_manager'));
+    setSelectedClientIds([]);
   };
 
-  const toggleExistingUserSection = (member: WorkspaceRole, secId: NavSection) => {
+  const toggleExistingUserSection = (member: WorkspaceRole, section: NavSection) => {
     const current =
       member.allowedSections && member.allowedSections.length > 0
         ? member.allowedSections
         : getDefaultSectionsForRole(member.role);
-    const next = current.includes(secId)
-      ? current.filter((s) => s !== secId)
-      : [...current, secId];
-    onUpdateRole(member.id, { allowedSections: next.length > 0 ? next : ['portal'] });
+    const next = current.includes(section)
+      ? current.filter((s) => s !== section)
+      : [...current, section];
+    if (next.length === 0) return;
+    onUpdateRole(member.id, { allowedSections: next });
   };
 
-  const handleCopyInviteLink = async () => {
-    if (!inviteUrl) return;
+  const toggleExistingUserClient = (member: WorkspaceRole, clientId: string) => {
+    const current = member.assignedClientIds ?? [];
+    const next = current.includes(clientId)
+      ? current.filter((id) => id !== clientId)
+      : [...current, clientId];
+    onUpdateRole(member.id, { assignedClientIds: next.slice(0, 25) });
+  };
+
+  const handleCopyInvite = async () => {
     try {
       await navigator.clipboard.writeText(inviteUrl);
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2200);
     } catch {
-      // Clipboard fallback ignored
+      // ignore clipboard fallback
+    }
+    setCopiedLink(true);
+    window.setTimeout(() => setCopiedLink(false), 2200);
+  };
+
+  const handleCopyMemberInvite = async (member: WorkspaceRole, message: string) => {
+    try {
+      await navigator.clipboard.writeText(message);
+    } catch {
+      // ignore clipboard fallback
+    }
+    setCopiedMemberId(member.id);
+    window.setTimeout(() => setCopiedMemberId((prev) => (prev === member.id ? null : prev)), 2200);
+  };
+
+  const handleForceRefreshClick = async () => {
+    if (!onForceRefresh) return;
+    setRefreshingSync(true);
+    try {
+      await onForceRefresh();
+    } finally {
+      setRefreshingSync(false);
     }
   };
 
@@ -206,52 +302,77 @@ export function AdminPanelView({
     setRevokingAll(true);
     try {
       await onRevokeAllAdminSessions();
+      await fetchAudit();
     } finally {
       setRevokingAll(false);
     }
   };
 
+  const syncBadgeLabel = !isOnline
+    ? 'Offline (Queued)'
+    : !isFirebaseAuthenticated
+      ? 'Local Browser Mode'
+      : syncState === 'live'
+        ? 'Live Firebase Sync Active'
+        : syncState === 'saving' || syncState === 'connecting'
+          ? 'Syncing Live...'
+          : syncState === 'unverified_email'
+            ? 'Email Verification Needed'
+            : syncState === 'offline_cached'
+              ? 'Offline Cache Mode'
+              : 'Sync Attention Needed';
+
   return (
     <div className="space-y-6">
-      {/* Branded Desi Muchads Admin Hero */}
-      <div className="studio-card p-5 sm:p-6 bg-[#14121E] text-white">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <div className="h-12 w-12 rounded-2xl border-2 border-[#D7FF40] bg-[#1D1A2B] flex items-center justify-center p-2 shrink-0">
+      {/* Desi Muchads Admin Masthead */}
+      <div className="rounded-[24px] border-2 border-[#14121E] bg-[#14121E] text-white p-5 sm:p-6 shadow-[6px_6px_0_#14121E]">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="h-14 w-14 rounded-2xl border-2 border-[#D7FF40] bg-white p-1.5 flex items-center justify-center shrink-0">
               <img
                 src={DESI_MUCHADS_LOGO}
                 alt="Desi Muchads"
-                className="w-full h-full object-contain"
+                className="h-full w-full object-contain"
               />
             </div>
-            <div className="min-w-0">
+            <div>
               <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#D7FF40]">
                 <KeyRound className="w-3.5 h-3.5" />
-                Desi Muchads Admin Control Center
+                Desi Muchads Super-Admin Command Center
               </div>
-              <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white mt-0.5 truncate">
-                Section Permissions &amp; Security Vault
+              <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                User Access, Live Sync &amp; Security Control
               </h1>
-              <p className="text-xs sm:text-sm text-white/75 mt-0.5">
-                Signed in as{' '}
-                <span className="font-mono text-[#D7FF40] font-bold">
-                  {adminSession?.username || firebaseEmail || 'Owner'}
-                </span>{' '}
-                · Grant exact section access per email and monitor breach defenses.
+              <p className="text-xs text-white/75 mt-0.5">
+                {adminSession
+                  ? `Authenticated as ${adminSession.username} · Session active until ${new Date(adminSession.expiresAt).toLocaleTimeString()}`
+                  : isFirebaseAuthenticated
+                    ? `Firebase Workspace Owner (${firebaseEmail}) · Real-time RBAC sync enabled`
+                    : 'Unlocked local admin workspace · Connect Firebase to sync team permissions live across all devices'}
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void handleCopyInviteLink()}
-              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3.5 py-2 text-xs font-extrabold text-[#14121E] hover:brightness-95 transition"
+              onClick={() => void handleCopyInvite()}
+              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#D7FF40] bg-[#D7FF40] px-3.5 py-2 text-xs font-extrabold text-[#14121E] hover:brightness-95 transition"
             >
               {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              {copiedLink ? 'Invite Link Copied!' : 'Copy Team Invite Link'}
+              {copiedLink ? 'Invite Link Copied' : 'Copy Team Invite Link'}
             </button>
-
+            {isFirebaseAuthenticated && onForceRefresh && (
+              <button
+                type="button"
+                disabled={refreshingSync}
+                onClick={() => void handleForceRefreshClick()}
+                className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white/25 bg-white/10 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-white/20 transition disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingSync ? 'animate-spin' : ''}`} />
+                {refreshingSync ? 'Syncing...' : 'Force Sync'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void onLockAndSignOut()}
@@ -260,6 +381,54 @@ export function AdminPanelView({
               <LogOut className="w-3.5 h-3.5" />
               Lock &amp; Sign Out
             </button>
+          </div>
+        </div>
+
+        {/* Live Sync & Access Health Strip */}
+        <div className="mt-4 pt-4 border-t border-white/15 grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="rounded-xl border border-white/15 bg-white/5 px-3 py-2">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-white/60">
+              Sync Engine
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-xs font-extrabold text-[#D7FF40]">
+              {isOnline ? <Wifi className="w-3.5 h-3.5 shrink-0" /> : <WifiOff className="w-3.5 h-3.5 shrink-0 text-[#FBBF24]" />}
+              <span className="truncate">{syncBadgeLabel}</span>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/15 bg-white/5 px-3 py-2">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-white/60">
+              Active Workspace
+            </div>
+            <div className="mt-0.5 text-xs font-extrabold text-white truncate">
+              {ownerId === DESI_MUCHADS_SHARED_WORKSPACE_ID
+                ? `${agencyName} HQ (Shared)`
+                : ownerId === 'local_workspace'
+                  ? 'Local Browser'
+                  : 'Personal Cloud Workspace'}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/15 bg-white/5 px-3 py-2">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-white/60">
+              Team Access Roster
+            </div>
+            <div className="mt-0.5 text-xs font-extrabold text-white">
+              {roleCounts.active} Active · {roleCounts.invited} Invited · {roleCounts.revoked} Revoked
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/15 bg-white/5 px-3 py-2">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-white/60">
+              Last Server Sync
+            </div>
+            <div className="mt-0.5 text-xs font-extrabold text-white">
+              {isFirebaseAuthenticated && lastSyncedAt
+                ? formatRelativeActivityTime(lastSyncedAt)
+                : isFirebaseAuthenticated
+                  ? 'Live Listener Ready'
+                  : 'Connect Cloud to Sync'}
+            </div>
           </div>
         </div>
       </div>
@@ -271,11 +440,10 @@ export function AdminPanelView({
             <Cloud className="w-5 h-5 text-[#92400E] shrink-0 mt-0.5" />
             <div>
               <div className="font-display text-sm font-extrabold text-[#14121E]">
-                Link Google Firebase to Sync Permissions &amp; ERP Records Across All Devices
+                Connect Firebase to Push Permissions &amp; ERP Records Live Across All Devices
               </div>
               <p className="text-xs text-[#78350F] mt-0.5">
-                You unlocked the Admin Panel with <span className="font-mono font-bold">admin_muchads</span>.
-                Connect Google Firebase once to push all team permissions and INR transactions directly to Firestore.
+                Any role change, section toggle, or revocation saved while signed into Firebase updates every teammate&apos;s Mobile &amp; PC dashboard instantly without page reload.
               </p>
             </div>
           </div>
@@ -311,13 +479,16 @@ export function AdminPanelView({
           <div>
             <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#6D28D9]">
               <Users className="w-3.5 h-3.5" />
-              Granular Section Access Matrix
+              Live Granular Team Access Matrix
             </div>
             <h2 className="font-display text-xl font-extrabold text-[#14121E]">
-              Assign Team Emails to Specific ERP Sections
+              Assign Team &amp; Client Emails with Instant Live Sync
             </h2>
+            <p className="text-xs text-[#5B586B] mt-0.5">
+              Works seamlessly with both Google Sign-In and Email/Password Sign-In on Mobile &amp; PC. Edits take effect immediately on the user&apos;s screen.
+            </p>
           </div>
-          <span className="text-xs font-bold text-[#5B586B]">
+          <span className="text-xs font-bold text-[#5B586B] shrink-0">
             {workspaceRoles.length} authorized email{workspaceRoles.length === 1 ? '' : 's'}
           </span>
         </div>
@@ -340,7 +511,7 @@ export function AdminPanelView({
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
             <div className="sm:col-span-4">
               <label htmlFor="admin-user-name" className="block text-xs font-bold text-[#14121E] mb-1">
-                Team Member Name *
+                Team Member / Client Name *
               </label>
               <input
                 id="admin-user-name"
@@ -354,7 +525,7 @@ export function AdminPanelView({
 
             <div className="sm:col-span-4">
               <label htmlFor="admin-user-email" className="block text-xs font-bold text-[#14121E] mb-1">
-                Login Email Address *
+                Login Email (Google or Email Sign-In) *
               </label>
               <input
                 id="admin-user-email"
@@ -445,30 +616,117 @@ export function AdminPanelView({
             </div>
           </div>
 
+          {/* Optional Client Brand Scope (especially for Client Viewer) */}
+          {clients.length > 0 && (role === 'client_viewer' || selectedClientIds.length > 0) && (
+            <div className="space-y-2 rounded-xl border-2 border-[#14121E]/20 bg-[#F5F2EB] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#14121E]">
+                  <Building2 className="w-3.5 h-3.5 text-[#6D28D9]" />
+                  Assigned Client Brands ({selectedClientIds.length})
+                </span>
+                <span className="text-[11px] text-[#5B586B]">
+                  {role === 'client_viewer'
+                    ? 'Restricts Client Portal to these brand(s)'
+                    : 'Optional brand focus'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {clients.map((cli) => {
+                  const picked = selectedClientIds.includes(cli.id);
+                  return (
+                    <button
+                      key={cli.id}
+                      type="button"
+                      onClick={() => toggleNewUserClient(cli.id)}
+                      aria-pressed={picked}
+                      className={`rounded-lg border-2 px-2.5 py-1 text-xs font-bold transition ${
+                        picked
+                          ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40]'
+                          : 'border-[#14121E]/25 bg-white text-[#14121E] hover:border-[#14121E]'
+                      }`}
+                    >
+                      {cli.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="flex justify-end">
             <button type="submit" className="studio-btn-primary px-5 py-2.5 text-xs">
               <UserPlus className="w-4 h-4" />
-              Grant Section Access
+              Grant Live Access
             </button>
           </div>
         </form>
 
+        {/* Filter & Search Bar for Authorized Team Members */}
+        {workspaceRoles.length > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="relative flex-1 max-w-sm">
+              <Search className="w-3.5 h-3.5 text-[#5B586B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={memberSearch}
+                onChange={(e) => setMemberSearch(e.target.value)}
+                placeholder="Search teammates by name, email, or role..."
+                aria-label="Search authorized team members"
+                className="studio-input !pl-9 !py-2 text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['all', 'active', 'invited', 'revoked'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(st)}
+                  className={`rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-[11px] font-extrabold capitalize transition ${
+                    statusFilter === st
+                      ? 'bg-[#14121E] text-[#D7FF40]'
+                      : 'bg-white text-[#14121E] hover:bg-[#F5F2EB]'
+                  }`}
+                >
+                  {st}
+                  {st === 'all'
+                    ? ` (${roleCounts.total})`
+                    : st === 'active'
+                      ? ` (${roleCounts.active})`
+                      : st === 'invited'
+                        ? ` (${roleCounts.invited})`
+                        : ` (${roleCounts.revoked})`}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Authorized Team Members & Live Section Editor */}
-        {workspaceRoles.length > 0 ? (
+        {filteredMembers.length > 0 ? (
           <div className="space-y-3">
-            {workspaceRoles.map((member) => {
+            {filteredMembers.map((member) => {
               const memberSections =
                 member.allowedSections && member.allowedSections.length > 0
                   ? member.allowedSections
                   : getDefaultSectionsForRole(member.role);
               const isExpanded = expandedUserId === member.id;
+              const isConfirmingDelete = confirmDeleteId === member.id;
               const roleLabel =
                 WORKSPACE_ROLES.find((r) => r.value === member.role)?.label ?? member.role;
+              const inviteMsg = buildTeamInviteMessage({
+                memberName: member.name,
+                memberEmail: member.email,
+                agencyName,
+                roleLabel,
+                sectionCount: memberSections.length,
+                inviteUrl,
+              });
               const gmailUrl = buildGmailComposeUrl(
                 member.email,
-                `Your ${agencyName} Workspace Access`,
-                `Hi ${member.name},\n\nYour ${agencyName} account (${member.email}) has been granted access to ${memberSections.length} section(s).\n\nOpen the app and sign in with your email or Google account:\n${inviteUrl}\n\n— Desi Muchads Admin`,
+                `Your ${agencyName} Live Workspace Access`,
+                inviteMsg,
               );
+              const whatsAppUrl = buildWhatsAppInviteUrl(inviteMsg);
 
               return (
                 <div
@@ -495,6 +753,12 @@ export function AdminPanelView({
                         <span className="text-[11px] font-bold text-[#6D28D9]">
                           {memberSections.length} sections
                         </span>
+                        {member.assignedClientIds.length > 0 && (
+                          <span className="text-[11px] font-bold text-[#0F766E]">
+                            · {member.assignedClientIds.length} brand
+                            {member.assignedClientIds.length === 1 ? '' : 's'}
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs font-mono text-[#5B586B] truncate mt-0.5">
                         {member.email} · {roleLabel}
@@ -511,7 +775,7 @@ export function AdminPanelView({
                             : 'bg-[#F5F2EB] text-[#14121E] hover:bg-[#D7FF40]'
                         }`}
                       >
-                        {isExpanded ? 'Hide Sections' : 'Edit Sections'}
+                        {isExpanded ? 'Hide Access' : 'Edit Access'}
                       </button>
 
                       <select
@@ -533,6 +797,31 @@ export function AdminPanelView({
                         ))}
                       </select>
 
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyMemberInvite(member, inviteMsg)}
+                        className="studio-btn-outline px-2.5 py-1.5 text-xs"
+                        title="Copy personalized invite message & link"
+                      >
+                        {copiedMemberId === member.id ? (
+                          <Check className="w-3.5 h-3.5 text-[#0F766E]" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        {copiedMemberId === member.id ? 'Copied' : 'Copy Invite'}
+                      </button>
+
+                      <a
+                        href={whatsAppUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="studio-btn-outline px-2.5 py-1.5 text-xs"
+                        title="Share invite via WhatsApp"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5 text-[#0F766E]" />
+                        WhatsApp
+                      </a>
+
                       <a
                         href={gmailUrl}
                         target="_blank"
@@ -540,7 +829,7 @@ export function AdminPanelView({
                         className="studio-btn-outline px-2.5 py-1.5 text-xs"
                       >
                         <Mail className="w-3.5 h-3.5" />
-                        Email Invite
+                        Email
                       </a>
 
                       <button
@@ -550,57 +839,144 @@ export function AdminPanelView({
                             status: member.status === 'revoked' ? 'active' : 'revoked',
                           })
                         }
-                        className="studio-btn-outline px-2.5 py-1.5 text-xs"
+                        className={`rounded-xl border-2 border-[#14121E] px-2.5 py-1.5 text-xs font-extrabold transition ${
+                          member.status === 'revoked'
+                            ? 'bg-[#CCFBF1] text-[#0F766E] hover:brightness-95'
+                            : 'bg-white text-[#9F1239] hover:bg-[#FFE4E6]'
+                        }`}
                       >
                         {member.status === 'revoked' ? 'Reactivate' : 'Revoke'}
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => onDeleteRole(member.id)}
-                        aria-label={`Remove ${member.name}`}
-                        className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[#FFE4E6] hover:text-[#9F1239]"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {isConfirmingDelete ? (
+                        <div className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-2 py-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDeleteRole(member.id);
+                              setConfirmDeleteId(null);
+                            }}
+                            className="rounded-lg border border-[#14121E] bg-[#E11D48] px-2 py-0.5 text-[11px] font-extrabold text-white"
+                          >
+                            Remove
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded-lg border border-[#14121E] bg-white px-2 py-0.5 text-[11px] font-bold text-[#14121E]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(member.id)}
+                          aria-label={`Remove ${member.name}`}
+                          className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[#FFE4E6] hover:text-[#9F1239]"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
                   {isExpanded && (
-                    <div className="border-t-2 border-[#14121E] bg-[#FAF7F0] p-4 space-y-2.5">
-                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#5B586B]">
-                        Toggle exact sections visible to {member.email}
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-                        {ALL_ASSIGNABLE_SECTIONS.map((sec) => {
-                          const enabled = memberSections.includes(sec.id);
-                          return (
+                    <div className="border-t-2 border-[#14121E] bg-[#FAF7F0] p-4 space-y-4">
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#5B586B]">
+                            Live Sections Visible to {member.email}
+                          </div>
+                          <div className="flex items-center gap-2">
                             <button
-                              key={sec.id}
                               type="button"
-                              onClick={() => toggleExistingUserSection(member, sec.id)}
-                              aria-pressed={enabled}
-                              className={`flex items-center gap-2 rounded-xl border-2 px-3 py-2 text-left text-xs font-bold transition ${
-                                enabled
-                                  ? 'border-[#14121E] bg-[#D7FF40] text-[#14121E]'
-                                  : 'border-[#14121E]/20 bg-white text-[#5B586B] hover:border-[#14121E]'
-                              }`}
+                              onClick={() =>
+                                onUpdateRole(member.id, {
+                                  allowedSections: ALL_ASSIGNABLE_SECTIONS.map((s) => s.id),
+                                })
+                              }
+                              className="text-[11px] font-extrabold text-[#6D28D9] hover:underline"
                             >
-                              {enabled ? (
-                                <CheckSquare className="w-3.5 h-3.5 shrink-0" />
-                              ) : (
-                                <Square className="w-3.5 h-3.5 shrink-0" />
-                              )}
-                              <span className="truncate">{sec.label}</span>
+                              All Sections
                             </button>
-                          );
-                        })}
+                            <span className="text-[#5B586B]">·</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateRole(member.id, {
+                                  allowedSections: getDefaultSectionsForRole(member.role),
+                                })
+                              }
+                              className="text-[11px] font-extrabold text-[#14121E] hover:underline"
+                            >
+                              Role Default
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                          {ALL_ASSIGNABLE_SECTIONS.map((sec) => {
+                            const enabled = memberSections.includes(sec.id);
+                            return (
+                              <button
+                                key={sec.id}
+                                type="button"
+                                onClick={() => toggleExistingUserSection(member, sec.id)}
+                                aria-pressed={enabled}
+                                className={`flex items-center gap-2 rounded-xl border-2 px-3 py-2 text-left text-xs font-bold transition ${
+                                  enabled
+                                    ? 'border-[#14121E] bg-[#D7FF40] text-[#14121E]'
+                                    : 'border-[#14121E]/20 bg-white text-[#5B586B] hover:border-[#14121E]'
+                                }`}
+                              >
+                                {enabled ? (
+                                  <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <Square className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span className="truncate">{sec.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
+
+                      {clients.length > 0 && (
+                        <div className="space-y-2 pt-2 border-t border-[#14121E]/15">
+                          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#5B586B]">
+                            Assigned Client Brands ({member.assignedClientIds.length}) — locks Client Portal view for Client Viewers
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {clients.map((cli) => {
+                              const picked = member.assignedClientIds.includes(cli.id);
+                              return (
+                                <button
+                                  key={cli.id}
+                                  type="button"
+                                  onClick={() => toggleExistingUserClient(member, cli.id)}
+                                  aria-pressed={picked}
+                                  className={`rounded-lg border-2 px-2.5 py-1 text-xs font-bold transition ${
+                                    picked
+                                      ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40]'
+                                      : 'border-[#14121E]/25 bg-white text-[#14121E] hover:border-[#14121E]'
+                                  }`}
+                                >
+                                  {cli.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               );
             })}
+          </div>
+        ) : workspaceRoles.length > 0 ? (
+          <div className="rounded-xl border-2 border-dashed border-[#14121E]/25 bg-[#F5F2EB]/60 p-5 text-center text-xs text-[#5B586B]">
+            No team members match your search or status filter.
           </div>
         ) : (
           <div className="rounded-xl border-2 border-dashed border-[#14121E]/25 bg-[#F5F2EB]/60 p-5 text-center text-xs text-[#5B586B]">

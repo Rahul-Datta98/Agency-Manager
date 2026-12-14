@@ -17,6 +17,7 @@ import {
   Palette,
   Pencil,
   PhoneCall,
+  Radio,
   Receipt,
   Repeat,
   Search,
@@ -28,9 +29,15 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
-import type { CurrencyCode, NavSection, WorkspaceRoleType } from '../types/erp';
+import type { ChatterLog, CurrencyCode, NavSection, WorkspaceRoleType } from '../types/erp';
 import type { AgencySummaryKPIs } from '../utils/erpCalculations';
 import { formatCurrency } from '../utils/erpCalculations';
+import {
+  filterActivityLogsByScope,
+  formatRelativeActivityTime,
+  mapRecordTypeToNav,
+} from '../utils/liveActivity';
+import type { CloudSyncState } from '../utils/workspaceSync';
 import { DESI_MUCHADS_LOGO } from './LoginView';
 
 export type StudioThemeId = 'pop' | 'acid' | 'sunset';
@@ -65,6 +72,8 @@ interface OdooHomeViewProps {
     knowledgeDocs: number;
     calendarDueCount?: number;
   };
+  chatterLogs?: ChatterLog[];
+  syncState?: CloudSyncState;
   studioTheme: StudioThemeId;
   onChangeTheme: (theme: StudioThemeId) => void;
   mrrGoal: number;
@@ -74,6 +83,7 @@ interface OdooHomeViewProps {
   canOpenAdmin?: boolean;
   onOpenApp: (section: NavSection) => void;
   onOpenCrmTab?: (subTab: 'pipeline' | 'clients' | 'sheet' | 'leads') => void;
+  onJumpToRecord?: (recordType: string) => void;
 }
 
 const THEME_OPTIONS: { id: StudioThemeId; label: string; swatch: string }[] = [
@@ -94,6 +104,8 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   currency,
   summary,
   counts,
+  chatterLogs = [],
+  syncState = 'local_only',
   studioTheme,
   onChangeTheme,
   mrrGoal,
@@ -103,11 +115,17 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   canOpenAdmin = false,
   onOpenApp,
   onOpenCrmTab,
+  onJumpToRecord,
 }) => {
   const [query, setQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<AppCategory>('all');
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState(String(mrrGoal));
+
+  const latestLiveChanges = useMemo(
+    () => filterActivityLogsByScope(chatterLogs, 'all', 3),
+    [chatterLogs],
+  );
 
   const crmTotalBadge = counts.openDeals + (counts.leadSheetCount ?? 0);
   const financeAlertBadge = counts.overdueInvoices + (counts.recurringDueCount ?? 0);
@@ -581,6 +599,87 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
             })}
           </section>
         )}
+
+        {/* Live Team Updates Strip (instant cross-device visibility on Home) */}
+        <section
+          aria-label="Live team updates"
+          className="studio-card-sm overflow-hidden bg-white"
+        >
+          <div className="px-4 py-2.5 bg-[#14121E] text-white flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`h-2 w-2 rounded-full shrink-0 ${
+                  syncState === 'live'
+                    ? 'bg-[#34D399] animate-pulse'
+                    : syncState === 'saving' || syncState === 'connecting'
+                      ? 'bg-[#D7FF40] animate-pulse'
+                      : 'bg-amber-400'
+                }`}
+              />
+              <Radio className="w-3.5 h-3.5 text-[#D7FF40] shrink-0" />
+              <span className="font-display text-xs font-extrabold uppercase tracking-wider truncate">
+                Live Team Updates
+              </span>
+              <span className="hidden sm:inline text-[11px] text-white/70 truncate">
+                · Instant sync across Owner &amp; Member dashboards
+              </span>
+            </div>
+            {canSee('overview') && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('overview')}
+                className="text-[11px] font-extrabold text-[#D7FF40] hover:underline whitespace-nowrap shrink-0 inline-flex items-center gap-1"
+              >
+                Full Live Feed
+                <ArrowUpRight className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+
+          {latestLiveChanges.length === 0 ? (
+            <div className="px-4 py-3 text-xs font-medium text-[#58546B]">
+              Any client, deal, lead, invoice, or calendar change made from any signed-in email on Mobile or PC will appear here live.
+            </div>
+          ) : (
+            <div className="divide-y divide-[#14121E]/10">
+              {latestLiveChanges.map((log) => {
+                const target = mapRecordTypeToNav(log.recordType);
+                return (
+                  <button
+                    key={log.id}
+                    type="button"
+                    onClick={() => {
+                      if (onJumpToRecord) {
+                        onJumpToRecord(log.recordType);
+                      } else if (target.nav === 'crm' && target.crmSubTab && onOpenCrmTab) {
+                        onOpenCrmTab(target.crmSubTab);
+                      } else {
+                        onOpenApp(target.nav);
+                      }
+                    }}
+                    className="w-full px-4 py-2.5 text-left hover:bg-[#FFFBF4] transition flex items-start sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="rounded border border-[#14121E] bg-[var(--studio-pop)] px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-[#14121E]">
+                          {target.label}
+                        </span>
+                        <span className="font-bold text-[#14121E] truncate">{log.author}</span>
+                        <span className="font-mono text-[#58546B]">
+                          · {formatRelativeActivityTime(log.updatedAtMs)}
+                        </span>
+                      </div>
+                      <p className="text-xs font-medium text-[#14121E] mt-0.5 line-clamp-1">
+                        {log.message}
+                      </p>
+                    </div>
+                    <ArrowUpRight className="w-3.5 h-3.5 text-[#58546B] shrink-0 mt-0.5 sm:mt-0" />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
         {/* Quick-Launch Shortcuts */}
         <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto no-scrollbar pb-1 sm:pb-0">

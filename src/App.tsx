@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -41,6 +41,7 @@ import {
   fetchAccessibleWorkspaces,
   loadWorkspaceFromFirestore,
   saveWorkspaceSettingsInFirestore,
+  subscribeToUserWorkspaceAccess,
   subscribeToWorkspaceRealtime,
   syncLocalWorkspaceToFirestore,
   updateFirestoreRecord,
@@ -50,10 +51,20 @@ import {
 import {
   classifySyncError,
   DESI_MUCHADS_SHARED_WORKSPACE_ID,
+  detectAccessPermissionChange,
+  resolveEffectiveWorkspacePermissions,
   resolveTargetWorkspaceOwnerId,
   shouldOfferLocalMerge,
   type CloudSyncState,
 } from './utils/workspaceSync';
+import {
+  buildLiveChangeMessage,
+  describePatchChanges,
+  findNewRemoteActivityLogs,
+  formatActorLabel,
+  mapRecordTypeToNav,
+  sanitizeLiveLogFields,
+} from './utils/liveActivity';
 import { createEmptyDataset, type ErpDataset } from './data/demoSeed';
 import type {
   AutomationFlow,
@@ -131,6 +142,9 @@ import {
   getTodayIsoLocal,
   isRecurringExpenseDue,
 } from './utils/recurringExpenses';
+import { parseShortcutSectionParam } from './utils/pwaPlatform';
+import { buildCommandPaletteItems, type CommandPaletteItem } from './utils/commandPalette';
+import type { ParsedBackupSummary } from './utils/backupRestore';
 
 const LEGACY_SANDBOX_KEY = 'meridian_erp_sandbox_v3';
 const WORKSPACE_STORAGE_KEY = 'meridian_erp_workspace_v4';
@@ -254,19 +268,27 @@ function parseInitialUrlParams(): {
   portalClientId: string | null;
   forceClientView: boolean;
   invitedWorkspaceId: string | null;
+  shortcutSection: NavSection | null;
 } {
   try {
     const params = new URLSearchParams(window.location.search);
     const portalClientId = params.get('portal');
     const view = params.get('view');
     const workspace = params.get('workspace');
+    const shortcutSection = parseShortcutSectionParam(params.get('section'));
     return {
       portalClientId: portalClientId ? portalClientId.trim() : null,
       forceClientView: view === 'client' && Boolean(portalClientId),
       invitedWorkspaceId: workspace ? workspace.trim() : null,
+      shortcutSection,
     };
   } catch {
-    return { portalClientId: null, forceClientView: false, invitedWorkspaceId: null };
+    return {
+      portalClientId: null,
+      forceClientView: false,
+      invitedWorkspaceId: null,
+      shortcutSection: null,
+    };
   }
 }
 
@@ -291,7 +313,7 @@ function loadActiveRole(forceClientView: boolean): WorkspaceRoleType {
 export default function App() {
   const initialUrl = useMemo(() => parseInitialUrlParams(), []);
   const [activeNav, setActiveNav] = useState<NavSection>(
-    initialUrl.portalClientId ? 'portal' : 'home',
+    initialUrl.portalClientId ? 'portal' : initialUrl.shortcutSection ?? 'home',
   );
   const [crmSubTab, setCrmSubTab] = useState<'pipeline' | 'clients' | 'sheet' | 'leads'>('pipeline');
   const [studioTheme, setStudioTheme] = useState<StudioThemeId>(() => loadStudioTheme());
@@ -301,10 +323,22 @@ export default function App() {
   );
   const [portalClientId, setPortalClientId] = useState<string | null>(initialUrl.portalClientId);
   const [notifOpen, setNotifOpen] = useState(false);
+  const notifRef = useRef<HTMLDivElement | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandQuery, setCommandQuery] = useState('');
+  const [commandActiveIndex, setCommandActiveIndex] = useState(0);
   const [chatterCtx, setChatterCtx] = useState<ChatterRecordContext | null>(null);
-  const [toast, setToast] = useState<{ text: string; actionLabel?: string; actionNav?: NavSection } | null>(null);
+  const [toast, setToast] = useState<{
+    text: string;
+    subtitle?: string;
+    actionLabel?: string;
+    actionNav?: NavSection;
+    actionCrmTab?: 'pipeline' | 'clients' | 'sheet' | 'leads';
+    isRemoteLive?: boolean;
+  } | null>(null);
+  const seenLogIdsRef = useRef<Set<string>>(new Set());
+  const localEmittedLogIdsRef = useRef<Set<string>>(new Set());
+  const chatterHydratedRef = useRef(false);
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -322,15 +356,16 @@ export default function App() {
   const [sharedWorkspaces, setSharedWorkspaces] = useState<WorkspaceAccess[]>([]);
   const [activeWorkspaceOwnerId, setActiveWorkspaceOwnerId] = useState<string | null>(null);
   const [localPendingCount, setLocalPendingCount] = useState<number>(0);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine,
+  );
+  const prevActiveMembershipRef = useRef<WorkspaceAccess | null>(null);
+  const accessHydratedRef = useRef(false);
 
   const [data, setData] = useState<ErpDataset>(() => loadLocalWorkspace());
   const [quota, setQuota] = useState<QuotaCounters>({ reads: 0, writes: 0, deletes: 0 });
 
-  const isPrimaryAdminEmail = user?.email?.toLowerCase() === 'ddatt280@gmail.com';
-  const isOwnWorkspace = !user || activeWorkspaceOwnerId === user.uid;
-  const isSharedHq = Boolean(
-    user && (activeWorkspaceOwnerId ?? DESI_MUCHADS_SHARED_WORKSPACE_ID) === DESI_MUCHADS_SHARED_WORKSPACE_ID,
-  );
   const activeMembership = useMemo(
     () =>
       activeWorkspaceOwnerId
@@ -338,38 +373,75 @@ export default function App() {
         : null,
     [activeWorkspaceOwnerId, sharedWorkspaces],
   );
-  const canManageTeam =
-    unlockedAdminMode ||
-    Boolean(adminSession) ||
-    isOwnWorkspace ||
-    isPrimaryAdminEmail ||
-    activeMembership?.role === 'owner';
-  const canEditActiveWorkspace = !activeMembership || activeMembership.role !== 'client_viewer';
+
+  const permissions = useMemo(
+    () =>
+      resolveEffectiveWorkspacePermissions({
+        isFirebaseSignedIn: Boolean(user),
+        userUid: user?.uid ?? null,
+        userEmail: user?.email ?? null,
+        activeWorkspaceOwnerId,
+        activeMembership,
+        unlockedAdminMode,
+        hasAdminSession: Boolean(adminSession),
+      }),
+    [user, activeWorkspaceOwnerId, activeMembership, unlockedAdminMode, adminSession],
+  );
+
+  const isPrimaryAdminEmail = permissions.isPrimaryAdmin;
+  const isOwnWorkspace = permissions.isOwnWorkspace;
+  const isSharedHq = permissions.isSharedHq;
+  const isRevoked = permissions.isRevoked;
+  const canManageTeam = permissions.canManageTeam;
+  const canEditActiveWorkspace = permissions.canEditOperations;
 
   const allowedSections = useMemo(
     () =>
       getEffectiveAllowedSections(
         activeRole,
-        activeMembership?.allowedSections,
-        unlockedAdminMode ||
-          Boolean(adminSession) ||
-          isPrimaryAdminEmail ||
-          ((isOwnWorkspace || isSharedHq) && !activeMembership && activeRole === 'owner'),
+        activeMembership && activeMembership.status !== 'revoked'
+          ? activeMembership.allowedSections
+          : undefined,
+        canManageTeam && activeRole === 'owner',
       ),
-    [
-      activeRole,
-      activeMembership,
-      adminSession,
-      unlockedAdminMode,
-      isPrimaryAdminEmail,
-      isOwnWorkspace,
-      isSharedHq,
-    ],
+    [activeRole, activeMembership, canManageTeam],
   );
 
   const ownerId = user
     ? activeWorkspaceOwnerId ?? DESI_MUCHADS_SHARED_WORKSPACE_ID
     : 'local_workspace';
+
+  // Keep current view strictly within allowedSections if permissions tighten live
+  useEffect(() => {
+    const firstAllowed = Array.from(allowedSections)[0] ?? 'home';
+    if (activeNav === 'admin' && !canManageTeam) {
+      setActiveNav(firstAllowed);
+      return;
+    }
+    if (activeNav !== 'admin' && !isSectionAllowed(activeNav, allowedSections)) {
+      setActiveNav(firstAllowed);
+    }
+  }, [activeNav, allowedSections, canManageTeam]);
+
+  // Track browser online / offline transitions for smooth mobile reconnection
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      setSyncState((prev) => (prev === 'offline_cached' ? 'live' : prev));
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      if (user) {
+        setSyncState('offline_cached');
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [user]);
 
   const handleChangeActiveRole = useCallback(
     (nextRole: WorkspaceRoleType) => {
@@ -392,31 +464,78 @@ export default function App() {
   );
 
   const showToast = useCallback(
-    (text: string, actionLabel?: string, actionNav?: NavSection) => {
-      setToast({ text, actionLabel, actionNav });
+    (
+      text: string,
+      actionLabel?: string,
+      actionNav?: NavSection,
+      extra?: {
+        subtitle?: string;
+        actionCrmTab?: 'pipeline' | 'clients' | 'sheet' | 'leads';
+        isRemoteLive?: boolean;
+      },
+    ) => {
+      setToast({
+        text,
+        actionLabel,
+        actionNav,
+        subtitle: extra?.subtitle,
+        actionCrmTab: extra?.actionCrmTab,
+        isRemoteLive: extra?.isRemoteLive,
+      });
     },
     [],
   );
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 5000);
+    const t = window.setTimeout(() => setToast(null), toast.isRemoteLive ? 8500 : 5000);
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  // Ctrl+K / Cmd+K Studio Command Palette shortcut
+  // Ctrl+K / Cmd+K & "/" Studio Command Palette shortcut + Escape closes popovers
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        Boolean(target) &&
+        (target!.tagName === 'INPUT' ||
+          target!.tagName === 'TEXTAREA' ||
+          target!.tagName === 'SELECT' ||
+          target!.isContentEditable);
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        setNotifOpen(false);
         setCommandOpen((prev) => !prev);
+      } else if (e.key === '/' && !isTyping && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setNotifOpen(false);
+        setCommandOpen(true);
       } else if (e.key === 'Escape') {
         setCommandOpen(false);
+        setNotifOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  // Close Notification Center popover when clicking outside
+  useEffect(() => {
+    if (!notifOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [notifOpen]);
+
+  // Reset Command Palette highlight when query or open state changes
+  useEffect(() => {
+    setCommandActiveIndex(0);
+  }, [commandQuery, commandOpen]);
 
   const navigateTo = useCallback(
     (section: NavSection) => {
@@ -428,6 +547,9 @@ export default function App() {
       setCommandOpen(false);
       setNotifOpen(false);
       setCommandQuery('');
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      }
     },
     [allowedSections, showToast],
   );
@@ -447,6 +569,66 @@ export default function App() {
       deletes: prev.deletes + (delta.deletes ?? 0),
     }));
   }, []);
+
+  const actorLabel = useMemo(
+    () =>
+      formatActorLabel(
+        user?.displayName || adminSession?.username || data.profile.displayName,
+        user?.email || (unlockedAdminMode ? 'admin@desimuchads.local' : data.profile.email),
+      ),
+    [
+      user?.displayName,
+      user?.email,
+      adminSession?.username,
+      unlockedAdminMode,
+      data.profile.displayName,
+      data.profile.email,
+    ],
+  );
+
+  const emitLiveChange = useCallback(
+    (
+      recordType: string,
+      recordId: string,
+      recordTitle: string,
+      message: string,
+      channel: ChatterLog['channel'] = 'record-note',
+    ) => {
+      const safe = sanitizeLiveLogFields({
+        recordType,
+        recordId,
+        recordTitle,
+        author: actorLabel,
+        message,
+      });
+      const rec: ChatterLog = {
+        id: generateSafeId('cht'),
+        ownerId,
+        channel,
+        recordType: safe.recordType,
+        recordId: safe.recordId,
+        recordTitle: safe.recordTitle,
+        author: safe.author,
+        message: safe.message,
+        logType: 'note',
+        activityDueDate: '',
+        done: false,
+        updatedAtMs: Date.now(),
+      };
+      localEmittedLogIdsRef.current.add(rec.id);
+      seenLogIdsRef.current.add(rec.id);
+      setData((prev) => ({
+        ...prev,
+        chatterLogs: [rec, ...prev.chatterLogs.filter((l) => l.id !== rec.id)],
+      }));
+      if (user && user.emailVerified) {
+        void createFirestoreRecord('chatterLogs', rec, bumpQuota).catch(() => {
+          // Best-effort live audit log; primary record mutation already succeeded
+        });
+      }
+    },
+    [actorLabel, ownerId, user, bumpQuota],
+  );
 
   const persistCloud = useCallback(
     async (
@@ -588,6 +770,28 @@ export default function App() {
         const { targetOwnerId, matchedMembership } = resolution;
         setActiveWorkspaceOwnerId(targetOwnerId);
         saveLastWorkspaceId(firebaseUser.uid, targetOwnerId);
+        prevActiveMembershipRef.current = matchedMembership;
+
+        const resolvedPerms = resolveEffectiveWorkspacePermissions({
+          isFirebaseSignedIn: true,
+          userUid: firebaseUser.uid,
+          userEmail: firebaseUser.email ?? null,
+          activeWorkspaceOwnerId: targetOwnerId,
+          activeMembership: matchedMembership,
+          unlockedAdminMode: false,
+          hasAdminSession: Boolean(adminSession),
+        });
+
+        if (resolvedPerms.isRevoked) {
+          setActiveRole('client_viewer');
+          setLocalPendingCount(0);
+          setSyncState('live');
+          setAuthError(
+            `Your access to ${matchedMembership?.agencyName ?? 'Desi Muchads HQ'} is currently suspended. Contact an admin or switch to your Personal Workspace.`,
+          );
+          setLoadingCloud(false);
+          return;
+        }
 
         const loaded = await loadWorkspaceFromFirestore(
           targetOwnerId,
@@ -602,23 +806,23 @@ export default function App() {
           setMrrGoal(loaded.settings.mrrGoal);
         }
 
-        if (matchedMembership) {
-          setActiveRole(matchedMembership.role);
-          if (matchedMembership.role === 'client_viewer') {
-            setActiveNav('portal');
-            if (matchedMembership.assignedClientIds.length > 0) {
-              setPortalClientId(matchedMembership.assignedClientIds[0]);
-            }
+        setActiveRole(resolvedPerms.effectiveRole);
+        if (matchedMembership && matchedMembership.role === 'client_viewer') {
+          setActiveNav('portal');
+          if (matchedMembership.assignedClientIds.length > 0) {
+            setPortalClientId(matchedMembership.assignedClientIds[0]);
           }
         } else {
-          setActiveRole('owner');
+          setPortalClientId(null);
         }
 
         // Offer 1-click upload of any unsynced local records into the active cloud workspace
-        const canEditTarget = !matchedMembership || matchedMembership.role !== 'client_viewer';
         const localSnap = loadLocalWorkspace();
         const localCount = countDatasetRecords(localSnap);
-        setLocalPendingCount(shouldOfferLocalMerge(localCount, canEditTarget) ? localCount : 0);
+        setLocalPendingCount(
+          shouldOfferLocalMerge(localCount, resolvedPerms.canEditOperations) ? localCount : 0,
+        );
+        setLastSyncedAt(Date.now());
         setSyncState('live');
       } catch (err) {
         const classified = classifySyncError(
@@ -632,7 +836,7 @@ export default function App() {
         setLoadingCloud(false);
       }
     },
-    [bumpQuota, activeWorkspaceOwnerId, initialUrl.invitedWorkspaceId],
+    [bumpQuota, activeWorkspaceOwnerId, initialUrl.invitedWorkspaceId, adminSession],
   );
 
   useEffect(() => {
@@ -644,12 +848,17 @@ export default function App() {
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
+        // Real Firebase user permissions always take precedence over local unlocked mode
+        setUnlockedAdminMode(false);
         void refreshCloudWorkspace(nextUser);
       } else {
         setSyncState('local_only');
         setSharedWorkspaces([]);
         setActiveWorkspaceOwnerId(null);
         setLocalPendingCount(0);
+        setLastSyncedAt(null);
+        prevActiveMembershipRef.current = null;
+        accessHydratedRef.current = false;
         setData(loadLocalWorkspace());
       }
     });
@@ -659,20 +868,153 @@ export default function App() {
     };
   }, [refreshCloudWorkspace]);
 
-  // Real-time Firestore onSnapshot listeners so clients & ERP records sync live between Mobile & PC
+  // Real-time Firestore onSnapshot listener on the signed-in user's workspaceAccess docs
+  // so role promotions, section toggles, assigned clients, and revocations take effect LIVE
   const userUid = user?.uid ?? null;
+  const userEmail = user?.email ?? null;
   const userEmailVerified = Boolean(user?.emailVerified);
   useEffect(() => {
-    if (!authReady || !userUid || !userEmailVerified || !activeWorkspaceOwnerId) {
+    if (!authReady || !userUid || !userEmail || !userEmailVerified) {
       return;
     }
 
+    accessHydratedRef.current = false;
+    const unsubscribeAccess = subscribeToUserWorkspaceAccess(userEmail, {
+      onAccessList: (memberships, meta) => {
+        setSharedWorkspaces(memberships);
+        if (!meta.fromCache) {
+          setLastSyncedAt(Date.now());
+        }
+
+        const currentTargetId = activeWorkspaceOwnerId ?? DESI_MUCHADS_SHARED_WORKSPACE_ID;
+        const nextMembership =
+          memberships.find((m) => m.ownerId === currentTargetId) ?? null;
+
+        if (!accessHydratedRef.current) {
+          prevActiveMembershipRef.current = nextMembership;
+          accessHydratedRef.current = true;
+          return;
+        }
+
+        const diff = detectAccessPermissionChange(
+          prevActiveMembershipRef.current,
+          nextMembership,
+        );
+        prevActiveMembershipRef.current = nextMembership;
+
+        if (!diff.changed) return;
+
+        const nextPerms = resolveEffectiveWorkspacePermissions({
+          isFirebaseSignedIn: true,
+          userUid,
+          userEmail,
+          activeWorkspaceOwnerId: currentTargetId,
+          activeMembership: nextMembership,
+          unlockedAdminMode: false,
+          hasAdminSession: Boolean(adminSession),
+        });
+
+        setActiveRole(nextPerms.effectiveRole);
+
+        if (nextPerms.isRevoked) {
+          setAuthError(diff.summary);
+          showToast(diff.summary, 'Settings', 'settings', {
+            subtitle: 'Live access change from workspace admin',
+            isRemoteLive: true,
+          });
+          return;
+        }
+
+        if (diff.kind === 'restored') {
+          setAuthError(null);
+        }
+
+        if (nextMembership?.role === 'client_viewer') {
+          setActiveNav('portal');
+          if (nextMembership.assignedClientIds.length > 0) {
+            setPortalClientId(nextMembership.assignedClientIds[0]);
+          }
+        } else if (diff.kind === 'role_changed' || diff.kind === 'removed') {
+          setPortalClientId(null);
+        }
+
+        showToast(diff.summary, undefined, undefined, {
+          subtitle: 'Live Firebase permission update',
+          isRemoteLive: true,
+        });
+      },
+      onQuota: bumpQuota,
+      onError: () => {
+        // Non-fatal; workspace collection listeners surface connectivity state
+      },
+    });
+
+    return () => {
+      unsubscribeAccess();
+    };
+  }, [
+    authReady,
+    userUid,
+    userEmail,
+    userEmailVerified,
+    activeWorkspaceOwnerId,
+    adminSession,
+    bumpQuota,
+    showToast,
+  ]);
+
+  // Real-time Firestore onSnapshot listeners so clients & ERP records sync live between Mobile & PC
+  useEffect(() => {
+    if (!authReady || !userUid || !userEmailVerified || !activeWorkspaceOwnerId || isRevoked) {
+      return;
+    }
+
+    chatterHydratedRef.current = false;
+    seenLogIdsRef.current = new Set();
+
     const unsubscribeRealtime = subscribeToWorkspaceRealtime(activeWorkspaceOwnerId, {
       onCollectionData: (colName, items, meta) => {
+        if (colName === 'chatterLogs') {
+          const incomingLogs = items as unknown as ChatterLog[];
+          if (!chatterHydratedRef.current) {
+            for (const log of incomingLogs) {
+              seenLogIdsRef.current.add(log.id);
+            }
+            chatterHydratedRef.current = true;
+          } else if (!meta.hasPendingWrites) {
+            const remoteChanges = findNewRemoteActivityLogs(
+              incomingLogs,
+              seenLogIdsRef.current,
+              localEmittedLogIdsRef.current,
+            );
+            for (const log of incomingLogs) {
+              seenLogIdsRef.current.add(log.id);
+            }
+            if (remoteChanges.length > 0) {
+              const latest = remoteChanges[0];
+              const target = mapRecordTypeToNav(latest.recordType);
+              const extraCount =
+                remoteChanges.length > 1 ? ` (+${remoteChanges.length - 1} more)` : '';
+              showToast(
+                `${latest.author}: ${latest.message}${extraCount}`,
+                `View ${target.label}`,
+                target.nav,
+                {
+                  subtitle: `Live change synced · ${latest.recordTitle || target.label}`,
+                  actionCrmTab: target.crmSubTab,
+                  isRemoteLive: true,
+                },
+              );
+            }
+          }
+        }
         setData((prev) => ({
           ...prev,
           [colName]: items,
         }));
+        if (!meta.fromCache) {
+          setLastSyncedAt(Date.now());
+        }
         setSyncState(
           meta.hasPendingWrites ? 'saving' : meta.fromCache ? 'offline_cached' : 'live',
         );
@@ -692,6 +1034,9 @@ export default function App() {
             targetUtilization: settings.targetUtilization,
           },
         }));
+        if (!meta.fromCache) {
+          setLastSyncedAt(Date.now());
+        }
         setSyncState(
           meta.hasPendingWrites ? 'saving' : meta.fromCache ? 'offline_cached' : 'live',
         );
@@ -711,7 +1056,7 @@ export default function App() {
     return () => {
       unsubscribeRealtime();
     };
-  }, [authReady, userUid, userEmailVerified, activeWorkspaceOwnerId, bumpQuota]);
+  }, [authReady, userUid, userEmailVerified, activeWorkspaceOwnerId, isRevoked, bumpQuota, showToast]);
 
   const handleCheckEmailVerification = async () => {
     if (!auth.currentUser) return;
@@ -822,7 +1167,9 @@ export default function App() {
   const handleEnterUnlockedAdmin = (target: 'admin' | 'home' = 'admin') => {
     setUnlockedAdminMode(true);
     setActiveRole('owner');
-    setActiveNav(target);
+    setActiveNav(
+      target === 'home' && initialUrl.shortcutSection ? initialUrl.shortcutSection : target,
+    );
     showToast('Desi Muchads Admin workspace opened (unlocked mode). Connect Google or Email to sync with Firebase.');
   };
 
@@ -948,6 +1295,49 @@ export default function App() {
     }
   };
 
+  const handleImportWorkspaceBackup = async (
+    restoredDataset: ErpDataset,
+    summary: ParsedBackupSummary,
+  ) => {
+    setAuthError(null);
+    if (user) {
+      setSyncingLocal(true);
+      try {
+        await syncLocalWorkspaceToFirestore(
+          ownerId,
+          restoredDataset,
+          mrrGoal,
+          studioTheme,
+          bumpQuota,
+          canManageTeam,
+        );
+        const refreshed = await loadWorkspaceFromFirestore(
+          ownerId,
+          user.uid,
+          user.email ?? restoredDataset.profile.email,
+          user.displayName ?? restoredDataset.profile.displayName,
+          bumpQuota,
+        );
+        setData(refreshed.dataset);
+        showToast(
+          `Restored ${summary.totalRecords} records from backup & synced live to Firebase.`,
+        );
+      } finally {
+        setSyncingLocal(false);
+      }
+    } else {
+      setData(restoredDataset);
+      try {
+        window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(restoredDataset));
+      } catch {
+        // ignore storage quota errors
+      }
+      showToast(
+        `Restored ${summary.totalRecords} records locally. Sign in with Google or Email to sync across devices.`,
+      );
+    }
+  };
+
   // --- CRUD Handlers (Unified Cloud Firestore + Local Sandbox) ---
 
   const handleCreateClient = async (client: Client) => {
@@ -958,6 +1348,17 @@ export default function App() {
       ...prev,
       clients: [record, ...prev.clients.filter((c) => c.id !== record.id)],
     }));
+    emitLiveChange(
+      'client',
+      record.id,
+      record.name,
+      buildLiveChangeMessage(
+        'Added',
+        'Client',
+        record.name,
+        `${record.industry || 'Account'} · Status: ${record.status} · Retainer: ${record.monthlyRetainer.toLocaleString('en-IN')} ${data.profile.currency}${record.accountManager ? ` · AM: ${record.accountManager}` : ''}`,
+      ),
+    );
     showToast(
       user
         ? `Client "${record.name}" synced live to Firebase.`
@@ -966,6 +1367,7 @@ export default function App() {
   };
 
   const handleUpdateClient = async (id: string, patch: Partial<Client>) => {
+    const existing = data.clients.find((c) => c.id === id);
     const ok = await persistCloud(() =>
       updateFirestoreRecord('clients', id, patch as Record<string, unknown>, bumpQuota),
     );
@@ -974,12 +1376,33 @@ export default function App() {
       ...prev,
       clients: prev.clients.map((c) => (c.id === id ? { ...c, ...patch } : c)),
     }));
+    const clientName = patch.name ?? existing?.name ?? 'Client';
+    const diff = describePatchChanges(
+      existing as unknown as Record<string, unknown> | undefined,
+      patch as Record<string, unknown>,
+      [
+        { key: 'name', label: 'Name' },
+        { key: 'status', label: 'Status' },
+        { key: 'health', label: 'Health' },
+        { key: 'monthlyRetainer', label: 'Retainer', format: 'currency' },
+        { key: 'retainerHours', label: 'Hours', format: 'number' },
+        { key: 'accountManager', label: 'AM' },
+        { key: 'contactName', label: 'Contact' },
+        { key: 'contactEmail', label: 'Email' },
+        { key: 'renewalDate', label: 'Renewal' },
+      ],
+      data.profile.currency,
+    );
+    emitLiveChange('client', id, clientName, buildLiveChangeMessage('Updated', 'Client', clientName, diff));
   };
 
   const handleDeleteClient = async (id: string) => {
+    const existing = data.clients.find((c) => c.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('clients', id, bumpQuota));
     if (!ok) return;
     setData((prev) => ({ ...prev, clients: prev.clients.filter((c) => c.id !== id) }));
+    const clientName = existing?.name ?? id;
+    emitLiveChange('client', id, clientName, buildLiveChangeMessage('Deleted', 'Client', clientName));
   };
 
   const handleCreateDeal = async (deal: Deal) => {
@@ -990,9 +1413,21 @@ export default function App() {
       ...prev,
       deals: [record, ...prev.deals.filter((d) => d.id !== record.id)],
     }));
+    emitLiveChange(
+      'deal',
+      record.id,
+      `${record.companyName} · ${record.title}`,
+      buildLiveChangeMessage(
+        'Added',
+        'Deal',
+        `${record.companyName} (${record.title})`,
+        `Stage: ${record.stage} · Value: ${record.value.toLocaleString('en-IN')} ${data.profile.currency}`,
+      ),
+    );
   };
 
   const handleUpdateDeal = async (id: string, patch: Partial<Deal>) => {
+    const existing = data.deals.find((d) => d.id === id);
     const ok = await persistCloud(() =>
       updateFirestoreRecord('deals', id, patch as Record<string, unknown>, bumpQuota),
     );
@@ -1004,12 +1439,36 @@ export default function App() {
     setChatterCtx((prev) =>
       prev && prev.recordId === id && patch.stage ? { ...prev, currentStage: patch.stage } : prev,
     );
+    const title = patch.title ?? existing?.title ?? 'Deal';
+    const company = patch.companyName ?? existing?.companyName ?? '';
+    const diff = describePatchChanges(
+      existing as unknown as Record<string, unknown> | undefined,
+      patch as Record<string, unknown>,
+      [
+        { key: 'stage', label: 'Stage' },
+        { key: 'value', label: 'Value', format: 'currency' },
+        { key: 'probability', label: 'Prob %', format: 'number' },
+        { key: 'expectedCloseDate', label: 'Close Date' },
+        { key: 'contactName', label: 'Contact' },
+      ],
+      data.profile.currency,
+    );
+    emitLiveChange(
+      'deal',
+      id,
+      company ? `${company} · ${title}` : title,
+      buildLiveChangeMessage('Updated', 'Deal', company ? `${company} (${title})` : title, diff),
+      patch.stage === 'won' ? 'sales-wins' : 'record-note',
+    );
   };
 
   const handleDeleteDeal = async (id: string) => {
+    const existing = data.deals.find((d) => d.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('deals', id, bumpQuota));
     if (!ok) return;
     setData((prev) => ({ ...prev, deals: prev.deals.filter((d) => d.id !== id) }));
+    const label = existing ? `${existing.companyName} (${existing.title})` : id;
+    emitLiveChange('deal', id, label, buildLiveChangeMessage('Deleted', 'Deal', label));
   };
 
   const handleConvertDealToClient = async (deal: Deal, newClient: Client) => {
@@ -1026,6 +1485,18 @@ export default function App() {
         d.id === deal.id ? { ...d, stage: 'won', probability: 100 } : d,
       ),
     }));
+    emitLiveChange(
+      'client',
+      clientRecord.id,
+      clientRecord.name,
+      buildLiveChangeMessage(
+        'Converted',
+        'Deal to Client',
+        clientRecord.name,
+        `Marked "${deal.title}" Won · Retainer ${clientRecord.monthlyRetainer.toLocaleString('en-IN')} ${data.profile.currency}`,
+      ),
+      'sales-wins',
+    );
     showToast(`Converted ${deal.companyName} into an onboarding client.`);
   };
 
@@ -1038,6 +1509,24 @@ export default function App() {
       ...prev,
       leadContacts: [record, ...(prev.leadContacts ?? []).filter((l) => l.id !== record.id)],
     }));
+    emitLiveChange(
+      'lead',
+      record.id,
+      record.businessName,
+      buildLiveChangeMessage(
+        'Added',
+        'Lead Contact',
+        record.businessName,
+        [
+          record.contactPerson ? `Contact: ${record.contactPerson}` : '',
+          record.phone ? `Phone: ${record.phone}` : '',
+          record.area ? `Area: ${record.area}` : '',
+          record.generatedBy ? `By: ${record.generatedBy}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      ),
+    );
   };
 
   const handleBulkCreateLeadContacts = async (leads: LeadContact[]) => {
@@ -1050,26 +1539,59 @@ export default function App() {
       ...prev,
       leadContacts: [...records, ...(prev.leadContacts ?? []).filter((l) => !addedIds.has(l.id))],
     }));
+    emitLiveChange(
+      'lead',
+      records[0].id,
+      `${records.length} Lead Contacts`,
+      buildLiveChangeMessage(
+        'Imported',
+        'Lead Sheet',
+        `${records.length} leads`,
+        `First: ${records[0].businessName}${records[0].area ? ` (${records[0].area})` : ''}`,
+      ),
+    );
   };
 
   const handleUpdateLeadContact = async (id: string, patch: Partial<LeadContact>) => {
-    await persistCloud(() =>
+    const existing = (data.leadContacts ?? []).find((l) => l.id === id);
+    const ok = await persistCloud(() =>
       updateFirestoreRecord('leadContacts', id, patch as Record<string, unknown>, bumpQuota),
     );
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
       leadContacts: (prev.leadContacts ?? []).map((l) =>
         l.id === id ? { ...l, ...patch } : l,
       ),
     }));
+    const leadName = patch.businessName ?? existing?.businessName ?? 'Lead';
+    const diff = describePatchChanges(
+      existing as unknown as Record<string, unknown> | undefined,
+      patch as Record<string, unknown>,
+      [
+        { key: 'status', label: 'Status' },
+        { key: 'contactPerson', label: 'Contact' },
+        { key: 'phone', label: 'Phone' },
+        { key: 'followUpDate', label: 'Follow-Up' },
+        { key: 'estimatedValue', label: 'Est. Value', format: 'currency' },
+        { key: 'generatedBy', label: 'Owner' },
+        { key: 'notes', label: 'Notes' },
+      ],
+      data.profile.currency,
+    );
+    emitLiveChange('lead', id, leadName, buildLiveChangeMessage('Updated', 'Lead', leadName, diff));
   };
 
   const handleDeleteLeadContact = async (id: string) => {
-    await persistCloud(() => deleteFirestoreRecord('leadContacts', id, bumpQuota));
+    const existing = (data.leadContacts ?? []).find((l) => l.id === id);
+    const ok = await persistCloud(() => deleteFirestoreRecord('leadContacts', id, bumpQuota));
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
       leadContacts: (prev.leadContacts ?? []).filter((l) => l.id !== id),
     }));
+    const leadName = existing?.businessName ?? id;
+    emitLiveChange('lead', id, leadName, buildLiveChangeMessage('Deleted', 'Lead', leadName));
   };
 
   // Quotations (Sales)
@@ -1077,6 +1599,17 @@ export default function App() {
     const rec: Quotation = { ...input, id: generateSafeId('quo'), ownerId };
     void persistCloud(() => createFirestoreRecord('quotations', rec, bumpQuota));
     setData((prev) => ({ ...prev, quotations: [rec, ...prev.quotations] }));
+    emitLiveChange(
+      'quotation',
+      rec.id,
+      `${rec.quoteNumber} · ${rec.clientName}`,
+      buildLiveChangeMessage(
+        'Added',
+        'Quotation',
+        `${rec.quoteNumber} (${rec.clientName})`,
+        `${rec.title} · Total: ${rec.totalAmount.toLocaleString('en-IN')} ${data.profile.currency}`,
+      ),
+    );
     showToast(`Quotation ${rec.quoteNumber} created.`);
   };
 
@@ -1084,6 +1617,7 @@ export default function App() {
     id: string,
     patch: Partial<Omit<Quotation, 'id' | 'ownerId'>>,
   ) => {
+    const existing = data.quotations.find((q) => q.id === id);
     void persistCloud(() =>
       updateFirestoreRecord('quotations', id, patch as Record<string, unknown>, bumpQuota),
     );
@@ -1091,21 +1625,51 @@ export default function App() {
       ...prev,
       quotations: prev.quotations.map((q) => (q.id === id ? { ...q, ...patch } : q)),
     }));
+    const label = existing ? `${existing.quoteNumber} · ${patch.clientName ?? existing.clientName}` : id;
+    const diff = describePatchChanges(
+      existing as unknown as Record<string, unknown> | undefined,
+      patch as Record<string, unknown>,
+      [
+        { key: 'status', label: 'Status' },
+        { key: 'totalAmount', label: 'Total', format: 'currency' },
+        { key: 'validUntil', label: 'Valid Until' },
+        { key: 'title', label: 'Title' },
+      ],
+      data.profile.currency,
+    );
+    emitLiveChange('quotation', id, label, buildLiveChangeMessage('Updated', 'Quotation', label, diff));
     showToast('Quotation updated.');
   };
 
   const handleUpdateQuotationStatus = (id: string, status: QuotationStatus) => {
+    const existing = data.quotations.find((q) => q.id === id);
     void persistCloud(() => updateFirestoreRecord('quotations', id, { status }, bumpQuota));
     setData((prev) => ({
       ...prev,
       quotations: prev.quotations.map((q) => (q.id === id ? { ...q, status } : q)),
     }));
     setChatterCtx((prev) => (prev && prev.recordId === id ? { ...prev, currentStage: status } : prev));
+    const label = existing ? `${existing.quoteNumber} · ${existing.clientName}` : id;
+    emitLiveChange(
+      'quotation',
+      id,
+      label,
+      buildLiveChangeMessage(
+        'Updated',
+        'Quotation',
+        label,
+        `Status: ${existing?.status ?? 'draft'} → ${status}`,
+      ),
+      status === 'confirmed' ? 'sales-wins' : 'record-note',
+    );
   };
 
   const handleDeleteQuotation = (id: string) => {
+    const existing = data.quotations.find((q) => q.id === id);
     void persistCloud(() => deleteFirestoreRecord('quotations', id, bumpQuota));
     setData((prev) => ({ ...prev, quotations: prev.quotations.filter((q) => q.id !== id) }));
+    const label = existing ? `${existing.quoteNumber} · ${existing.clientName}` : id;
+    emitLiveChange('quotation', id, label, buildLiveChangeMessage('Deleted', 'Quotation', label));
   };
 
   const handleCreateQuotationFromDeal = (deal: Deal) => {
@@ -1137,13 +1701,27 @@ export default function App() {
     };
     void persistCloud(() => createFirestoreRecord('quotations', rec, bumpQuota));
     setData((prev) => ({ ...prev, quotations: [rec, ...prev.quotations] }));
+    emitLiveChange(
+      'quotation',
+      rec.id,
+      `${quoteNumber} · ${deal.companyName}`,
+      buildLiveChangeMessage('Added', 'Quotation from Deal', `${quoteNumber} (${deal.companyName})`, deal.title),
+    );
     navigateTo('sales');
     showToast(`Draft quotation ${quoteNumber} created from CRM deal.`);
   };
 
   // Discuss & Chatter
   const handleAddChatterLog = (input: Omit<ChatterLog, 'id' | 'ownerId'>) => {
-    const rec: ChatterLog = { ...input, id: generateSafeId('cht'), ownerId };
+    const rec: ChatterLog = {
+      ...input,
+      author: input.author?.trim() ? input.author : actorLabel,
+      id: generateSafeId('cht'),
+      ownerId,
+      updatedAtMs: Date.now(),
+    };
+    localEmittedLogIdsRef.current.add(rec.id);
+    seenLogIdsRef.current.add(rec.id);
     void persistCloud(() => createFirestoreRecord('chatterLogs', rec, bumpQuota));
     setData((prev) => ({ ...prev, chatterLogs: [rec, ...prev.chatterLogs] }));
   };
@@ -1170,9 +1748,21 @@ export default function App() {
       ...prev,
       invoices: [record, ...prev.invoices.filter((i) => i.id !== record.id)],
     }));
+    emitLiveChange(
+      'invoice',
+      record.id,
+      `${record.invoiceNumber} · ${record.clientName}`,
+      buildLiveChangeMessage(
+        'Added',
+        'Invoice',
+        `${record.invoiceNumber} (${record.clientName})`,
+        `Total: ${record.totalAmount.toLocaleString('en-IN')} ${data.profile.currency} · Status: ${record.status}`,
+      ),
+    );
   };
 
   const handleUpdateInvoice = async (id: string, patch: Partial<Invoice>) => {
+    const existing = data.invoices.find((i) => i.id === id);
     const ok = await persistCloud(() =>
       updateFirestoreRecord('invoices', id, patch as Record<string, unknown>, bumpQuota),
     );
@@ -1181,12 +1771,27 @@ export default function App() {
       ...prev,
       invoices: prev.invoices.map((i) => (i.id === id ? { ...i, ...patch } : i)),
     }));
+    const label = existing ? `${existing.invoiceNumber} · ${existing.clientName}` : id;
+    const diff = describePatchChanges(
+      existing as unknown as Record<string, unknown> | undefined,
+      patch as Record<string, unknown>,
+      [
+        { key: 'status', label: 'Status' },
+        { key: 'totalAmount', label: 'Total', format: 'currency' },
+        { key: 'dueDate', label: 'Due Date' },
+      ],
+      data.profile.currency,
+    );
+    emitLiveChange('invoice', id, label, buildLiveChangeMessage('Updated', 'Invoice', label, diff));
   };
 
   const handleDeleteInvoice = async (id: string) => {
+    const existing = data.invoices.find((i) => i.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('invoices', id, bumpQuota));
     if (!ok) return;
     setData((prev) => ({ ...prev, invoices: prev.invoices.filter((i) => i.id !== id) }));
+    const label = existing ? `${existing.invoiceNumber} · ${existing.clientName}` : id;
+    emitLiveChange('invoice', id, label, buildLiveChangeMessage('Deleted', 'Invoice', label));
   };
 
   const handleCreateExpense = async (exp: Expense) => {
@@ -1197,9 +1802,21 @@ export default function App() {
       ...prev,
       expenses: [record, ...prev.expenses.filter((e) => e.id !== record.id)],
     }));
+    emitLiveChange(
+      'expense',
+      record.id,
+      record.vendor,
+      buildLiveChangeMessage(
+        'Added',
+        'Expense',
+        record.vendor,
+        `${record.category} · ${record.amount.toLocaleString('en-IN')} ${data.profile.currency} · ${record.status}`,
+      ),
+    );
   };
 
   const handleUpdateExpense = async (id: string, patch: Partial<Expense>) => {
+    const existing = data.expenses.find((e) => e.id === id);
     const ok = await persistCloud(() =>
       updateFirestoreRecord('expenses', id, patch as Record<string, unknown>, bumpQuota),
     );
@@ -1208,12 +1825,27 @@ export default function App() {
       ...prev,
       expenses: prev.expenses.map((e) => (e.id === id ? { ...e, ...patch } : e)),
     }));
+    const label = patch.vendor ?? existing?.vendor ?? 'Expense';
+    const diff = describePatchChanges(
+      existing as unknown as Record<string, unknown> | undefined,
+      patch as Record<string, unknown>,
+      [
+        { key: 'status', label: 'Status' },
+        { key: 'amount', label: 'Amount', format: 'currency' },
+        { key: 'category', label: 'Category' },
+      ],
+      data.profile.currency,
+    );
+    emitLiveChange('expense', id, label, buildLiveChangeMessage('Updated', 'Expense', label, diff));
   };
 
   const handleDeleteExpense = async (id: string) => {
+    const existing = data.expenses.find((e) => e.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('expenses', id, bumpQuota));
     if (!ok) return;
     setData((prev) => ({ ...prev, expenses: prev.expenses.filter((e) => e.id !== id) }));
+    const label = existing?.vendor ?? id;
+    emitLiveChange('expense', id, label, buildLiveChangeMessage('Deleted', 'Expense', label));
   };
 
   // Recurring Expenses (SaaS Subscriptions & Contractor Retainers)
@@ -1225,10 +1857,22 @@ export default function App() {
       ...prev,
       recurringExpenses: [record, ...prev.recurringExpenses.filter((r) => r.id !== record.id)],
     }));
+    emitLiveChange(
+      'recurring',
+      record.id,
+      record.vendor,
+      buildLiveChangeMessage(
+        'Added',
+        'Recurring Expense',
+        record.vendor,
+        `${record.frequency} · ${record.amount.toLocaleString('en-IN')} ${data.profile.currency} · Next ${record.nextRunDate}`,
+      ),
+    );
     showToast(`Scheduled recurring expense for ${record.vendor}.`);
   };
 
   const handleUpdateRecurringExpense = async (id: string, patch: Partial<RecurringExpense>) => {
+    const existing = data.recurringExpenses.find((r) => r.id === id);
     const ok = await persistCloud(() =>
       updateFirestoreRecord('recurringExpenses', id, patch as Record<string, unknown>, bumpQuota),
     );
@@ -1237,15 +1881,31 @@ export default function App() {
       ...prev,
       recurringExpenses: prev.recurringExpenses.map((r) => (r.id === id ? { ...r, ...patch } : r)),
     }));
+    const label = patch.vendor ?? existing?.vendor ?? 'Recurring Expense';
+    const diff = describePatchChanges(
+      existing as unknown as Record<string, unknown> | undefined,
+      patch as Record<string, unknown>,
+      [
+        { key: 'status', label: 'Status' },
+        { key: 'amount', label: 'Amount', format: 'currency' },
+        { key: 'frequency', label: 'Cycle' },
+        { key: 'nextRunDate', label: 'Next Run' },
+      ],
+      data.profile.currency,
+    );
+    emitLiveChange('recurring', id, label, buildLiveChangeMessage('Updated', 'Recurring Expense', label, diff));
   };
 
   const handleDeleteRecurringExpense = async (id: string) => {
+    const existing = data.recurringExpenses.find((r) => r.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('recurringExpenses', id, bumpQuota));
     if (!ok) return;
     setData((prev) => ({
       ...prev,
       recurringExpenses: prev.recurringExpenses.filter((r) => r.id !== id),
     }));
+    const label = existing?.vendor ?? id;
+    emitLiveChange('recurring', id, label, buildLiveChangeMessage('Deleted', 'Recurring Expense', label));
     showToast('Removed recurring expense schedule.');
   };
 
@@ -1273,6 +1933,17 @@ export default function App() {
         r.id === rec.id ? { ...r, ...nextPatch } : r,
       ),
     }));
+    emitLiveChange(
+      'recurring',
+      rec.id,
+      rec.vendor,
+      buildLiveChangeMessage(
+        'Posted',
+        'Recurring Bill',
+        rec.vendor,
+        `${rec.amount.toLocaleString('en-IN')} ${data.profile.currency} logged · Next run ${nextPatch.nextRunDate}`,
+      ),
+    );
     showToast(`Posted ${rec.vendor} to Expenses · next run ${nextPatch.nextRunDate}.`);
   };
 
@@ -1344,7 +2015,7 @@ export default function App() {
       recordType: 'quotation',
       recordId: quote.id,
       recordTitle: `${quote.quoteNumber} · ${quote.clientName}`,
-      author: data.profile.displayName || 'Agency Owner',
+      author: actorLabel,
       message: `Converted Sales Order ${quote.quoteNumber} into Draft Invoice ${invNum}.`,
       logType: 'note',
       activityDueDate: '',
@@ -1362,35 +2033,69 @@ export default function App() {
       ...prev,
       campaigns: [record, ...prev.campaigns.filter((c) => c.id !== record.id)],
     }));
+    emitLiveChange(
+      'campaign',
+      record.id,
+      record.name,
+      buildLiveChangeMessage(
+        'Added',
+        'Campaign',
+        record.name,
+        `${record.clientName} · ${record.channel} · Budget ${record.budget.toLocaleString('en-IN')} ${data.profile.currency}`,
+      ),
+    );
   };
 
   const handleUpdateCampaign = async (id: string, patch: Partial<Campaign>) => {
-    await persistCloud(() =>
+    const existing = data.campaigns.find((c) => c.id === id);
+    const ok = await persistCloud(() =>
       updateFirestoreRecord('campaigns', id, patch as Record<string, unknown>, bumpQuota),
     );
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
       campaigns: prev.campaigns.map((c) => (c.id === id ? { ...c, ...patch } : c)),
     }));
+    const label = patch.name ?? existing?.name ?? 'Campaign';
+    const diff = describePatchChanges(
+      existing as unknown as Record<string, unknown> | undefined,
+      patch as Record<string, unknown>,
+      [
+        { key: 'status', label: 'Status' },
+        { key: 'budget', label: 'Budget', format: 'currency' },
+        { key: 'spent', label: 'Spent', format: 'currency' },
+        { key: 'revenueAttributed', label: 'Revenue', format: 'currency' },
+      ],
+      data.profile.currency,
+    );
+    emitLiveChange('campaign', id, label, buildLiveChangeMessage('Updated', 'Campaign', label, diff));
   };
 
   const handleDeleteCampaign = async (id: string) => {
-    await persistCloud(() => deleteFirestoreRecord('campaigns', id, bumpQuota));
+    const existing = data.campaigns.find((c) => c.id === id);
+    const ok = await persistCloud(() => deleteFirestoreRecord('campaigns', id, bumpQuota));
+    if (!ok) return;
     setData((prev) => ({ ...prev, campaigns: prev.campaigns.filter((c) => c.id !== id) }));
+    const label = existing?.name ?? id;
+    emitLiveChange('campaign', id, label, buildLiveChangeMessage('Deleted', 'Campaign', label));
   };
 
   const handleCreateAutomation = (input: Omit<AutomationFlow, 'id' | 'ownerId'>) => {
     const rec: AutomationFlow = { ...input, id: generateSafeId('aut'), ownerId };
     void persistCloud(() => createFirestoreRecord('automations', rec, bumpQuota));
     setData((prev) => ({ ...prev, automations: [rec, ...prev.automations] }));
+    emitLiveChange('automation', rec.id, rec.name, buildLiveChangeMessage('Added', 'Automation', rec.name, rec.channel));
   };
 
   const handleUpdateAutomationStatus = (id: string, status: AutomationStatus) => {
+    const existing = data.automations.find((a) => a.id === id);
     void persistCloud(() => updateFirestoreRecord('automations', id, { status }, bumpQuota));
     setData((prev) => ({
       ...prev,
       automations: prev.automations.map((a) => (a.id === id ? { ...a, status } : a)),
     }));
+    const label = existing?.name ?? id;
+    emitLiveChange('automation', id, label, buildLiveChangeMessage('Updated', 'Automation', label, `Status → ${status}`));
   };
 
   const handleRunAutomation = (flow: AutomationFlow) => {
@@ -1409,7 +2114,7 @@ export default function App() {
       recordType: 'automation',
       recordId: flow.id,
       recordTitle: flow.name,
-      author: data.profile.displayName || 'Agency Owner',
+      author: actorLabel,
       message: `Triggered automation "${flow.name}" (${flow.channel}) — ${nextCount} total runs.`,
       logType: 'note',
       activityDueDate: '',
@@ -1419,8 +2124,10 @@ export default function App() {
   };
 
   const handleDeleteAutomation = (id: string) => {
+    const existing = data.automations.find((a) => a.id === id);
     void persistCloud(() => deleteFirestoreRecord('automations', id, bumpQuota));
     setData((prev) => ({ ...prev, automations: prev.automations.filter((a) => a.id !== id) }));
+    emitLiveChange('automation', id, existing?.name ?? id, buildLiveChangeMessage('Deleted', 'Automation', existing?.name ?? id));
   };
 
   // Deliverables
@@ -1432,9 +2139,21 @@ export default function App() {
       ...prev,
       tasks: [record, ...prev.tasks.filter((t) => t.id !== record.id)],
     }));
+    emitLiveChange(
+      'task',
+      record.id,
+      record.title,
+      buildLiveChangeMessage(
+        'Added',
+        'Deliverable',
+        record.title,
+        `${record.clientName} · ${record.status} · Due ${record.dueDate}`,
+      ),
+    );
   };
 
   const handleUpdateTask = async (id: string, patch: Partial<DeliverableTask>) => {
+    const existing = data.tasks.find((t) => t.id === id);
     const ok = await persistCloud(() =>
       updateFirestoreRecord('tasks', id, patch as Record<string, unknown>, bumpQuota),
     );
@@ -1446,12 +2165,27 @@ export default function App() {
     setChatterCtx((prev) =>
       prev && prev.recordId === id && patch.status ? { ...prev, currentStage: patch.status } : prev,
     );
+    const label = patch.title ?? existing?.title ?? 'Deliverable';
+    const diff = describePatchChanges(
+      existing as unknown as Record<string, unknown> | undefined,
+      patch as Record<string, unknown>,
+      [
+        { key: 'status', label: 'Stage' },
+        { key: 'priority', label: 'Priority' },
+        { key: 'assignee', label: 'Assignee' },
+        { key: 'dueDate', label: 'Due' },
+      ],
+      data.profile.currency,
+    );
+    emitLiveChange('task', id, label, buildLiveChangeMessage('Updated', 'Deliverable', label, diff));
   };
 
   const handleDeleteTask = async (id: string) => {
+    const existing = data.tasks.find((t) => t.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('tasks', id, bumpQuota));
     if (!ok) return;
     setData((prev) => ({ ...prev, tasks: prev.tasks.filter((t) => t.id !== id) }));
+    emitLiveChange('task', id, existing?.title ?? id, buildLiveChangeMessage('Deleted', 'Deliverable', existing?.title ?? id));
   };
 
   // Studio Calendar (Events, Social Posts & Work Details)
@@ -1463,9 +2197,21 @@ export default function App() {
       ...prev,
       calendarEvents: [record, ...prev.calendarEvents.filter((e) => e.id !== record.id)],
     }));
+    emitLiveChange(
+      'calendar',
+      record.id,
+      record.title,
+      buildLiveChangeMessage(
+        'Added',
+        `Calendar ${record.category}`,
+        record.title,
+        `${record.date}${record.startTime ? ` ${record.startTime}` : ''}${record.platform ? ` · ${record.platform}` : ''}`,
+      ),
+    );
   };
 
   const handleUpdateCalendarEvent = async (id: string, patch: Partial<CalendarEvent>) => {
+    const existing = data.calendarEvents.find((e) => e.id === id);
     const ok = await persistCloud(() =>
       updateFirestoreRecord('calendarEvents', id, patch as Record<string, unknown>, bumpQuota),
     );
@@ -1474,15 +2220,30 @@ export default function App() {
       ...prev,
       calendarEvents: prev.calendarEvents.map((e) => (e.id === id ? { ...e, ...patch } : e)),
     }));
+    const label = patch.title ?? existing?.title ?? 'Calendar Event';
+    const diff = describePatchChanges(
+      existing as unknown as Record<string, unknown> | undefined,
+      patch as Record<string, unknown>,
+      [
+        { key: 'status', label: 'Status' },
+        { key: 'date', label: 'Date' },
+        { key: 'startTime', label: 'Time' },
+        { key: 'assignee', label: 'Assignee' },
+      ],
+      data.profile.currency,
+    );
+    emitLiveChange('calendar', id, label, buildLiveChangeMessage('Updated', 'Calendar', label, diff));
   };
 
   const handleDeleteCalendarEvent = async (id: string) => {
+    const existing = data.calendarEvents.find((e) => e.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('calendarEvents', id, bumpQuota));
     if (!ok) return;
     setData((prev) => ({
       ...prev,
       calendarEvents: prev.calendarEvents.filter((e) => e.id !== id),
     }));
+    emitLiveChange('calendar', id, existing?.title ?? id, buildLiveChangeMessage('Deleted', 'Calendar Event', existing?.title ?? id));
   };
 
   // HR & Time Off
@@ -1494,6 +2255,12 @@ export default function App() {
       ...prev,
       teamMembers: [record, ...prev.teamMembers.filter((m) => m.id !== record.id)],
     }));
+    emitLiveChange(
+      'member',
+      record.id,
+      record.name,
+      buildLiveChangeMessage('Added', 'Team Member', record.name, `${record.role} · ${record.department}`),
+    );
   };
 
   const handleAddMemberFromHr = (input: Omit<TeamMember, 'id' | 'ownerId'>) => {
@@ -1505,6 +2272,7 @@ export default function App() {
     id: string,
     patch: Partial<Omit<TeamMember, 'id' | 'ownerId'>>,
   ) => {
+    const existing = data.teamMembers.find((m) => m.id === id);
     void persistCloud(() =>
       updateFirestoreRecord('teamMembers', id, patch as Record<string, unknown>, bumpQuota),
     );
@@ -1512,43 +2280,80 @@ export default function App() {
       ...prev,
       teamMembers: prev.teamMembers.map((m) => (m.id === id ? { ...m, ...patch } : m)),
     }));
+    const label = patch.name ?? existing?.name ?? 'Team Member';
+    const diff = describePatchChanges(
+      existing as unknown as Record<string, unknown> | undefined,
+      patch as Record<string, unknown>,
+      [
+        { key: 'role', label: 'Role' },
+        { key: 'status', label: 'Status' },
+        { key: 'billableRate', label: 'Billable Rate', format: 'currency' },
+      ],
+      data.profile.currency,
+    );
+    emitLiveChange('member', id, label, buildLiveChangeMessage('Updated', 'Team Member', label, diff));
     showToast('Employee rate card updated.');
   };
 
   const handleDeleteMember = async (id: string) => {
+    const existing = data.teamMembers.find((m) => m.id === id);
     await persistCloud(() => deleteFirestoreRecord('teamMembers', id, bumpQuota));
     setData((prev) => ({ ...prev, teamMembers: prev.teamMembers.filter((m) => m.id !== id) }));
+    emitLiveChange('member', id, existing?.name ?? id, buildLiveChangeMessage('Deleted', 'Team Member', existing?.name ?? id));
   };
 
   const handleAddLeaveRequest = (input: Omit<LeaveRequest, 'id' | 'ownerId'>) => {
     const rec: LeaveRequest = { ...input, id: generateSafeId('lvr'), ownerId };
     void persistCloud(() => createFirestoreRecord('leaveRequests', rec, bumpQuota));
     setData((prev) => ({ ...prev, leaveRequests: [rec, ...prev.leaveRequests] }));
+    emitLiveChange(
+      'leave',
+      rec.id,
+      rec.memberName,
+      buildLiveChangeMessage('Added', 'Leave Request', rec.memberName, `${rec.leaveType} · ${rec.startDate} to ${rec.endDate}`),
+    );
   };
 
   const handleUpdateLeaveStatus = (id: string, status: LeaveStatus) => {
+    const existing = data.leaveRequests.find((l) => l.id === id);
     void persistCloud(() => updateFirestoreRecord('leaveRequests', id, { status }, bumpQuota));
     setData((prev) => ({
       ...prev,
       leaveRequests: prev.leaveRequests.map((l) => (l.id === id ? { ...l, status } : l)),
     }));
+    emitLiveChange(
+      'leave',
+      id,
+      existing?.memberName ?? id,
+      buildLiveChangeMessage('Updated', 'Leave Request', existing?.memberName ?? id, `Status → ${status}`),
+    );
   };
 
   const handleDeleteLeaveRequest = (id: string) => {
+    const existing = data.leaveRequests.find((l) => l.id === id);
     void persistCloud(() => deleteFirestoreRecord('leaveRequests', id, bumpQuota));
     setData((prev) => ({ ...prev, leaveRequests: prev.leaveRequests.filter((l) => l.id !== id) }));
+    emitLiveChange('leave', id, existing?.memberName ?? id, buildLiveChangeMessage('Deleted', 'Leave Request', existing?.memberName ?? id));
   };
 
   // Timesheets
   const handleCreateTimeEntry = async (entry: TimeEntry) => {
     await persistCloud(() => createFirestoreRecord('timeEntries', entry, bumpQuota));
     setData((prev) => ({ ...prev, timeEntries: [entry, ...prev.timeEntries] }));
+    emitLiveChange(
+      'time',
+      entry.id,
+      entry.taskTitle,
+      buildLiveChangeMessage('Added', 'Timesheet', entry.taskTitle, `${entry.hours}h · ${entry.clientName}`),
+    );
     showToast(`Logged ${entry.hours}h for ${entry.clientName}.`);
   };
 
   const handleDeleteTimeEntry = async (id: string) => {
+    const existing = data.timeEntries.find((t) => t.id === id);
     await persistCloud(() => deleteFirestoreRecord('timeEntries', id, bumpQuota));
     setData((prev) => ({ ...prev, timeEntries: prev.timeEntries.filter((t) => t.id !== id) }));
+    emitLiveChange('time', id, existing?.taskTitle ?? id, buildLiveChangeMessage('Deleted', 'Timesheet', existing?.taskTitle ?? id));
   };
 
   // Helpdesk Tickets
@@ -1556,12 +2361,19 @@ export default function App() {
     const rec: HelpdeskTicket = { ...input, id: generateSafeId('tkt'), ownerId };
     void persistCloud(() => createFirestoreRecord('tickets', rec, bumpQuota));
     setData((prev) => ({ ...prev, tickets: [rec, ...prev.tickets] }));
+    emitLiveChange(
+      'ticket',
+      rec.id,
+      `${rec.ticketNumber} · ${rec.subject}`,
+      buildLiveChangeMessage('Added', 'Ticket', `${rec.ticketNumber} (${rec.clientName})`, `${rec.subject} · ${rec.priority}`),
+    );
   };
 
   const handleUpdateTicket = (
     id: string,
     patch: Partial<Omit<HelpdeskTicket, 'id' | 'ownerId'>>,
   ) => {
+    const existing = data.tickets.find((t) => t.id === id);
     void persistCloud(() =>
       updateFirestoreRecord('tickets', id, patch as Record<string, unknown>, bumpQuota),
     );
@@ -1569,21 +2381,39 @@ export default function App() {
       ...prev,
       tickets: prev.tickets.map((t) => (t.id === id ? { ...t, ...patch } : t)),
     }));
+    const label = existing ? `${existing.ticketNumber} · ${patch.subject ?? existing.subject}` : id;
+    const diff = describePatchChanges(
+      existing as unknown as Record<string, unknown> | undefined,
+      patch as Record<string, unknown>,
+      [
+        { key: 'stage', label: 'Stage' },
+        { key: 'priority', label: 'Priority' },
+        { key: 'assignee', label: 'Assignee' },
+      ],
+      data.profile.currency,
+    );
+    emitLiveChange('ticket', id, label, buildLiveChangeMessage('Updated', 'Ticket', label, diff));
     showToast('Helpdesk ticket updated.');
   };
 
   const handleUpdateTicketStage = (id: string, stage: TicketStage) => {
+    const existing = data.tickets.find((t) => t.id === id);
     void persistCloud(() => updateFirestoreRecord('tickets', id, { stage }, bumpQuota));
     setData((prev) => ({
       ...prev,
       tickets: prev.tickets.map((t) => (t.id === id ? { ...t, stage } : t)),
     }));
     setChatterCtx((prev) => (prev && prev.recordId === id ? { ...prev, currentStage: stage } : prev));
+    const label = existing ? `${existing.ticketNumber} · ${existing.subject}` : id;
+    emitLiveChange('ticket', id, label, buildLiveChangeMessage('Updated', 'Ticket', label, `Stage: ${existing?.stage ?? 'new'} → ${stage}`));
   };
 
   const handleDeleteTicket = (id: string) => {
+    const existing = data.tickets.find((t) => t.id === id);
     void persistCloud(() => deleteFirestoreRecord('tickets', id, bumpQuota));
     setData((prev) => ({ ...prev, tickets: prev.tickets.filter((t) => t.id !== id) }));
+    const label = existing ? `${existing.ticketNumber} · ${existing.subject}` : id;
+    emitLiveChange('ticket', id, label, buildLiveChangeMessage('Deleted', 'Ticket', label));
   };
 
   // Client Portal -> Revision Request creates a real Helpdesk ticket
@@ -1610,12 +2440,14 @@ export default function App() {
     const rec: KnowledgeDoc = { ...input, id: generateSafeId('knw'), ownerId };
     void persistCloud(() => createFirestoreRecord('knowledgeDocs', rec, bumpQuota));
     setData((prev) => ({ ...prev, knowledgeDocs: [rec, ...prev.knowledgeDocs] }));
+    emitLiveChange('knowledge', rec.id, rec.title, buildLiveChangeMessage('Added', 'Playbook', rec.title, rec.category));
   };
 
   const handleUpdateKnowledgeDoc = (
     id: string,
     patch: Partial<Omit<KnowledgeDoc, 'id' | 'ownerId'>>,
   ) => {
+    const existing = data.knowledgeDocs.find((d) => d.id === id);
     void persistCloud(() =>
       updateFirestoreRecord('knowledgeDocs', id, patch as Record<string, unknown>, bumpQuota),
     );
@@ -1623,11 +2455,15 @@ export default function App() {
       ...prev,
       knowledgeDocs: prev.knowledgeDocs.map((d) => (d.id === id ? { ...d, ...patch } : d)),
     }));
+    const label = patch.title ?? existing?.title ?? 'Playbook';
+    emitLiveChange('knowledge', id, label, buildLiveChangeMessage('Updated', 'Playbook', label));
   };
 
   const handleDeleteKnowledgeDoc = (id: string) => {
+    const existing = data.knowledgeDocs.find((d) => d.id === id);
     void persistCloud(() => deleteFirestoreRecord('knowledgeDocs', id, bumpQuota));
     setData((prev) => ({ ...prev, knowledgeDocs: prev.knowledgeDocs.filter((d) => d.id !== id) }));
+    emitLiveChange('knowledge', id, existing?.title ?? id, buildLiveChangeMessage('Deleted', 'Playbook', existing?.title ?? id));
   };
 
   // Workspace Roles & Real Firebase Team Access (Atomic workspaceRoles + workspaceAccess)
@@ -1643,7 +2479,18 @@ export default function App() {
       'Could not grant Firebase team access.',
     );
     setData((prev) => ({ ...prev, workspaceRoles: [rec, ...prev.workspaceRoles] }));
-    showToast(`Granted ${rec.role.replace('_', ' ')} access to ${rec.name}.`);
+    emitLiveChange(
+      'team_access',
+      rec.id,
+      rec.name,
+      buildLiveChangeMessage(
+        'Added',
+        'Team Access',
+        `${rec.name} (${rec.email})`,
+        `Role: ${rec.role.replace('_', ' ')}`,
+      ),
+    );
+    showToast(`Granted ${rec.role.replace('_', ' ')} live access to ${rec.name}.`);
   };
 
   const handleUpdateWorkspaceRole = (id: string, patch: Partial<WorkspaceRole>) => {
@@ -1665,10 +2512,29 @@ export default function App() {
       ...prev,
       workspaceRoles: prev.workspaceRoles.map((r) => (r.id === id ? { ...r, ...patch } : r)),
     }));
+    const targetName = existingRole ? `${existingRole.name} (${existingRole.email})` : id;
+    const detail =
+      patch.status === 'revoked'
+        ? 'Access suspended live'
+        : patch.status === 'active'
+          ? 'Access reactivated live'
+          : patch.role
+            ? `Role → ${patch.role.replace('_', ' ')}`
+            : patch.allowedSections
+              ? `${patch.allowedSections.length} sections enabled`
+              : patch.assignedClientIds
+                ? `${patch.assignedClientIds.length} client brand(s) assigned`
+                : 'Permissions updated';
+    emitLiveChange(
+      'team_access',
+      id,
+      existingRole?.name ?? 'Team Member',
+      buildLiveChangeMessage('Updated', 'Team Access', targetName, detail),
+    );
     showToast(
       patch.status === 'revoked'
-        ? 'Team access revoked immediately.'
-        : 'Team permissions updated.',
+        ? 'Team access revoked live across all devices.'
+        : 'Team permissions synced live.',
     );
   };
 
@@ -1684,6 +2550,16 @@ export default function App() {
       ...prev,
       workspaceRoles: prev.workspaceRoles.filter((r) => r.id !== id),
     }));
+    emitLiveChange(
+      'team_access',
+      id,
+      existingRole?.name ?? id,
+      buildLiveChangeMessage(
+        'Deleted',
+        'Team Access',
+        existingRole ? `${existingRole.name} (${existingRole.email})` : id,
+      ),
+    );
     showToast('Removed team member access.');
   };
 
@@ -1815,17 +2691,17 @@ export default function App() {
     setData((prev) => ({ ...prev, profile: nextProfile }));
   };
 
-  const handleJumpToRecord = (recordType: string) => {
-    const map: Record<string, NavSection> = {
-      deal: 'crm',
-      client: 'crm',
-      quotation: 'sales',
-      deliverable: 'deliverables',
-      ticket: 'helpdesk',
-      automation: 'campaigns',
-    };
-    navigateTo(map[recordType] ?? 'overview');
-  };
+  const handleJumpToRecord = useCallback(
+    (recordType: string) => {
+      const target = mapRecordTypeToNav(recordType);
+      if (target.nav === 'crm' && target.crmSubTab) {
+        openCrmTab(target.crmSubTab);
+      } else {
+        navigateTo(target.nav);
+      }
+    },
+    [navigateTo, openCrmTab],
+  );
 
   // Summary metrics & live badge counts
   const summary = useMemo(
@@ -1908,134 +2784,38 @@ export default function App() {
     ],
   );
 
-  // Upgraded Universal Command Palette (Apps + Lead Sheet + Area Search + Recurring Bills + Calendar + Clients + Deals + Sales + Deliverables + Tickets + Playbooks)
-  const commandResults = useMemo(() => {
-    const q = commandQuery.trim().toLowerCase();
-    type CommandItem = {
-      kind: string;
-      label: string;
-      sub: string;
-      nav: NavSection;
-      crmTab?: 'pipeline' | 'clients' | 'sheet' | 'leads';
-    };
+  // Upgraded Universal Command Palette (All 14 ERP Collections + Tools with Smart Ranking)
+  const appLabelsMap = useMemo(() => {
+    const map = {} as Record<NavSection, string>;
+    for (const key of Object.keys(APP_META) as NavSection[]) {
+      map[key] = APP_META[key].label;
+    }
+    return map;
+  }, []);
 
-    const appEntries: CommandItem[] = [
-      {
-        kind: 'Tool',
-        label: 'Lead Contact Sheet',
-        sub: 'Google-Sheets-style tracker for partner & team leads',
-        nav: 'crm',
-        crmTab: 'sheet',
-      },
-      {
-        kind: 'Tool',
-        label: 'Free Area Lead Search (GPS & Phone)',
-        sub: 'Find nearby cafes, shops & local businesses for free',
-        nav: 'crm',
-        crmTab: 'leads',
-      },
-      ...(Object.keys(APP_META) as NavSection[])
-        .filter((id) => id !== 'home')
-        .map((id) => ({
-          kind: 'App',
-          label: APP_META[id].label,
-          sub: `Open ${APP_META[id].label} workspace`,
-          nav: id,
-        })),
-    ];
-    const leadSheetEntries: CommandItem[] = (data.leadContacts ?? []).map((lc) => ({
-      kind: 'Lead Sheet',
-      label: lc.businessName,
-      sub: `${lc.contactPerson || 'Contact'}${lc.phone ? ` · ${lc.phone}` : ''}${lc.area ? ` · ${lc.area}` : ''}${lc.generatedBy ? ` · By ${lc.generatedBy}` : ''}`,
-      nav: 'crm',
-      crmTab: 'sheet',
-    }));
-    const recurringEntries: CommandItem[] = data.recurringExpenses.map((rec) => ({
-      kind: 'Recurring',
-      label: rec.vendor,
-      sub: `${rec.category} · ${rec.frequency} · Next ${rec.nextRunDate}`,
-      nav: 'finance',
-    }));
-    const calendarEntries: CommandItem[] = data.calendarEvents.map((ev) => ({
-      kind: ev.category === 'post' ? 'Post' : ev.category === 'work' ? 'Work' : 'Event',
-      label: ev.title,
-      sub: `${ev.date}${ev.startTime ? ` · ${ev.startTime}` : ''}${ev.platform ? ` · ${ev.platform}` : ''}${ev.clientName ? ` · ${ev.clientName}` : ''}`,
-      nav: 'calendar',
-    }));
-    const clientEntries: CommandItem[] = data.clients.map((c) => ({
-      kind: 'Client',
-      label: c.name,
-      sub: `${c.industry} · ${c.accountManager}`,
-      nav: 'crm',
-      crmTab: 'clients',
-    }));
-    const dealEntries: CommandItem[] = data.deals.map((d) => ({
-      kind: 'Deal',
-      label: d.title,
-      sub: `${d.companyName} · ${d.stage}`,
-      nav: 'crm',
-      crmTab: 'pipeline',
-    }));
-    const quoteEntries: CommandItem[] = data.quotations.map((qt) => ({
-      kind: 'Sales',
-      label: `${qt.quoteNumber} · ${qt.clientName}`,
-      sub: qt.title,
-      nav: 'sales',
-    }));
-    const taskEntries: CommandItem[] = data.tasks.map((t) => ({
-      kind: 'Project',
-      label: t.title,
-      sub: `${t.clientName} · ${t.deliverableType}`,
-      nav: 'deliverables',
-    }));
-    const ticketEntries: CommandItem[] = data.tickets.map((tk) => ({
-      kind: 'Ticket',
-      label: `${tk.ticketNumber} · ${tk.subject}`,
-      sub: tk.clientName,
-      nav: 'helpdesk',
-    }));
-    const docEntries: CommandItem[] = data.knowledgeDocs.map((doc) => ({
-      kind: 'Playbook',
-      label: doc.title,
-      sub: `${doc.category} · ${doc.author}`,
-      nav: 'knowledge',
-    }));
+  const commandSearch = useMemo(
+    () =>
+      buildCommandPaletteItems({
+        query: commandQuery,
+        dataset: data,
+        appLabels: appLabelsMap,
+        allowedSections,
+        limit: 14,
+      }),
+    [commandQuery, data, appLabelsMap, allowedSections],
+  );
+  const commandResults = commandSearch.items;
 
-    const combined = [
-      ...appEntries,
-      ...leadSheetEntries,
-      ...recurringEntries,
-      ...calendarEntries,
-      ...clientEntries,
-      ...dealEntries,
-      ...quoteEntries,
-      ...taskEntries,
-      ...ticketEntries,
-      ...docEntries,
-    ].filter((item) => isSectionAllowed(item.nav, allowedSections));
-    const allowedAppEntries = appEntries.filter((item) => isSectionAllowed(item.nav, allowedSections));
-    if (!q) return allowedAppEntries.slice(0, 8);
-    return combined
-      .filter(
-        (item) =>
-          item.label.toLowerCase().includes(q) ||
-          item.sub.toLowerCase().includes(q) ||
-          item.kind.toLowerCase().includes(q),
-      )
-      .slice(0, 12);
-  }, [
-    commandQuery,
-    allowedSections,
-    data.leadContacts,
-    data.recurringExpenses,
-    data.calendarEvents,
-    data.clients,
-    data.deals,
-    data.quotations,
-    data.tasks,
-    data.tickets,
-    data.knowledgeDocs,
-  ]);
+  const activateCommandItem = useCallback(
+    (res: CommandPaletteItem) => {
+      if (res.nav === 'crm' && res.crmTab) {
+        openCrmTab(res.crmTab);
+      } else {
+        navigateTo(res.nav);
+      }
+    },
+    [navigateTo, openCrmTab],
+  );
 
   const currentMeta = APP_META[activeNav];
   const visiblePeers = currentMeta.peers.filter((peerId) => isSectionAllowed(peerId, allowedSections));
@@ -2074,8 +2854,9 @@ export default function App() {
       data-studio-theme={studioTheme}
       className="min-h-screen studio-grid-bg flex flex-col text-[#14121E] overflow-x-clip"
     >
-      {/* Neo-Pop Deep Studio Ink Top Application Ribbon */}
-      <header className="h-14 bg-[var(--studio-ribbon)] text-white px-2.5 sm:px-5 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-40 border-b-2 border-[#14121E] no-print">
+      {/* Neo-Pop Deep Studio Ink Top Application Ribbon (iOS Notch Safe-Area Aware) */}
+      <header className="bg-[var(--studio-ribbon)] text-white pt-[env(safe-area-inset-top)] sticky top-0 z-40 border-b-2 border-[#14121E] no-print">
+        <div className="h-14 px-2.5 sm:px-5 flex items-center justify-between gap-2 sm:gap-3">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           {/* Desi Muchads Branded Logo Home Button */}
           <button
@@ -2095,7 +2876,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => navigateTo('home')}
-            className="font-display font-extrabold text-sm sm:text-base tracking-tight text-white whitespace-nowrap shrink-0 hover:text-[var(--studio-pop)] transition"
+            className="font-display font-extrabold text-sm sm:text-base tracking-tight text-white truncate hover:text-[var(--studio-pop)] transition min-w-0"
           >
             {activeNav === 'home' ? data.profile.agencyName || 'Desi Muchads' : currentMeta.label}
           </button>
@@ -2120,24 +2901,34 @@ export default function App() {
 
         {/* Right Systray: Workspace Switcher, Theme Swatches, Command Palette, Alerts, Firebase Sync */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Shared Team Workspace Switcher (visible when invited to shared workspaces) */}
-          {user && sharedWorkspaces.length > 0 && (
+          {/* Active Cloud Workspace Switcher (Shared HQ, Personal, or Invited Workspaces) */}
+          {user && (
             <div className="hidden md:flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2 py-1">
               <Users className="w-3.5 h-3.5 text-[var(--studio-pop)] shrink-0" />
               <select
                 aria-label="Switch active agency workspace"
                 value={ownerId}
                 onChange={(e) => void handleSwitchWorkspace(e.target.value)}
-                className="bg-transparent text-xs font-bold text-white outline-none cursor-pointer max-w-[140px]"
+                className="bg-transparent text-xs font-bold text-white outline-none cursor-pointer max-w-[155px]"
               >
-                <option value={user.uid} className="text-[#14121E]">
-                  My Workspace
+                <option value={DESI_MUCHADS_SHARED_WORKSPACE_ID} className="text-[#14121E]">
+                  Desi Muchads HQ (Shared)
                 </option>
-                {sharedWorkspaces.map((ws) => (
-                  <option key={ws.id} value={ws.ownerId} className="text-[#14121E]">
-                    {ws.agencyName} ({ws.role.replace('_', ' ')})
-                  </option>
-                ))}
+                <option value={user.uid} className="text-[#14121E]">
+                  My Personal Workspace
+                </option>
+                {sharedWorkspaces
+                  .filter(
+                    (ws) =>
+                      ws.status !== 'revoked' &&
+                      ws.ownerId !== DESI_MUCHADS_SHARED_WORKSPACE_ID &&
+                      ws.ownerId !== user.uid,
+                  )
+                  .map((ws) => (
+                    <option key={ws.id} value={ws.ownerId} className="text-[#14121E]">
+                      {ws.agencyName} ({ws.role.replace('_', ' ')})
+                    </option>
+                  ))}
               </select>
             </div>
           )}
@@ -2198,10 +2989,11 @@ export default function App() {
           )}
 
           {/* Agency Notification Center & SLA Radar */}
-          <div className="relative">
+          <div ref={notifRef} className="relative">
             <button
               type="button"
               onClick={() => setNotifOpen((prev) => !prev)}
+              aria-expanded={notifOpen}
               aria-label="Open Agency SLA Radar & Notifications"
               title="Agency Notification Center & SLA Radar"
               className="relative inline-flex h-9 items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2.5 text-xs text-white hover:bg-white/20 transition"
@@ -2312,9 +3104,7 @@ export default function App() {
             </button>
           )}
 
-          <div className="hidden sm:block">
-            <PWAInstallButton compact />
-          </div>
+          <PWAInstallButton compact />
 
           {user ? (
             <div className="flex items-center gap-1">
@@ -2394,6 +3184,7 @@ export default function App() {
               </button>
             </div>
           )}
+        </div>
         </div>
       </header>
 
@@ -2501,8 +3292,38 @@ export default function App() {
         </div>
       )}
 
-      {/* Role Preview Banner (when owner previews a non-owner role) */}
-      {isOwnWorkspace && activeRole !== 'owner' && (
+      {/* Live Revoked Access Banner (when admin suspends this user's workspace access) */}
+      {user && isRevoked && (
+        <div className="bg-[#FFE4E6] border-b-2 border-[#14121E] px-3 sm:px-4 py-3 text-xs font-bold text-[#881337] flex flex-wrap items-center justify-between gap-2 no-print">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-[#BE123C] shrink-0" />
+            <span>
+              <strong>Workspace Access Suspended:</strong> An administrator has paused access for{' '}
+              <strong className="underline">{user.email}</strong> in{' '}
+              <strong>{activeMembership?.agencyName ?? 'Desi Muchads HQ'}</strong>. Live sync will resume automatically if reactivated.
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleSwitchWorkspace(user.uid)}
+              className="rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 transition whitespace-nowrap"
+            >
+              Open My Personal Workspace
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#FFFBF4] transition whitespace-nowrap"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Role Preview Banner (when owner/co-admin previews a non-owner role) */}
+      {canManageTeam && activeRole !== 'owner' && (
         <div className="bg-[#D7FF40] border-b-2 border-[#14121E] px-3 sm:px-4 py-2 text-xs font-bold text-[#14121E] flex flex-wrap items-center justify-between gap-2 no-print">
           <div className="flex items-center gap-2">
             <Shield className="w-4 h-4 shrink-0" />
@@ -2550,6 +3371,8 @@ export default function App() {
           currency={data.profile.currency}
           summary={summary}
           counts={badgeCounts}
+          chatterLogs={data.chatterLogs}
+          syncState={syncState}
           studioTheme={studioTheme}
           onChangeTheme={handleChangeTheme}
           mrrGoal={mrrGoal}
@@ -2559,6 +3382,7 @@ export default function App() {
           canOpenAdmin={canManageTeam}
           onOpenApp={navigateTo}
           onOpenCrmTab={openCrmTab}
+          onJumpToRecord={handleJumpToRecord}
         />
       ) : (
         <main className="flex-1 px-3 pt-4 pb-24 sm:p-6 lg:p-7 md:pb-10 max-w-[1440px] w-full mx-auto space-y-5">
@@ -2659,9 +3483,12 @@ export default function App() {
                   timeEntries={data.timeEntries}
                   invoices={data.invoices}
                   expenses={data.expenses}
+                  chatterLogs={data.chatterLogs}
+                  syncState={syncState}
                   activeRole={activeRole}
                   onNavigate={navigateTo}
                   onOpenCrmTab={openCrmTab}
+                  onJumpToRecord={handleJumpToRecord}
                   onQuickApproveTask={(taskId) => {
                     void handleUpdateTask(taskId, { status: 'approved' });
                     showToast('Deliverable approved from Dashboard.');
@@ -2885,6 +3712,10 @@ export default function App() {
                   firebaseEmail={user?.email ?? null}
                   adminSession={adminSession}
                   workspaceRoles={data.workspaceRoles}
+                  clients={data.clients}
+                  syncState={syncState}
+                  lastSyncedAt={lastSyncedAt}
+                  isOnline={isOnline}
                   localPendingCount={localPendingCount}
                   syncingLocal={syncingLocal}
                   onCreateRole={(role) =>
@@ -2900,6 +3731,9 @@ export default function App() {
                   onUpdateRole={handleUpdateWorkspaceRole}
                   onDeleteRole={handleDeleteWorkspaceRole}
                   onConnectFirebase={handleSignIn}
+                  onForceRefresh={
+                    user ? () => refreshCloudWorkspace(user, ownerId) : undefined
+                  }
                   onSyncLocalToCloud={handleSyncLocalToCloud}
                   onRevokeAllAdminSessions={handleRevokeAllAdminSessions}
                   onLockAndSignOut={handleSignOut}
@@ -2926,12 +3760,19 @@ export default function App() {
                   activeWorkspaceOwnerId={ownerId}
                   isOwnWorkspace={isOwnWorkspace}
                   canManageTeam={canManageTeam}
+                  canEditWorkspace={canEditActiveWorkspace}
+                  syncState={syncState}
+                  lastSyncedAt={lastSyncedAt}
+                  isOnline={isOnline}
                   localPendingCount={localPendingCount}
                   syncingLocal={syncingLocal}
                   activeRole={activeRole}
                   onChangeActiveRole={handleChangeActiveRole}
                   onSignIn={handleSignIn}
                   onSignOut={handleSignOut}
+                  onForceRefresh={
+                    user ? () => refreshCloudWorkspace(user, ownerId) : undefined
+                  }
                   onSaveProfile={handleSaveProfile}
                   onClearAllData={handleClearAllData}
                   onSyncLocalToCloud={handleSyncLocalToCloud}
@@ -2941,6 +3782,7 @@ export default function App() {
                   onDeleteWorkspaceRole={handleDeleteWorkspaceRole}
                   fullDataset={data}
                   clearingData={clearingData}
+                  onImportWorkspaceBackup={handleImportWorkspaceBackup}
                 />
               )}
             </>
@@ -2958,25 +3800,56 @@ export default function App() {
         onToggleDone={handleToggleChatterDone}
       />
 
-      {/* Global Studio Command Palette (Ctrl+K) */}
+      {/* Global Studio Command Palette (Ctrl+K / /) */}
       {commandOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-start justify-center bg-[#14121E]/55 px-4 pt-20 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Studio Command Palette"
+          className="fixed inset-0 z-[70] flex items-start justify-center bg-[#14121E]/60 px-3 sm:px-4 pt-14 sm:pt-20 backdrop-blur-[2px]"
           onClick={(e) => {
             if (e.target === e.currentTarget) setCommandOpen(false);
           }}
         >
           <div className="w-full max-w-xl overflow-hidden rounded-2xl border-2 border-[#14121E] bg-white shadow-[8px_8px_0_#14121E]">
             <div className="flex items-center gap-2.5 border-b-2 border-[#14121E] bg-[#F5F2EB] px-4 py-3">
-              <Sparkles className="h-4 w-4 text-[#7C3AED]" />
+              <Sparkles className="h-4 w-4 text-[#7C3AED] shrink-0" />
               <input
                 type="text"
                 autoFocus
                 value={commandQuery}
                 onChange={(e) => setCommandQuery(e.target.value)}
-                placeholder="Jump to app, Lead Sheet contact, recurring bill, client, deal, calendar, or playbook..."
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setCommandActiveIndex((prev) =>
+                      commandResults.length > 0 ? (prev + 1) % commandResults.length : 0,
+                    );
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setCommandActiveIndex((prev) =>
+                      commandResults.length > 0
+                        ? (prev - 1 + commandResults.length) % commandResults.length
+                        : 0,
+                    );
+                  } else if (e.key === 'Enter' && commandResults[commandActiveIndex]) {
+                    e.preventDefault();
+                    activateCommandItem(commandResults[commandActiveIndex]);
+                  }
+                }}
+                placeholder="Search apps, leads, clients, invoices, campaigns, team, calendar..."
+                aria-label="Search apps and records"
                 className="flex-1 bg-transparent text-sm font-medium text-[#14121E] outline-none placeholder:text-[#5B586B]"
               />
+              {commandQuery && (
+                <button
+                  type="button"
+                  onClick={() => setCommandQuery('')}
+                  className="text-[11px] font-bold text-[#5B586B] hover:text-[#14121E] px-1.5"
+                >
+                  Clear
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setCommandOpen(false)}
@@ -2986,36 +3859,56 @@ export default function App() {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="max-h-96 divide-y divide-[#14121E]/10 overflow-y-auto">
-              {commandResults.map((res, i) => (
-                <button
-                  key={`${res.kind}-${res.label}-${i}`}
-                  type="button"
-                  onClick={() => {
-                    if (res.nav === 'crm' && res.crmTab) {
-                      openCrmTab(res.crmTab);
-                    } else {
-                      navigateTo(res.nav);
-                    }
-                  }}
-                  className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-[#FFFBF4] transition"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate font-display text-sm font-bold text-[#14121E]">
-                      {res.label}
+            <div
+              role="listbox"
+              aria-label="Matching apps and records"
+              className="max-h-96 divide-y divide-[#14121E]/10 overflow-y-auto"
+            >
+              {commandResults.map((res, i) => {
+                const isSelected = i === commandActiveIndex;
+                return (
+                  <button
+                    key={res.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onMouseEnter={() => setCommandActiveIndex(i)}
+                    onClick={() => activateCommandItem(res)}
+                    className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition ${
+                      isSelected ? 'bg-[var(--studio-soft)]' : 'hover:bg-[#FFFBF4]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-display text-sm font-bold text-[#14121E]">
+                        {res.label}
+                      </div>
+                      <div className="truncate text-xs text-[#5B586B]">{res.sub}</div>
                     </div>
-                    <div className="truncate text-xs text-[#5B586B]">{res.sub}</div>
-                  </div>
-                  <span className="rounded-md border border-[#14121E] bg-[#D7FF40] px-2 py-0.5 text-[10px] font-extrabold uppercase text-[#14121E] shrink-0">
-                    {res.kind}
-                  </span>
-                </button>
-              ))}
+                    <span
+                      className={`rounded-md border border-[#14121E] px-2 py-0.5 text-[10px] font-extrabold uppercase shrink-0 ${
+                        isSelected
+                          ? 'bg-[#14121E] text-[#D7FF40]'
+                          : 'bg-[#D7FF40] text-[#14121E]'
+                      }`}
+                    >
+                      {res.kind}
+                    </span>
+                  </button>
+                );
+              })}
               {commandResults.length === 0 && (
                 <div className="px-4 py-8 text-center text-xs font-medium text-[#5B586B]">
-                  No matching studio apps or records found.
+                  No matching studio apps or records found for &ldquo;{commandQuery}&rdquo;.
                 </div>
               )}
+            </div>
+            <div className="flex items-center justify-between gap-2 border-t-2 border-[#14121E]/15 bg-[#F5F2EB] px-4 py-2 text-[11px] font-medium text-[#5B586B]">
+              <span>
+                {commandSearch.totalMatches} match{commandSearch.totalMatches === 1 ? '' : 'es'}
+              </span>
+              <span className="hidden sm:inline font-mono text-[10px]">
+                ↑↓ Navigate · ↵ Open · Esc Close
+              </span>
             </div>
           </div>
         </div>
@@ -3076,22 +3969,41 @@ export default function App() {
         </div>
       </nav>
 
-      {/* Neo-Pop Toast Notification */}
+      {/* Neo-Pop Toast Notification (including Live Remote Team Change Alerts) */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-20 md:bottom-5 left-3 right-3 md:left-auto md:right-5 z-50 flex items-center gap-3 rounded-2xl border-2 border-[#14121E] bg-[#14121E] px-4 py-3 text-xs font-bold text-white shadow-[5px_5px_0_#D7FF40] no-print"
+          className={`fixed bottom-20 md:bottom-5 left-3 right-3 md:left-auto md:right-5 md:max-w-lg z-50 flex items-center gap-3 rounded-2xl border-2 border-[#14121E] px-4 py-3 text-xs font-bold text-white no-print ${
+            toast.isRemoteLive
+              ? 'bg-[#14121E] shadow-[6px_6px_0_#34D399]'
+              : 'bg-[#14121E] shadow-[5px_5px_0_#D7FF40]'
+          }`}
         >
-          <CheckCircle2 className="h-4 w-4 text-[#D7FF40] shrink-0" />
-          <span className="flex-1">{toast.text}</span>
+          {toast.isRemoteLive ? (
+            <span className="inline-flex h-2.5 w-2.5 rounded-full bg-[#34D399] animate-pulse shrink-0" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4 text-[#D7FF40] shrink-0" />
+          )}
+          <div className="flex-1 min-w-0">
+            {toast.subtitle && (
+              <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#34D399] mb-0.5 truncate">
+                {toast.subtitle}
+              </div>
+            )}
+            <div className="leading-snug break-words">{toast.text}</div>
+          </div>
           {toast.actionLabel && toast.actionNav && (
             <button
               type="button"
               onClick={() => {
-                navigateTo(toast.actionNav!);
+                if (toast.actionNav === 'crm' && toast.actionCrmTab) {
+                  openCrmTab(toast.actionCrmTab);
+                } else {
+                  navigateTo(toast.actionNav!);
+                }
                 setToast(null);
               }}
-              className="rounded-lg bg-[#D7FF40] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 whitespace-nowrap"
+              className="rounded-lg bg-[#D7FF40] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 whitespace-nowrap shrink-0"
             >
               {toast.actionLabel}
             </button>
@@ -3100,7 +4012,7 @@ export default function App() {
             type="button"
             onClick={() => setToast(null)}
             aria-label="Dismiss notification"
-            className="text-white/60 hover:text-white"
+            className="text-white/60 hover:text-white shrink-0"
           >
             <X className="h-3.5 w-3.5" />
           </button>
