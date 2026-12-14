@@ -125,15 +125,9 @@ export function AiCopilotView({
   );
   const [creativeClientId, setCreativeClientId] = useState<string>(clients[0]?.id ?? '');
   const [creativeChannel, setCreativeChannel] = useState<string>(CAMPAIGN_CHANNELS[0]);
-  const [creativeObjective, setCreativeObjective] = useState<string>(
-    'Scale Q1 customer acquisition with 3-second thumbstop video hooks',
-  );
-  const [creativeAudience, setCreativeAudience] = useState<string>(
-    'Busy specialty coffee drinkers tired of bitter grocery-store beans',
-  );
-  const [creativeOffer, setCreativeOffer] = useState<string>(
-    'Free Oslo tasting flight + 15% off first recurring subscription box',
-  );
+  const [creativeObjective, setCreativeObjective] = useState<string>('');
+  const [creativeAudience, setCreativeAudience] = useState<string>('');
+  const [creativeOffer, setCreativeOffer] = useState<string>('');
   const [creativeResult, setCreativeResult] = useState<AiCreativeResult | null>(null);
 
   const selectedReportClient = useMemo(

@@ -674,3 +674,44 @@ test('financial report & P&L CSV builders compute totals, mask margins when requ
   assert.ok(fullReportCsv.includes('SECTION 3: EXPENSE BREAKDOWN BY CATEGORY'));
   assert.ok(fullReportCsv.includes('SECTION 4: 6-MONTH CASHFLOW & MRR FORECAST'));
 });
+
+test('empty workspace dataset produces finite zero KPIs and valid empty CSV reports', async () => {
+  const { createEmptyDataset } = await import('../data/demoSeed');
+  const empty = createEmptyDataset('clean_owner');
+  assert.equal(empty.clients.length, 0);
+  assert.equal(empty.deals.length, 0);
+  assert.equal(empty.invoices.length, 0);
+  assert.equal(empty.expenses.length, 0);
+  assert.equal(empty.teamMembers.length, 0);
+  assert.equal(empty.profile.seededDemo, false);
+
+  const summary = computeAgencySummary(
+    empty.clients,
+    empty.deals,
+    empty.campaigns,
+    empty.teamMembers,
+    empty.timeEntries,
+    empty.invoices,
+    empty.expenses,
+  );
+  assert.equal(summary.activeRetainerMRR, 0);
+  assert.equal(summary.blendedROAS, 0);
+  assert.equal(summary.agencyGrossMarginPct, 0);
+  assert.equal(summary.avgTeamUtilizationPct, 0);
+  assert.equal(summary.outstandingReceivables, 0);
+
+  const reportCsv = buildAgencyFinancialReportCsv({
+    agencyName: empty.profile.agencyName,
+    currency: empty.profile.currency,
+    clients: empty.clients,
+    deals: empty.deals,
+    invoices: empty.invoices,
+    expenses: empty.expenses,
+    timeEntries: empty.timeEntries,
+    generatedDate: '2026-12-13',
+  });
+  assert.ok(reportCsv.includes('SECTION 1: EXECUTIVE FINANCIAL SUMMARY'));
+  assert.ok(!reportCsv.includes('NaN'));
+  assert.ok(!reportCsv.includes('Infinity'));
+});
+

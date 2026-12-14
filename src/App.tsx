@@ -18,14 +18,14 @@ import {
 } from 'lucide-react';
 import { auth, googleProvider } from './lib/firebase';
 import {
+  clearWorkspaceInFirestore,
   createFirestoreRecord,
   deleteFirestoreRecord,
   loadWorkspaceFromFirestore,
-  seedStarterDatasetToFirestore,
   updateFirestoreRecord,
   updateUserProfileInFirestore,
 } from './lib/erpStore';
-import { createDemoDataset, type ErpDataset } from './data/demoSeed';
+import { createEmptyDataset, type ErpDataset } from './data/demoSeed';
 import type {
   AutomationFlow,
   AutomationStatus,
@@ -81,7 +81,8 @@ import { ClientPortalView, SettingsView } from './components/PortalAndSettingsVi
 import { AiCopilotView } from './components/AiCopilotView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 
-const SANDBOX_STORAGE_KEY = 'meridian_erp_sandbox_v3';
+const LEGACY_SANDBOX_KEY = 'meridian_erp_sandbox_v3';
+const WORKSPACE_STORAGE_KEY = 'meridian_erp_workspace_v4';
 const STUDIO_THEME_KEY = 'meridian_studio_theme_v1';
 const MRR_GOAL_KEY = 'meridian_mrr_goal_v1';
 const ACTIVE_ROLE_KEY = 'meridian_active_role_v1';
@@ -110,34 +111,28 @@ const THEME_OPTIONS: { id: StudioThemeId; label: string; swatch: string }[] = [
   { id: 'sunset', label: 'Sunset Pop', swatch: '#FF5C35' },
 ];
 
-function loadLocalSandbox(): ErpDataset {
-  const defaults = createDemoDataset('demo_workspace');
+function loadLocalWorkspace(): ErpDataset {
+  const defaults = createEmptyDataset('local_workspace');
   try {
-    const raw = window.localStorage.getItem(SANDBOX_STORAGE_KEY);
+    // Purge legacy demo sandbox key from older builds so delivered apps always start clean
+    window.localStorage.removeItem(LEGACY_SANDBOX_KEY);
+    const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<ErpDataset>;
       if (parsed && parsed.profile && Array.isArray(parsed.clients)) {
         return {
           ...defaults,
           ...parsed,
-          quotations: Array.isArray(parsed.quotations) ? parsed.quotations : defaults.quotations,
-          automations: Array.isArray(parsed.automations) ? parsed.automations : defaults.automations,
-          leaveRequests: Array.isArray(parsed.leaveRequests)
-            ? parsed.leaveRequests
-            : defaults.leaveRequests,
-          tickets: Array.isArray(parsed.tickets) ? parsed.tickets : defaults.tickets,
-          knowledgeDocs: Array.isArray(parsed.knowledgeDocs)
-            ? parsed.knowledgeDocs
-            : defaults.knowledgeDocs,
-          chatterLogs: Array.isArray(parsed.chatterLogs) ? parsed.chatterLogs : defaults.chatterLogs,
-          workspaceRoles: Array.isArray(parsed.workspaceRoles)
-            ? parsed.workspaceRoles
-            : defaults.workspaceRoles,
-          utmLinks: Array.isArray(parsed.utmLinks) ? parsed.utmLinks : defaults.utmLinks,
-          creativeAssets: Array.isArray(parsed.creativeAssets)
-            ? parsed.creativeAssets
-            : defaults.creativeAssets,
-          mediaPlans: Array.isArray(parsed.mediaPlans) ? parsed.mediaPlans : defaults.mediaPlans,
+          quotations: Array.isArray(parsed.quotations) ? parsed.quotations : [],
+          automations: Array.isArray(parsed.automations) ? parsed.automations : [],
+          leaveRequests: Array.isArray(parsed.leaveRequests) ? parsed.leaveRequests : [],
+          tickets: Array.isArray(parsed.tickets) ? parsed.tickets : [],
+          knowledgeDocs: Array.isArray(parsed.knowledgeDocs) ? parsed.knowledgeDocs : [],
+          chatterLogs: Array.isArray(parsed.chatterLogs) ? parsed.chatterLogs : [],
+          workspaceRoles: Array.isArray(parsed.workspaceRoles) ? parsed.workspaceRoles : [],
+          utmLinks: Array.isArray(parsed.utmLinks) ? parsed.utmLinks : [],
+          creativeAssets: Array.isArray(parsed.creativeAssets) ? parsed.creativeAssets : [],
+          mediaPlans: Array.isArray(parsed.mediaPlans) ? parsed.mediaPlans : [],
         };
       }
     }
@@ -221,9 +216,9 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [loadingCloud, setLoadingCloud] = useState(false);
-  const [seedingCloud, setSeedingCloud] = useState(false);
+  const [clearingData, setClearingData] = useState(false);
 
-  const [data, setData] = useState<ErpDataset>(() => loadLocalSandbox());
+  const [data, setData] = useState<ErpDataset>(() => loadLocalWorkspace());
   const [quota, setQuota] = useState<QuotaCounters>({ reads: 0, writes: 0, deletes: 0 });
 
   const handleChangeTheme = useCallback((next: StudioThemeId) => {
@@ -312,11 +307,11 @@ export default function App() {
     }));
   }, []);
 
-  // Persist local sandbox whenever signed out
+  // Persist local workspace whenever signed out
   useEffect(() => {
     if (!authReady || user) return;
     try {
-      window.localStorage.setItem(SANDBOX_STORAGE_KEY, JSON.stringify(data));
+      window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(data));
     } catch {
       // ignore storage quota errors
     }
@@ -357,7 +352,7 @@ export default function App() {
       if (nextUser) {
         void refreshCloudWorkspace(nextUser);
       } else {
-        setData(loadLocalSandbox());
+        setData(loadLocalWorkspace());
       }
     });
     return unsubscribe;
@@ -377,39 +372,38 @@ export default function App() {
 
   const handleSignOut = async () => {
     await signOut(auth);
-    setData(loadLocalSandbox());
+    setData(loadLocalWorkspace());
   };
 
-  const handleSeedCloudDemo = async () => {
-    if (!user) return;
-    setSeedingCloud(true);
+  const handleClearAllData = async () => {
+    setClearingData(true);
     setAuthError(null);
     try {
-      const seeded = await seedStarterDatasetToFirestore(user.uid, bumpQuota);
-      setData((prev) => ({
-        ...seeded,
-        profile: { ...prev.profile, seededDemo: true },
-      }));
-      showToast('Starter agency dataset loaded into Firebase.');
+      if (user) {
+        const cleared = await clearWorkspaceInFirestore(user.uid, data.profile, bumpQuota);
+        setData(cleared);
+        showToast('All Firestore workspace records cleared.');
+      } else {
+        const empty = createEmptyDataset('local_workspace');
+        setData(empty);
+        try {
+          window.localStorage.removeItem(LEGACY_SANDBOX_KEY);
+          window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(empty));
+        } catch {
+          // ignore
+        }
+        showToast('All local workspace data cleared.');
+      }
+      setPortalClientId(null);
+      setChatterCtx(null);
     } catch {
-      setAuthError('Failed to seed starter agency records into Firestore.');
+      setAuthError('Failed to clear workspace records. Please try again.');
     } finally {
-      setSeedingCloud(false);
+      setClearingData(false);
     }
   };
 
-  const handleResetLocalDemo = () => {
-    const fresh = createDemoDataset('demo_workspace');
-    setData(fresh);
-    try {
-      window.localStorage.setItem(SANDBOX_STORAGE_KEY, JSON.stringify(fresh));
-    } catch {
-      // ignore
-    }
-    showToast('Local sandbox reset to starter dataset.');
-  };
-
-  const ownerId = user?.uid ?? 'demo_workspace';
+  const ownerId = user?.uid ?? 'local_workspace';
 
   // --- CRUD Handlers (Unified Cloud Firestore + Local Sandbox) ---
 
@@ -1441,26 +1435,27 @@ export default function App() {
             </div>
           )}
 
-          {/* First-time Cloud Empty State Prompt */}
-          {user && !loadingCloud && data.clients.length === 0 && !data.profile.seededDemo && (
+          {/* Clean Workspace Onboarding Prompt */}
+          {user && !loadingCloud && data.clients.length === 0 && activeNav !== 'crm' && activeNav !== 'settings' && (
             <div className="studio-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h2 className="font-display text-base font-extrabold text-[#14121E]">
                   Your private Firebase agency workspace is ready
                 </h2>
                 <p className="text-xs text-[#5B586B] mt-1">
-                  Load the complete 19-collection agency starter dataset in one atomic free-tier batch.
+                  Start by adding your first client in CRM or customizing your agency defaults in Settings.
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={seedingCloud}
-                onClick={handleSeedCloudDemo}
-                className="studio-btn-primary px-4 py-2 text-xs disabled:opacity-50"
-              >
-                <Database className="w-4 h-4" />
-                {seedingCloud ? 'Populating Firestore...' : 'Load Starter Agency Data'}
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => navigateTo('crm')}
+                  className="studio-btn-primary px-4 py-2 text-xs"
+                >
+                  <Database className="w-4 h-4" />
+                  Add First Client
+                </button>
+              </div>
             </div>
           )}
 
@@ -1723,8 +1718,8 @@ export default function App() {
                   onSignIn={handleSignIn}
                   onSignOut={handleSignOut}
                   onSaveProfile={handleSaveProfile}
-                  onSeedCloudDemo={handleSeedCloudDemo}
-                  onResetLocalDemo={handleResetLocalDemo}
+                  onClearAllData={handleClearAllData}
+                  clearingData={clearingData}
                 />
               )}
             </>

@@ -19,6 +19,7 @@ import {
   Shield,
   ShieldCheck,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import type {
   Campaign,
@@ -456,8 +457,8 @@ interface SettingsViewProps {
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onSaveProfile: (patch: Partial<Omit<UserProfile, 'id' | 'email'>>) => Promise<void>;
-  onSeedCloudDemo: () => Promise<void>;
-  onResetLocalDemo: () => void;
+  onClearAllData: () => Promise<void>;
+  clearingData?: boolean;
 }
 
 export function SettingsView({
@@ -478,8 +479,8 @@ export function SettingsView({
   onSignIn,
   onSignOut,
   onSaveProfile,
-  onSeedCloudDemo,
-  onResetLocalDemo,
+  onClearAllData,
+  clearingData = false,
 }: SettingsViewProps) {
   const [agencyName, setAgencyName] = useState(profile.agencyName);
   const [displayName, setDisplayName] = useState(profile.displayName);
@@ -487,6 +488,15 @@ export function SettingsView({
   const [defaultTaxRate, setDefaultTaxRate] = useState(String(profile.defaultTaxRate));
   const [targetUtilization, setTargetUtilization] = useState(String(profile.targetUtilization));
   const [savedBanner, setSavedBanner] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    setAgencyName(profile.agencyName);
+    setDisplayName(profile.displayName);
+    setCurrency(profile.currency);
+    setDefaultTaxRate(String(profile.defaultTaxRate));
+    setTargetUtilization(String(profile.targetUtilization));
+  }, [profile]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -664,14 +674,14 @@ export function SettingsView({
                 </h2>
               </div>
               <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-md border-2 border-[#14121E] bg-[#D7FF40] text-[#14121E]">
-                {isAuthenticated ? 'Cloud Synced' : 'Local Sandbox'}
+                {isAuthenticated ? 'Cloud Synced' : 'Local Workspace'}
               </span>
             </div>
 
             <p className="text-xs text-[#5B586B]">
               {isAuthenticated
-                ? `Signed in as ${userEmail}. All 15 ERP collections persist privately to your Firestore workspace using batched reads & writes.`
-                : 'Currently running in instant localStorage sandbox mode. Sign in with Google to sync all 15 ERP collections across devices on the Firebase free tier.'}
+                ? `Signed in as ${userEmail}. All 18 ERP collections persist privately to your Firestore workspace using batched reads & writes.`
+                : 'Currently running in browser localStorage mode. Sign in with Google to sync all 18 ERP collections across devices on the Firebase free tier.'}
             </p>
 
             <div className="grid grid-cols-2 gap-3 tabular-nums">
@@ -695,43 +705,59 @@ export function SettingsView({
 
             <div className="flex flex-wrap items-center gap-2">
               {isAuthenticated ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void onSeedCloudDemo()}
-                    className="studio-btn-pop px-3.5 py-2 text-xs"
-                  >
-                    <Database className="w-3.5 h-3.5" />
-                    Seed Starter Data
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void onSignOut()}
-                    className="studio-btn-outline px-3.5 py-2 text-xs"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    Sign Out
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => void onSignOut()}
+                  className="studio-btn-outline px-3.5 py-2 text-xs"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign Out
+                </button>
               ) : (
-                <>
+                <button
+                  type="button"
+                  onClick={() => void onSignIn()}
+                  className="studio-btn-primary px-4 py-2 text-xs"
+                >
+                  <LogIn className="w-4 h-4" />
+                  Connect Google Firebase
+                </button>
+              )}
+
+              {!confirmClear ? (
+                <button
+                  type="button"
+                  disabled={clearingData}
+                  onClick={() => setConfirmClear(true)}
+                  className="studio-btn-outline px-3.5 py-2 text-xs text-[#9F1239] hover:bg-[#FFE4E6] disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Clear All Data
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-2.5 py-1">
+                  <span className="text-[11px] font-bold text-[#9F1239]">
+                    Erase all records?
+                  </span>
                   <button
                     type="button"
-                    onClick={() => void onSignIn()}
-                    className="studio-btn-primary px-4 py-2 text-xs"
+                    disabled={clearingData}
+                    onClick={async () => {
+                      await onClearAllData();
+                      setConfirmClear(false);
+                    }}
+                    className="rounded-lg border border-[#14121E] bg-[#E11D48] px-2.5 py-1 text-[11px] font-extrabold text-white hover:brightness-95 disabled:opacity-50"
                   >
-                    <LogIn className="w-4 h-4" />
-                    Connect Google Firebase
+                    {clearingData ? 'Clearing...' : 'Confirm Clear'}
                   </button>
                   <button
                     type="button"
-                    onClick={onResetLocalDemo}
-                    className="studio-btn-outline px-3.5 py-2 text-xs"
+                    onClick={() => setConfirmClear(false)}
+                    className="rounded-lg border border-[#14121E] bg-white px-2 py-1 text-[11px] font-bold text-[#14121E]"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Reset Demo Data
+                    Cancel
                   </button>
-                </>
+                </div>
               )}
             </div>
           </div>

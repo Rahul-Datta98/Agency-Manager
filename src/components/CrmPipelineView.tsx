@@ -100,7 +100,7 @@ export function CrmPipelineView({
   const [cRetainer, setCRetainer] = useState('10000');
   const [cHours, setCHours] = useState('50');
   const [cCycle, setCCycle] = useState<BillingCycle>('monthly');
-  const [cManager, setCManager] = useState('Marcus Vance');
+  const [cManager, setCManager] = useState('');
   const [cRenewal, setCRenewal] = useState('2027-06-30');
   const [cNotes, setCNotes] = useState('');
 
@@ -168,7 +168,7 @@ export function CrmPipelineView({
     setCRetainer('12000');
     setCHours('60');
     setCCycle('monthly');
-    setCManager('Marcus Vance');
+    setCManager('');
     setCRenewal('2027-06-30');
     setCNotes('');
     setClientModalOpen(true);
@@ -366,7 +366,7 @@ export function CrmPipelineView({
       monthlyRetainer: deal.value,
       retainerHours: Math.max(20, Math.round(deal.value / 200)),
       billingCycle: 'monthly',
-      accountManager: 'Marcus Vance',
+      accountManager: 'Unassigned',
       renewalDate: '2027-12-31',
       notes: `Converted from deal: ${deal.title}. Services: ${deal.serviceLines.join(', ')}`.slice(
         0,
