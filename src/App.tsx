@@ -49,6 +49,7 @@ import {
 } from './lib/erpStore';
 import {
   classifySyncError,
+  DESI_MUCHADS_SHARED_WORKSPACE_ID,
   resolveTargetWorkspaceOwnerId,
   shouldOfferLocalMerge,
   type CloudSyncState,
@@ -325,28 +326,50 @@ export default function App() {
   const [data, setData] = useState<ErpDataset>(() => loadLocalWorkspace());
   const [quota, setQuota] = useState<QuotaCounters>({ reads: 0, writes: 0, deletes: 0 });
 
-  const isOwnWorkspace = !user || !activeWorkspaceOwnerId || activeWorkspaceOwnerId === user.uid;
+  const isPrimaryAdminEmail = user?.email?.toLowerCase() === 'ddatt280@gmail.com';
+  const isOwnWorkspace = !user || activeWorkspaceOwnerId === user.uid;
+  const isSharedHq = Boolean(
+    user && (activeWorkspaceOwnerId ?? DESI_MUCHADS_SHARED_WORKSPACE_ID) === DESI_MUCHADS_SHARED_WORKSPACE_ID,
+  );
   const activeMembership = useMemo(
     () =>
-      !isOwnWorkspace && activeWorkspaceOwnerId
+      activeWorkspaceOwnerId
         ? sharedWorkspaces.find((w) => w.ownerId === activeWorkspaceOwnerId) ?? null
         : null,
-    [isOwnWorkspace, activeWorkspaceOwnerId, sharedWorkspaces],
+    [activeWorkspaceOwnerId, sharedWorkspaces],
   );
   const canManageTeam =
-    unlockedAdminMode || Boolean(adminSession) || isOwnWorkspace || activeMembership?.role === 'owner';
+    unlockedAdminMode ||
+    Boolean(adminSession) ||
+    isOwnWorkspace ||
+    isPrimaryAdminEmail ||
+    activeMembership?.role === 'owner';
+  const canEditActiveWorkspace = !activeMembership || activeMembership.role !== 'client_viewer';
 
   const allowedSections = useMemo(
     () =>
       getEffectiveAllowedSections(
         activeRole,
         activeMembership?.allowedSections,
-        unlockedAdminMode || Boolean(adminSession) || (isOwnWorkspace && activeRole === 'owner'),
+        unlockedAdminMode ||
+          Boolean(adminSession) ||
+          isPrimaryAdminEmail ||
+          ((isOwnWorkspace || isSharedHq) && !activeMembership && activeRole === 'owner'),
       ),
-    [activeRole, activeMembership?.allowedSections, adminSession, unlockedAdminMode, isOwnWorkspace],
+    [
+      activeRole,
+      activeMembership,
+      adminSession,
+      unlockedAdminMode,
+      isPrimaryAdminEmail,
+      isOwnWorkspace,
+      isSharedHq,
+    ],
   );
 
-  const ownerId = user ? activeWorkspaceOwnerId ?? user.uid : 'local_workspace';
+  const ownerId = user
+    ? activeWorkspaceOwnerId ?? DESI_MUCHADS_SHARED_WORKSPACE_ID
+    : 'local_workspace';
 
   const handleChangeActiveRole = useCallback(
     (nextRole: WorkspaceRoleType) => {
@@ -533,33 +556,32 @@ export default function App() {
       try {
         if (!firebaseUser.emailVerified) {
           setSyncState('unverified_email');
-          setActiveWorkspaceOwnerId(firebaseUser.uid);
+          setActiveWorkspaceOwnerId(DESI_MUCHADS_SHARED_WORKSPACE_ID);
           setLoadingCloud(false);
           return;
         }
 
         setSyncState('connecting');
 
-        // 1. Discover any team workspaces this user has been invited to
+        // 1. Discover any explicit Admin RBAC memberships (for desi_muchads_hq or external workspaces)
         const memberships = firebaseUser.email
           ? await fetchAccessibleWorkspaces(firebaseUser.email, bumpQuota)
           : [];
-        const otherWorkspaces = memberships.filter((m) => m.ownerId !== firebaseUser.uid);
-        setSharedWorkspaces(otherWorkspaces);
+        setSharedWorkspaces(memberships);
 
-        // 2. Resolve target workspace: explicit switch > ?workspace= link > current/saved > auto-join shared team workspace > own UID
+        // 2. Resolve target workspace — defaults ALL signed-in Google & Email accounts to shared desi_muchads_hq
         const resolution = resolveTargetWorkspaceOwnerId({
           currentUserUid: firebaseUser.uid,
           explicitWorkspaceOwnerId,
           invitedWorkspaceIdFromUrl: initialUrl.invitedWorkspaceId,
           savedWorkspaceOwnerId: loadSavedWorkspaceId(firebaseUser.uid),
           currentActiveWorkspaceOwnerId: activeWorkspaceOwnerId,
-          otherWorkspaces,
+          memberships,
         });
 
         if (resolution.missingInviteWarning) {
           setAuthError(
-            `Your account (${firebaseUser.email ?? 'unknown'}) is not yet on the invited team list for that workspace. Ask the workspace owner to add your email in Admin Panel.`,
+            `Your account (${firebaseUser.email ?? 'unknown'}) is not yet on the invited team list for that workspace. Opened shared Desi Muchads HQ instead.`,
           );
         }
 
@@ -588,13 +610,15 @@ export default function App() {
               setPortalClientId(matchedMembership.assignedClientIds[0]);
             }
           }
-          setLocalPendingCount(0);
         } else {
-          // Check if local browser storage has unsynced records we can push/merge into Firebase
-          const localSnap = loadLocalWorkspace();
-          const localCount = countDatasetRecords(localSnap);
-          setLocalPendingCount(shouldOfferLocalMerge(localCount, true) ? localCount : 0);
+          setActiveRole('owner');
         }
+
+        // Offer 1-click upload of any unsynced local records into the active cloud workspace
+        const canEditTarget = !matchedMembership || matchedMembership.role !== 'client_viewer';
+        const localSnap = loadLocalWorkspace();
+        const localCount = countDatasetRecords(localSnap);
+        setLocalPendingCount(shouldOfferLocalMerge(localCount, canEditTarget) ? localCount : 0);
         setSyncState('live');
       } catch (err) {
         const classified = classifySyncError(
@@ -855,19 +879,19 @@ export default function App() {
   };
 
   const handleSyncLocalToCloud = async () => {
-    if (!user || !isOwnWorkspace) return;
+    if (!user || !canEditActiveWorkspace) return;
     setSyncingLocal(true);
     setAuthError(null);
     try {
       const localSnap = loadLocalWorkspace();
-      const uploaded = await syncLocalWorkspaceToFirestore(
-        user.uid,
+      await syncLocalWorkspaceToFirestore(
+        ownerId,
         localSnap,
         mrrGoal,
         studioTheme,
         bumpQuota,
+        canManageTeam,
       );
-      setData(uploaded);
       setLocalPendingCount(0);
       try {
         window.localStorage.setItem(
@@ -877,9 +901,15 @@ export default function App() {
       } catch {
         // ignore
       }
-      showToast('All local browser records synced to Firebase!');
-    } catch {
-      setAuthError('Failed to upload local records to Firebase. Please retry.');
+      await refreshCloudWorkspace(user, ownerId);
+      showToast('All local records synced live to Desi Muchads Firebase HQ!');
+    } catch (err) {
+      const classified = classifySyncError(
+        err,
+        user.emailVerified,
+        'Failed to upload local records to Firebase. Please retry.',
+      );
+      setAuthError(classified.message);
     } finally {
       setSyncingLocal(false);
     }
@@ -2373,8 +2403,8 @@ export default function App() {
           <div className="flex items-center gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 text-[#B45309] shrink-0" />
             <span>
-              <strong>Local Device Only:</strong> Clients &amp; data added here won&apos;t sync to your
-              other devices until you sign in with the same Google or Email account on both Mobile &amp; PC.
+              <strong>Local Device Only:</strong> Sign in with any Google or Email account on both
+              Mobile &amp; PC to sync all clients &amp; data live across every device.
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -2428,13 +2458,13 @@ export default function App() {
       )}
 
       {/* Unsynced Local Records Push Banner (visible immediately after signing in on a device with local clients) */}
-      {user && user.emailVerified && localPendingCount > 0 && isOwnWorkspace && (
+      {user && user.emailVerified && localPendingCount > 0 && canEditActiveWorkspace && (
         <div className="bg-[#ECFDF5] border-b-2 border-[#14121E] px-3 sm:px-4 py-2 text-xs font-bold text-[#065F46] flex flex-wrap items-center justify-between gap-2 no-print">
           <div className="flex items-center gap-2 min-w-0">
             <Database className="w-4 h-4 text-[#059669] shrink-0" />
             <span>
               <strong>{localPendingCount} unsynced local record{localPendingCount === 1 ? '' : 's'}</strong>{' '}
-              found on this device from Local Mode. Push them to Firebase so they appear on all your devices.
+              found on this device from Local Mode. Push them to Desi Muchads Firebase HQ so they appear on all devices.
             </span>
           </div>
           <button
@@ -2448,8 +2478,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Shared Team Workspace Banner */}
-      {user && !isOwnWorkspace && activeMembership && (
+      {/* Shared Team Workspace Banner (only for external partner workspaces outside Desi Muchads HQ) */}
+      {user && !isOwnWorkspace && !isSharedHq && activeMembership && (
         <div className="bg-[#6D3BFF] border-b-2 border-[#14121E] px-3 sm:px-4 py-2 text-xs font-bold text-white flex flex-wrap items-center justify-between gap-2 no-print">
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-[#D7FF40] shrink-0" />
@@ -2463,10 +2493,10 @@ export default function App() {
           </div>
           <button
             type="button"
-            onClick={() => void handleSwitchWorkspace(user.uid)}
+            onClick={() => void handleSwitchWorkspace(DESI_MUCHADS_SHARED_WORKSPACE_ID)}
             className="rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-0.5 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
           >
-            Switch to My Workspace
+            Back to Desi Muchads HQ
           </button>
         </div>
       )}

@@ -54,6 +54,10 @@ service cloud.firestore {
     }
 
     // --- Multi-User Workspace RBAC Helpers ---
+    function isSharedHq(ownerId) {
+      return ownerId == 'desi_muchads_hq';
+    }
+
     function hasWorkspaceRole(ownerId, allowedRoles) {
       return isVerified() &&
         isValidId(ownerId) &&
@@ -61,6 +65,14 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())) &&
         get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.status in ['active', 'invited'] &&
         get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.role in allowedRoles;
+    }
+
+    function isRevokedFromWorkspace(ownerId) {
+      return isVerified() &&
+        isValidId(ownerId) &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())) &&
+        get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.status == 'revoked';
     }
 
     function isWorkspaceOwner(ownerId) {
@@ -75,7 +87,8 @@ service cloud.firestore {
       return isVerified() && isValidId(ownerId) && (
         ownerId == request.auth.uid ||
         isAdmin() ||
-        hasWorkspaceRole(ownerId, ['owner', 'account_manager', 'creative_media', 'client_viewer'])
+        hasWorkspaceRole(ownerId, ['owner', 'account_manager', 'creative_media', 'client_viewer']) ||
+        (isSharedHq(ownerId) && !isRevokedFromWorkspace(ownerId))
       );
     }
 
@@ -83,7 +96,8 @@ service cloud.firestore {
       return isVerified() && isValidId(ownerId) && (
         ownerId == request.auth.uid ||
         isAdmin() ||
-        hasWorkspaceRole(ownerId, ['owner', 'account_manager', 'creative_media'])
+        hasWorkspaceRole(ownerId, ['owner', 'account_manager', 'creative_media']) ||
+        (isSharedHq(ownerId) && !isRevokedFromWorkspace(ownerId) && !hasWorkspaceRole(ownerId, ['client_viewer']))
       );
     }
 
@@ -91,7 +105,8 @@ service cloud.firestore {
       return isVerified() && isValidId(ownerId) && (
         ownerId == request.auth.uid ||
         isAdmin() ||
-        hasWorkspaceRole(ownerId, ['owner', 'account_manager'])
+        hasWorkspaceRole(ownerId, ['owner', 'account_manager']) ||
+        (isSharedHq(ownerId) && !isRevokedFromWorkspace(ownerId) && !hasWorkspaceRole(ownerId, ['creative_media', 'client_viewer']))
       );
     }
 

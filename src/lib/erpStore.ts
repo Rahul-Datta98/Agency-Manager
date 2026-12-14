@@ -172,39 +172,39 @@ export async function loadWorkspaceFromFirestore(
     seededDemo: false,
   };
 
-  // 1. Load private user profile ONLY for the caller's own UID (strict PII isolation)
-  if (isOwnWorkspace) {
-    const userRef = doc(db, 'users', callerUid);
-    try {
-      const userSnap = await getDoc(userRef);
-      onQuota({ reads: 1 });
-      if (userSnap.exists()) {
-        const d = userSnap.data();
-        profile = {
-          id: callerUid,
-          displayName: String(d.displayName ?? safeCallerName),
-          email: String(d.email ?? safeCallerEmail),
-          agencyName: String(d.agencyName ?? 'Desi Muchads'),
-          currency: (d.currency ?? 'INR') as UserProfile['currency'],
-          defaultTaxRate: Number(d.defaultTaxRate ?? 18),
-          targetUtilization: Number(d.targetUtilization ?? 78),
-          seededDemo: Boolean(d.seededDemo),
-        };
-      } else {
-        await setDoc(userRef, {
-          displayName: profile.displayName,
-          email: profile.email,
-          agencyName: profile.agencyName,
-          currency: profile.currency,
-          defaultTaxRate: profile.defaultTaxRate,
-          targetUtilization: profile.targetUtilization,
-          seededDemo: false,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        onQuota({ writes: 1 });
-      }
-    } catch (error) {
+  // 1. Load private user profile for the caller's own UID (strict PII isolation)
+  const userRef = doc(db, 'users', callerUid);
+  try {
+    const userSnap = await getDoc(userRef);
+    onQuota({ reads: 1 });
+    if (userSnap.exists()) {
+      const d = userSnap.data();
+      profile = {
+        id: workspaceOwnerId,
+        displayName: String(d.displayName ?? safeCallerName),
+        email: String(d.email ?? safeCallerEmail),
+        agencyName: String(d.agencyName ?? 'Desi Muchads'),
+        currency: (d.currency ?? 'INR') as UserProfile['currency'],
+        defaultTaxRate: Number(d.defaultTaxRate ?? 18),
+        targetUtilization: Number(d.targetUtilization ?? 78),
+        seededDemo: Boolean(d.seededDemo),
+      };
+    } else {
+      await setDoc(userRef, {
+        displayName: profile.displayName,
+        email: profile.email,
+        agencyName: profile.agencyName,
+        currency: profile.currency,
+        defaultTaxRate: profile.defaultTaxRate,
+        targetUtilization: profile.targetUtilization,
+        seededDemo: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      onQuota({ writes: 1 });
+    }
+  } catch (error) {
+    if (isOwnWorkspace) {
       handleFirestoreError(error, OperationType.GET, `users/${callerUid}`);
     }
   }
@@ -242,7 +242,8 @@ export async function loadWorkspaceFromFirestore(
         defaultTaxRate: settings.defaultTaxRate,
         targetUtilization: settings.targetUtilization,
       };
-    } else if (isOwnWorkspace) {
+    } else {
+      // Best-effort creation by owner/admin; non-admin accounts fall back to defaults gracefully
       await setDoc(settingsRef, {
         ownerId: workspaceOwnerId,
         agencyName: settings.agencyName,
@@ -257,7 +258,6 @@ export async function loadWorkspaceFromFirestore(
       onQuota({ writes: 1 });
     }
   } catch (error) {
-    // Non-fatal fallback for shared workspaces whose owner hasn't saved workspaceSettings yet
     if (isOwnWorkspace) {
       handleFirestoreError(error, OperationType.GET, `workspaceSettings/${workspaceOwnerId}`);
     }
@@ -720,40 +720,41 @@ export async function deleteWorkspaceRoleWithAccess(
 }
 
 export async function syncLocalWorkspaceToFirestore(
-  uid: string,
+  targetOwnerId: string,
   localData: ErpDataset,
   mrrGoal: number,
   studioTheme: StudioThemeId,
   onQuota: (delta: Partial<QuotaCounters>) => void,
+  canWriteAdminCollections = true,
 ): Promise<ErpDataset> {
-  // Re-scope all records to the authenticated owner UID
+  // Re-scope all records to the target workspace ID (shared desi_muchads_hq or personal UID)
   const scoped: ErpDataset = {
-    profile: { ...localData.profile, id: uid, seededDemo: false },
-    clients: localData.clients.map((r) => ({ ...r, ownerId: uid })),
-    deals: localData.deals.map((r) => ({ ...r, ownerId: uid })),
-    quotations: localData.quotations.map((r) => ({ ...r, ownerId: uid })),
-    campaigns: localData.campaigns.map((r) => ({ ...r, ownerId: uid })),
-    automations: localData.automations.map((r) => ({ ...r, ownerId: uid })),
-    tasks: localData.tasks.map((r) => ({ ...r, ownerId: uid })),
-    teamMembers: localData.teamMembers.map((r) => ({ ...r, ownerId: uid })),
-    leaveRequests: localData.leaveRequests.map((r) => ({ ...r, ownerId: uid })),
-    timeEntries: localData.timeEntries.map((r) => ({ ...r, ownerId: uid })),
-    invoices: localData.invoices.map((r) => ({ ...r, ownerId: uid })),
-    expenses: localData.expenses.map((r) => ({ ...r, ownerId: uid })),
-    tickets: localData.tickets.map((r) => ({ ...r, ownerId: uid })),
-    knowledgeDocs: localData.knowledgeDocs.map((r) => ({ ...r, ownerId: uid })),
-    chatterLogs: localData.chatterLogs.map((r) => ({ ...r, ownerId: uid })),
+    profile: { ...localData.profile, id: targetOwnerId, seededDemo: false },
+    clients: localData.clients.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    deals: localData.deals.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    quotations: localData.quotations.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    campaigns: localData.campaigns.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    automations: localData.automations.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    tasks: localData.tasks.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    teamMembers: localData.teamMembers.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    leaveRequests: localData.leaveRequests.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    timeEntries: localData.timeEntries.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    invoices: localData.invoices.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    expenses: localData.expenses.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    tickets: localData.tickets.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    knowledgeDocs: localData.knowledgeDocs.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    chatterLogs: localData.chatterLogs.map((r) => ({ ...r, ownerId: targetOwnerId })),
     workspaceRoles: localData.workspaceRoles.map((r) => ({
       ...r,
-      ownerId: uid,
+      ownerId: targetOwnerId,
       email: normalizeEmail(r.email),
     })),
-    utmLinks: localData.utmLinks.map((r) => ({ ...r, ownerId: uid })),
-    creativeAssets: localData.creativeAssets.map((r) => ({ ...r, ownerId: uid })),
-    mediaPlans: localData.mediaPlans.map((r) => ({ ...r, ownerId: uid })),
-    calendarEvents: (localData.calendarEvents ?? []).map((r) => ({ ...r, ownerId: uid })),
-    recurringExpenses: (localData.recurringExpenses ?? []).map((r) => ({ ...r, ownerId: uid })),
-    leadContacts: (localData.leadContacts ?? []).map((r) => ({ ...r, ownerId: uid })),
+    utmLinks: localData.utmLinks.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    creativeAssets: localData.creativeAssets.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    mediaPlans: localData.mediaPlans.map((r) => ({ ...r, ownerId: targetOwnerId })),
+    calendarEvents: (localData.calendarEvents ?? []).map((r) => ({ ...r, ownerId: targetOwnerId })),
+    recurringExpenses: (localData.recurringExpenses ?? []).map((r) => ({ ...r, ownerId: targetOwnerId })),
+    leadContacts: (localData.leadContacts ?? []).map((r) => ({ ...r, ownerId: targetOwnerId })),
   };
 
   // Ordered so clients & teamMembers commit first (satisfying relational rules)
@@ -787,7 +788,9 @@ export async function syncLocalWorkspaceToFirestore(
   pushCol('tickets', scoped.tickets);
   pushCol('knowledgeDocs', scoped.knowledgeDocs);
   pushCol('chatterLogs', scoped.chatterLogs);
-  pushCol('workspaceRoles', scoped.workspaceRoles);
+  if (canWriteAdminCollections) {
+    pushCol('workspaceRoles', scoped.workspaceRoles);
+  }
   pushCol('utmLinks', scoped.utmLinks);
   pushCol('creativeAssets', scoped.creativeAssets);
   pushCol('mediaPlans', scoped.mediaPlans);
@@ -795,26 +798,28 @@ export async function syncLocalWorkspaceToFirestore(
   pushCol('recurringExpenses', scoped.recurringExpenses);
   pushCol('leadContacts', scoped.leadContacts);
 
-  for (const roleRec of scoped.workspaceRoles) {
-    if (isValidEmailAddress(roleRec.email)) {
-      orderedOps.push({
-        col: 'workspaceAccess',
-        id: buildWorkspaceAccessId(uid, roleRec.email),
-        data: {
-          ownerId: uid,
-          memberEmail: roleRec.email,
-          memberName: roleRec.name.trim().slice(0, 120) || 'Team Member',
-          role: roleRec.role,
-          assignedClientIds: roleRec.assignedClientIds.slice(0, 25),
-          ...(Array.isArray(roleRec.allowedSections) && roleRec.allowedSections.length > 0
-            ? { allowedSections: roleRec.allowedSections.slice(0, 16) }
-            : {}),
-          status: roleRec.status,
-          agencyName: scoped.profile.agencyName.trim().slice(0, 120) || 'Desi Muchads',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        },
-      });
+  if (canWriteAdminCollections) {
+    for (const roleRec of scoped.workspaceRoles) {
+      if (isValidEmailAddress(roleRec.email)) {
+        orderedOps.push({
+          col: 'workspaceAccess',
+          id: buildWorkspaceAccessId(targetOwnerId, roleRec.email),
+          data: {
+            ownerId: targetOwnerId,
+            memberEmail: roleRec.email,
+            memberName: roleRec.name.trim().slice(0, 120) || 'Team Member',
+            role: roleRec.role,
+            assignedClientIds: roleRec.assignedClientIds.slice(0, 25),
+            ...(Array.isArray(roleRec.allowedSections) && roleRec.allowedSections.length > 0
+              ? { allowedSections: roleRec.allowedSections.slice(0, 16) }
+              : {}),
+            status: roleRec.status,
+            agencyName: scoped.profile.agencyName.trim().slice(0, 120) || 'Desi Muchads',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
     }
   }
 
@@ -833,19 +838,25 @@ export async function syncLocalWorkspaceToFirestore(
     }
   }
 
-  await saveWorkspaceSettingsInFirestore(
-    uid,
-    {
-      ownerId: uid,
-      agencyName: scoped.profile.agencyName,
-      currency: scoped.profile.currency,
-      defaultTaxRate: scoped.profile.defaultTaxRate,
-      targetUtilization: scoped.profile.targetUtilization,
-      mrrGoal,
-      studioTheme,
-    },
-    onQuota,
-  );
+  if (canWriteAdminCollections) {
+    try {
+      await saveWorkspaceSettingsInFirestore(
+        targetOwnerId,
+        {
+          ownerId: targetOwnerId,
+          agencyName: scoped.profile.agencyName,
+          currency: scoped.profile.currency,
+          defaultTaxRate: scoped.profile.defaultTaxRate,
+          targetUtilization: scoped.profile.targetUtilization,
+          mrrGoal,
+          studioTheme,
+        },
+        onQuota,
+      );
+    } catch {
+      // Non-fatal if caller is not the workspace owner
+    }
+  }
 
   return scoped;
 }
