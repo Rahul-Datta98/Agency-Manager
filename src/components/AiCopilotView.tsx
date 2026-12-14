@@ -154,7 +154,8 @@ export function AiCopilotView({
       .filter((t) => t.clientId === selectedReportClient.id)
       .reduce((s, t) => s + t.hours, 0);
     const activeCampaigns = clientCampaigns.map(
-      (c) => `${c.name} (${c.channel}: $${c.spent.toLocaleString()} spent, $${c.revenueAttributed.toLocaleString()} rev)`,
+      (c) =>
+        `${c.name} (${c.channel}: ${formatCurrency(c.spent, currency)} spent, ${formatCurrency(c.revenueAttributed, currency)} rev)`,
     );
     const shippedDeliverables = tasks
       .filter((t) => t.clientId === selectedReportClient.id)
@@ -168,7 +169,7 @@ export function AiCopilotView({
       activeCampaigns,
       shippedDeliverables,
     };
-  }, [selectedReportClient, campaigns, timeEntries, tasks]);
+  }, [selectedReportClient, campaigns, timeEntries, tasks, currency]);
 
   const handleSelectDeal = (dealId: string) => {
     setSelectedDealId(dealId);

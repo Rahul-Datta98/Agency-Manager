@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
+  CalendarClock,
   CheckCircle2,
   Clock,
   Copy,
@@ -11,14 +12,19 @@ import {
   LineChart as LineChartIcon,
   Lock,
   Mail,
+  PauseCircle,
+  Pencil,
+  PlayCircle,
   Plus,
   Printer,
   Receipt,
+  Repeat,
   Search,
   Send,
   Sparkles,
   Trash2,
   TrendingUp,
+  Zap,
 } from 'lucide-react';
 import {
   Bar,
@@ -39,6 +45,9 @@ import type {
   ExpenseStatus,
   Invoice,
   InvoiceStatus,
+  RecurringExpense,
+  RecurringExpenseStatus,
+  RecurringFrequency,
   TimeEntry,
 } from '../types/erp';
 import { BLUEPRINT_LIMITS, EXPENSE_CATEGORIES } from '../types/erp';
@@ -54,12 +63,22 @@ import {
   computeInvoiceTotal,
   computeRetainerAlerts,
   formatCurrency,
+  formatCurrencyCompact,
   formatCurrencyExact,
   generateSafeId,
   sanitizeText,
   toCsv,
   type RetainerAlert,
 } from '../utils/erpCalculations';
+import {
+  buildRecurringExpensesCsv,
+  computeInitialNextRunDate,
+  computeMonthlyEquivalent,
+  computeRecurringSummary,
+  getTodayIsoLocal,
+  isRecurringExpenseDue,
+  validateRecurringExpenseInput,
+} from '../utils/recurringExpenses';
 import { Modal } from './Modal';
 
 interface FinanceViewProps {
@@ -71,6 +90,7 @@ interface FinanceViewProps {
   deals: Deal[];
   invoices: Invoice[];
   expenses: Expense[];
+  recurringExpenses: RecurringExpense[];
   timeEntries: TimeEntry[];
   hideAgencyMargins?: boolean;
   onCreateInvoice: (inv: Invoice) => Promise<void>;
@@ -79,6 +99,10 @@ interface FinanceViewProps {
   onCreateExpense: (exp: Expense) => Promise<void>;
   onUpdateExpense: (id: string, patch: Partial<Expense>) => Promise<void>;
   onDeleteExpense: (id: string) => Promise<void>;
+  onCreateRecurringExpense: (rec: RecurringExpense) => Promise<void>;
+  onUpdateRecurringExpense: (id: string, patch: Partial<RecurringExpense>) => Promise<void>;
+  onDeleteRecurringExpense: (id: string) => Promise<void>;
+  onPostRecurringExpense: (rec: RecurringExpense) => Promise<void>;
   onCreateChangeOrderQuote?: (alert: RetainerAlert) => void;
   onNotify?: (msg: string) => void;
 }
@@ -108,6 +132,7 @@ export function FinanceView({
   deals,
   invoices,
   expenses,
+  recurringExpenses,
   timeEntries,
   hideAgencyMargins = false,
   onCreateInvoice,
@@ -116,10 +141,14 @@ export function FinanceView({
   onCreateExpense,
   onUpdateExpense,
   onDeleteExpense,
+  onCreateRecurringExpense,
+  onUpdateRecurringExpense,
+  onDeleteRecurringExpense,
+  onPostRecurringExpense,
   onCreateChangeOrderQuote,
   onNotify,
 }: FinanceViewProps) {
-  const [tab, setTab] = useState<'invoices' | 'expenses' | 'profitability' | 'forecast'>('invoices');
+  const [tab, setTab] = useState<'invoices' | 'expenses' | 'recurring' | 'profitability' | 'forecast'>('invoices');
   const [invSearch, setInvSearch] = useState('');
   const [invClientFilter, setInvClientFilter] = useState('all');
 
@@ -127,14 +156,21 @@ export function FinanceView({
   const [timeInvModalOpen, setTimeInvModalOpen] = useState(false);
   const [timeInvClientId, setTimeInvClientId] = useState(clients[0]?.id ?? '');
   const [expModalOpen, setExpModalOpen] = useState(false);
+  const [recModalOpen, setRecModalOpen] = useState(false);
+  const [editingRec, setEditingRec] = useState<RecurringExpense | null>(null);
+  const [recError, setRecError] = useState<string | null>(null);
+  const [recCategoryFilter, setRecCategoryFilter] = useState<'all' | ExpenseCategory>('all');
+  const [postingAllDue, setPostingAllDue] = useState(false);
   const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const todayIso = useMemo(() => getTodayIsoLocal(), []);
 
   const [invForm, setInvForm] = useState({
     clientId: clients[0]?.id ?? '',
     invoiceNumber: `INV-2026-${1046 + invoices.length}`,
-    issueDate: '2026-12-12',
-    dueDate: '2026-12-27',
+    issueDate: todayIso,
+    dueDate: todayIso,
     retainerFee: String(clients[0]?.monthlyRetainer ?? 10000),
     projectFee: '0',
     mediaPassThrough: '0',
@@ -147,10 +183,24 @@ export function FinanceView({
     clientId: '',
     vendor: '',
     category: 'MarTech SaaS' as ExpenseCategory,
-    amount: '250',
-    date: '2026-12-12',
+    amount: '2500',
+    date: todayIso,
     billableToClient: false,
     status: 'approved' as ExpenseStatus,
+    notes: '',
+  });
+
+  const [recForm, setRecForm] = useState({
+    clientId: '',
+    vendor: '',
+    category: 'MarTech SaaS' as ExpenseCategory,
+    amount: '4500',
+    frequency: 'monthly' as RecurringFrequency,
+    dayOfMonth: '5',
+    nextRunDate: computeInitialNextRunDate(5, todayIso),
+    billableToClient: false,
+    autoApprove: true,
+    status: 'active' as RecurringExpenseStatus,
     notes: '',
   });
 
@@ -206,8 +256,8 @@ export function FinanceView({
   const timeToInvoiceDraft = useMemo(() => {
     const target = clients.find((c) => c.id === timeInvClientId) ?? clients[0];
     if (!target) return null;
-    return buildTimeToInvoiceDraft(target, timeEntries, expenses, defaultTaxRate);
-  }, [clients, timeInvClientId, timeEntries, expenses, defaultTaxRate]);
+    return buildTimeToInvoiceDraft(target, timeEntries, expenses, defaultTaxRate, currency);
+  }, [clients, timeInvClientId, timeEntries, expenses, defaultTaxRate, currency]);
 
   const expenseBreakdown = useMemo(() => {
     const total = expenses.reduce((s, e) => s + e.amount, 0);
@@ -220,6 +270,30 @@ export function FinanceView({
       };
     }).filter((item) => item.amount > 0);
   }, [expenses]);
+
+  const recurringSummary = useMemo(
+    () => computeRecurringSummary(recurringExpenses, todayIso),
+    [recurringExpenses, todayIso],
+  );
+
+  const dueRecurringItems = useMemo(
+    () => recurringExpenses.filter((r) => isRecurringExpenseDue(r, todayIso)),
+    [recurringExpenses, todayIso],
+  );
+
+  const filteredRecurring = useMemo(() => {
+    const list =
+      recCategoryFilter === 'all'
+        ? recurringExpenses
+        : recurringExpenses.filter((r) => r.category === recCategoryFilter);
+    return [...list].sort((a, b) => {
+      const aDue = isRecurringExpenseDue(a, todayIso) ? 1 : 0;
+      const bDue = isRecurringExpenseDue(b, todayIso) ? 1 : 0;
+      if (aDue !== bDue) return bDue - aDue;
+      if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
+      return a.nextRunDate.localeCompare(b.nextRunDate);
+    });
+  }, [recurringExpenses, recCategoryFilter, todayIso]);
 
   const computedTotal = computeInvoiceTotal(
     Number(invForm.retainerFee) || 0,
@@ -424,6 +498,124 @@ export function FinanceView({
     }
   };
 
+  const openNewRecurringModal = (preset?: 'saas' | 'contractor') => {
+    setEditingRec(null);
+    setRecError(null);
+    const defaultDay = preset === 'contractor' ? 1 : 5;
+    setRecForm({
+      clientId: '',
+      vendor: '',
+      category: preset === 'contractor' ? 'Freelancer' : 'MarTech SaaS',
+      amount: preset === 'contractor' ? '25000' : '4500',
+      frequency: 'monthly',
+      dayOfMonth: String(defaultDay),
+      nextRunDate: computeInitialNextRunDate(defaultDay, todayIso),
+      billableToClient: false,
+      autoApprove: preset !== 'contractor',
+      status: 'active',
+      notes:
+        preset === 'contractor'
+          ? 'Monthly retainer contractor payout'
+          : preset === 'saas'
+            ? 'Monthly agency software subscription'
+            : '',
+    });
+    setRecModalOpen(true);
+  };
+
+  const openEditRecurringModal = (rec: RecurringExpense) => {
+    setEditingRec(rec);
+    setRecError(null);
+    setRecForm({
+      clientId: rec.clientId,
+      vendor: rec.vendor,
+      category: rec.category,
+      amount: String(rec.amount),
+      frequency: rec.frequency,
+      dayOfMonth: String(rec.dayOfMonth),
+      nextRunDate: rec.nextRunDate,
+      billableToClient: rec.billableToClient,
+      autoApprove: rec.autoApprove,
+      status: rec.status,
+      notes: rec.notes,
+    });
+    setRecModalOpen(true);
+  };
+
+  const handleSaveRecurringExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amountNum = Number(recForm.amount);
+    const dayNum = Math.round(Number(recForm.dayOfMonth));
+    const validationErr = validateRecurringExpenseInput({
+      vendor: recForm.vendor,
+      category: recForm.category,
+      amount: amountNum,
+      frequency: recForm.frequency,
+      dayOfMonth: dayNum,
+      nextRunDate: recForm.nextRunDate,
+    });
+    if (validationErr) {
+      setRecError(validationErr);
+      return;
+    }
+
+    const client = clients.find((c) => c.id === recForm.clientId);
+    setSubmitting(true);
+    setRecError(null);
+    try {
+      const payload = {
+        clientId: client?.id ?? '',
+        clientName: client?.name ?? 'Agency Overhead',
+        vendor: sanitizeText(recForm.vendor, BLUEPRINT_LIMITS.nameMax),
+        category: recForm.category,
+        amount: Math.round(amountNum * 100) / 100,
+        frequency: recForm.frequency,
+        dayOfMonth: dayNum,
+        nextRunDate: recForm.nextRunDate,
+        billableToClient: recForm.billableToClient,
+        autoApprove: recForm.autoApprove,
+        status: recForm.status,
+        notes: sanitizeText(recForm.notes, BLUEPRINT_LIMITS.notesMax),
+      };
+
+      if (editingRec) {
+        await onUpdateRecurringExpense(editingRec.id, payload);
+      } else {
+        await onCreateRecurringExpense({
+          id: generateSafeId('rec'),
+          ownerId,
+          lastPostedDate: '',
+          ...payload,
+        });
+      }
+      setRecModalOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePostAllDue = async () => {
+    if (dueRecurringItems.length === 0) return;
+    setPostingAllDue(true);
+    try {
+      for (const item of dueRecurringItems) {
+        await onPostRecurringExpense(item);
+      }
+      onNotify?.(`Posted ${dueRecurringItems.length} due recurring expense(s) to the Expenses ledger.`);
+    } finally {
+      setPostingAllDue(false);
+    }
+  };
+
+  const handleExportRecurringCsv = () => {
+    const csv = buildRecurringExpensesCsv(recurringExpenses, currency);
+    triggerCsvDownload(
+      'desimuchads-recurring-expenses.csv',
+      csv,
+      'Exported recurring SaaS & contractor schedules to CSV.',
+    );
+  };
+
   return (
     <div className="space-y-5">
       {/* Studio Header */}
@@ -446,6 +638,11 @@ export function FinanceView({
             {[
               { id: 'invoices' as const, label: `Invoices (${invoices.length})` },
               { id: 'expenses' as const, label: `Expenses (${expenses.length})` },
+              {
+                id: 'recurring' as const,
+                label: `Recurring (${recurringExpenses.length})`,
+                dueCount: recurringSummary.dueNowCount,
+              },
               { id: 'profitability' as const, label: 'Client P&L' },
               { id: 'forecast' as const, label: 'Forecast (6-Mo)' },
             ].map((t) => (
@@ -453,13 +650,18 @@ export function FinanceView({
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
                   tab === t.id
                     ? 'bg-[#14121E] text-[#D7FF40]'
                     : 'text-[#5B586B] hover:text-[#14121E]'
                 }`}
               >
-                {t.label}
+                <span>{t.label}</span>
+                {'dueCount' in t && (t.dueCount ?? 0) > 0 && (
+                  <span className="rounded bg-[#FF5C35] px-1.5 py-0.2 text-[10px] font-mono font-extrabold text-white">
+                    {t.dueCount}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -512,6 +714,39 @@ export function FinanceView({
               >
                 <Plus className="w-4 h-4" />
                 Log Expense
+              </button>
+            </>
+          )}
+          {tab === 'recurring' && (
+            <>
+              {dueRecurringItems.length > 0 && (
+                <button
+                  type="button"
+                  disabled={postingAllDue}
+                  onClick={() => void handlePostAllDue()}
+                  className="studio-btn-pop px-3.5 py-2 text-xs disabled:opacity-50"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  {postingAllDue
+                    ? 'Posting...'
+                    : `Post All Due (${dueRecurringItems.length})`}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleExportRecurringCsv}
+                className="studio-btn-outline px-3 py-2 text-xs"
+              >
+                <Download className="w-3.5 h-3.5" />
+                CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => openNewRecurringModal()}
+                className="studio-btn-primary px-4 py-2 text-xs"
+              >
+                <Plus className="w-4 h-4" />
+                Schedule Recurring
               </button>
             </>
           )}
@@ -786,6 +1021,36 @@ export function FinanceView({
       {/* EXPENSES TAB */}
       {tab === 'expenses' && (
         <div className="space-y-4">
+          {dueRecurringItems.length > 0 && (
+            <div className="studio-card-sm p-3.5 bg-[#FEF3C7] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-[#14121E]">
+                <CalendarClock className="w-4 h-4 text-[#FF5C35] shrink-0" />
+                <span>
+                  {dueRecurringItems.length} scheduled recurring expense(s) due now (
+                  {formatCurrency(recurringSummary.dueNowAmount, currency)} total)
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTab('recurring')}
+                  className="studio-btn-outline px-3 py-1 text-xs"
+                >
+                  Review Schedules
+                </button>
+                <button
+                  type="button"
+                  disabled={postingAllDue}
+                  onClick={() => void handlePostAllDue()}
+                  className="studio-btn-primary px-3 py-1 text-xs disabled:opacity-50"
+                >
+                  <Zap className="w-3 h-3" />
+                  Post All Due
+                </button>
+              </div>
+            </div>
+          )}
+
           {expenseBreakdown.length > 0 && (
             <div className="studio-card p-4 space-y-3">
               <div className="flex items-center justify-between">
@@ -893,6 +1158,287 @@ export function FinanceView({
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* RECURRING EXPENSES SCHEDULER TAB */}
+      {tab === 'recurring' && (
+        <div className="space-y-4">
+          {/* KPI Summary Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="studio-card-sm p-4">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B]">
+                Monthly Commitment
+              </div>
+              <div className="font-mono text-2xl font-extrabold text-[#14121E] mt-1 tabular-nums">
+                {formatCurrency(recurringSummary.monthlyCommitment, currency)}
+              </div>
+              <div className="text-xs text-[#5B586B] mt-0.5">
+                {recurringSummary.activeCount} active · {recurringSummary.pausedCount} paused
+              </div>
+            </div>
+            <div className="studio-card-sm p-4">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B]">
+                Annualized Run Rate
+              </div>
+              <div className="font-mono text-2xl font-extrabold text-[#7C3AED] mt-1 tabular-nums">
+                {formatCurrency(recurringSummary.annualRunRate, currency)}
+              </div>
+              <div className="text-xs text-[#5B586B] mt-0.5">
+                Projected 12-month fixed overhead
+              </div>
+            </div>
+            <div className="studio-card-sm p-4">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B]">
+                SaaS &amp; Tooling / mo
+              </div>
+              <div className="font-mono text-2xl font-extrabold text-[#0D9488] mt-1 tabular-nums">
+                {formatCurrency(recurringSummary.saasMonthly, currency)}
+              </div>
+              <div className="text-xs text-[#5B586B] mt-0.5">
+                MarTech SaaS + Media Tooling
+              </div>
+            </div>
+            <div
+              className={`studio-card-sm p-4 ${
+                recurringSummary.dueNowCount > 0 ? 'bg-[#D7FF40]' : ''
+              }`}
+            >
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#14121E]">
+                Contractor Retainers / mo
+              </div>
+              <div className="font-mono text-2xl font-extrabold text-[#14121E] mt-1 tabular-nums">
+                {formatCurrency(recurringSummary.contractorMonthly, currency)}
+              </div>
+              <div className="text-xs font-semibold text-[#14121E]/80 mt-0.5">
+                {recurringSummary.dueNowCount > 0
+                  ? `${recurringSummary.dueNowCount} due now (${formatCurrency(recurringSummary.dueNowAmount, currency)})`
+                  : 'All schedules up to date'}
+              </div>
+            </div>
+          </div>
+
+          {/* Filter & Quick Preset Bar */}
+          <div className="studio-card-sm p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['all', ...EXPENSE_CATEGORIES] as const).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setRecCategoryFilter(cat)}
+                  className={`px-3 py-1 text-xs font-bold rounded-lg border-2 transition whitespace-nowrap ${
+                    recCategoryFilter === cat
+                      ? 'border-[#14121E] bg-[#D7FF40] text-[#14121E]'
+                      : 'border-transparent text-[#5B586B] hover:border-[#14121E]/30 hover:text-[#14121E]'
+                  }`}
+                >
+                  {cat === 'all' ? 'All Schedules' : cat}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openNewRecurringModal('saas')}
+                className="studio-btn-outline px-3 py-1.5 text-xs"
+              >
+                <Repeat className="w-3.5 h-3.5 text-[#7C3AED]" />
+                + SaaS Subscription
+              </button>
+              <button
+                type="button"
+                onClick={() => openNewRecurringModal('contractor')}
+                className="studio-btn-outline px-3 py-1.5 text-xs"
+              >
+                <CalendarClock className="w-3.5 h-3.5 text-[#FF5C35]" />
+                + Contractor Retainer
+              </button>
+            </div>
+          </div>
+
+          {/* Recurring Schedule Ledger */}
+          <div className="studio-card overflow-hidden">
+            {filteredRecurring.length === 0 ? (
+              <div className="p-10 text-center space-y-3">
+                <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl border-2 border-[#14121E] bg-[#D7FF40] text-[#14121E] mx-auto">
+                  <Repeat className="w-6 h-6" />
+                </div>
+                <h2 className="font-display text-base font-extrabold text-[#14121E]">
+                  No recurring expenses scheduled yet
+                </h2>
+                <p className="text-xs text-[#5B586B] max-w-md mx-auto">
+                  Schedule monthly software SaaS subscriptions (Figma, Adobe, Meta tools, Slack) and
+                  retainer contractor payouts so you can track monthly burn and post to the Expenses
+                  ledger in 1 click.
+                </p>
+                <div className="flex flex-wrap justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => openNewRecurringModal('saas')}
+                    className="studio-btn-primary px-4 py-2 text-xs"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add SaaS Subscription
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openNewRecurringModal('contractor')}
+                    className="studio-btn-pop px-4 py-2 text-xs"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Contractor Retainer
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b-2 border-[#14121E] text-[11px] font-bold uppercase tracking-wider text-[#14121E] bg-[#F5F2EB]">
+                      <th className="py-3 px-4">Vendor / Contractor</th>
+                      <th className="py-3 px-4">Category &amp; Scope</th>
+                      <th className="py-3 px-4">Cadence</th>
+                      <th className="py-3 px-4">Next Run</th>
+                      <th className="py-3 px-4 text-right">Amount</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y-2 divide-[#14121E]/10 text-sm">
+                    {filteredRecurring.map((rec) => {
+                      const due = isRecurringExpenseDue(rec, todayIso);
+                      const monthlyEq = computeMonthlyEquivalent(rec.amount, rec.frequency);
+                      return (
+                        <tr key={rec.id} className="hover:bg-[#FFFBF4] transition">
+                          <td className="py-3.5 px-4">
+                            <div className="font-display font-bold text-[#14121E]">
+                              {rec.vendor}
+                            </div>
+                            <div className="text-xs text-[#5B586B] truncate max-w-[220px]">
+                              {rec.notes || (rec.lastPostedDate ? `Last posted ${rec.lastPostedDate}` : 'Not posted yet')}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <span className="text-xs font-bold px-2 py-0.5 rounded-md border border-[#14121E] bg-[#F5F2EB]">
+                              {rec.category}
+                            </span>
+                            <div className="text-[11px] text-[#5B586B] mt-1">
+                              {rec.clientName}
+                              {rec.billableToClient && (
+                                <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.2 rounded bg-[#D7FF40] text-[#14121E] border border-[#14121E]">
+                                  Pass-through
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="text-xs font-bold text-[#14121E] capitalize">
+                              {rec.frequency}
+                            </div>
+                            <div className="font-mono text-[11px] text-[#5B586B]">
+                              Day {rec.dayOfMonth}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <div className="font-mono text-xs font-bold text-[#14121E]">
+                              {rec.nextRunDate}
+                            </div>
+                            {due && (
+                              <span className="inline-block mt-0.5 rounded border border-[#14121E] bg-[#FFE4E6] px-1.5 py-0.2 text-[10px] font-extrabold uppercase text-[#9F1239]">
+                                Due Now
+                              </span>
+                            )}
+                            {!due && rec.lastPostedDate && (
+                              <div className="text-[10px] font-mono text-[#5B586B]">
+                                Last: {rec.lastPostedDate}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 text-right tabular-nums whitespace-nowrap">
+                            <div className="font-display font-extrabold text-[#14121E]">
+                              {formatCurrencyExact(rec.amount, currency)}
+                            </div>
+                            {rec.frequency !== 'monthly' && (
+                              <div className="font-mono text-[10px] text-[#5B586B]">
+                                {formatCurrency(monthlyEq, currency)}/mo eq
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <span
+                              className={`text-[11px] font-bold px-2 py-0.5 rounded-md border border-[#14121E] capitalize ${
+                                rec.status === 'active'
+                                  ? 'bg-[#CCFBF1] text-[#0F766E]'
+                                  : 'bg-[#E5E7EB] text-[#5B586B]'
+                              }`}
+                            >
+                              {rec.status}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void onPostRecurringExpense(rec)}
+                                title="Post to Expenses Ledger Now & Advance Schedule"
+                                className={`inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-[11px] font-extrabold transition whitespace-nowrap ${
+                                  due
+                                    ? 'bg-[#D7FF40] text-[#14121E] hover:brightness-95'
+                                    : 'bg-white text-[#14121E] hover:bg-[#F5F2EB]'
+                                }`}
+                              >
+                                <Zap className="w-3 h-3" />
+                                Post Now
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onUpdateRecurringExpense(rec.id, {
+                                    status: rec.status === 'active' ? 'paused' : 'active',
+                                  })
+                                }
+                                title={rec.status === 'active' ? 'Pause Schedule' : 'Resume Schedule'}
+                                aria-label={
+                                  rec.status === 'active'
+                                    ? `Pause ${rec.vendor}`
+                                    : `Resume ${rec.vendor}`
+                                }
+                                className="studio-btn-outline p-1.5"
+                              >
+                                {rec.status === 'active' ? (
+                                  <PauseCircle className="w-3.5 h-3.5" />
+                                ) : (
+                                  <PlayCircle className="w-3.5 h-3.5 text-[#0D9488]" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditRecurringModal(rec)}
+                                title="Edit Schedule"
+                                aria-label={`Edit ${rec.vendor}`}
+                                className="studio-btn-outline p-1.5"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void onDeleteRecurringExpense(rec.id)}
+                                title="Delete Schedule"
+                                aria-label={`Delete recurring ${rec.vendor}`}
+                                className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1099,7 +1645,7 @@ export function FinanceView({
                     tick={{ fontSize: 11, fill: '#5B586B', fontFamily: 'JetBrains Mono' }}
                     axisLine={false}
                     tickLine={false}
-                    tickFormatter={(v) => `$${Math.round(Number(v) / 1000)}k`}
+                    tickFormatter={(v) => formatCurrencyCompact(Number(v), currency)}
                   />
                   <Tooltip
                     formatter={(val) => formatCurrency(Number(val), currency)}
@@ -1445,6 +1991,219 @@ export function FinanceView({
               className="studio-btn-primary px-5 py-2 text-xs disabled:opacity-50"
             >
               {submitting ? 'Saving...' : 'Save Expense'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Create / Edit Recurring Expense Modal */}
+      <Modal
+        open={recModalOpen}
+        onClose={() => setRecModalOpen(false)}
+        title={
+          editingRec
+            ? `Edit Recurring Schedule — ${editingRec.vendor}`
+            : 'Schedule Recurring Expense'
+        }
+        subtitle="Automate tracking for monthly SaaS subscriptions, media tooling, and retainer contractor payouts."
+      >
+        <form onSubmit={handleSaveRecurringExpense} className="space-y-4">
+          {recError && (
+            <div
+              role="alert"
+              className="p-3 text-xs font-bold text-rose-800 bg-rose-50 border-2 border-rose-500 rounded-xl"
+            >
+              {recError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label htmlFor="rec-vendor" className="block text-xs font-bold text-[#14121E] mb-1">
+                Vendor / Contractor Name *
+              </label>
+              <input
+                id="rec-vendor"
+                type="text"
+                required
+                value={recForm.vendor}
+                onChange={(e) => setRecForm({ ...recForm, vendor: e.target.value })}
+                placeholder="e.g. Figma Organization or Rohan (Video Editor)"
+                className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="rec-category" className="block text-xs font-bold text-[#14121E] mb-1">
+                Expense Category
+              </label>
+              <select
+                id="rec-category"
+                value={recForm.category}
+                onChange={(e) =>
+                  setRecForm({ ...recForm, category: e.target.value as ExpenseCategory })
+                }
+                className="studio-input w-full px-3 py-2 text-sm"
+              >
+                {EXPENSE_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="rec-amount" className="block text-xs font-bold text-[#14121E] mb-1">
+                Recurring Amount ({currency}) *
+              </label>
+              <input
+                id="rec-amount"
+                type="number"
+                min="1"
+                step="0.01"
+                required
+                value={recForm.amount}
+                onChange={(e) => setRecForm({ ...recForm, amount: e.target.value })}
+                className="studio-input w-full px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="rec-frequency" className="block text-xs font-bold text-[#14121E] mb-1">
+                Billing Frequency
+              </label>
+              <select
+                id="rec-frequency"
+                value={recForm.frequency}
+                onChange={(e) =>
+                  setRecForm({ ...recForm, frequency: e.target.value as RecurringFrequency })
+                }
+                className="studio-input w-full px-3 py-2 text-sm"
+              >
+                <option value="monthly">Monthly</option>
+                <option value="quarterly">Quarterly (Every 3 months)</option>
+                <option value="yearly">Yearly (Annual renewal)</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="rec-day" className="block text-xs font-bold text-[#14121E] mb-1">
+                Billing Day of Month (1–28)
+              </label>
+              <input
+                id="rec-day"
+                type="number"
+                min="1"
+                max="28"
+                value={recForm.dayOfMonth}
+                onChange={(e) => {
+                  const nextDay = e.target.value;
+                  const parsed = Math.max(1, Math.min(28, Number(nextDay) || 1));
+                  setRecForm({
+                    ...recForm,
+                    dayOfMonth: nextDay,
+                    nextRunDate: editingRec
+                      ? recForm.nextRunDate
+                      : computeInitialNextRunDate(parsed, todayIso),
+                  });
+                }}
+                className="studio-input w-full px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="rec-next-date" className="block text-xs font-bold text-[#14121E] mb-1">
+                Next Scheduled Run Date *
+              </label>
+              <input
+                id="rec-next-date"
+                type="date"
+                required
+                value={recForm.nextRunDate}
+                onChange={(e) => setRecForm({ ...recForm, nextRunDate: e.target.value })}
+                className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label htmlFor="rec-client" className="block text-xs font-bold text-[#14121E] mb-1">
+                Assign to Client (or Agency Overhead)
+              </label>
+              <select
+                id="rec-client"
+                value={recForm.clientId}
+                onChange={(e) => setRecForm({ ...recForm, clientId: e.target.value })}
+                className="studio-input w-full px-3 py-2 text-sm"
+              >
+                <option value="">Agency Overhead</option>
+                {clients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label htmlFor="rec-notes" className="block text-xs font-bold text-[#14121E] mb-1">
+                Payout / Subscription Notes
+              </label>
+              <input
+                id="rec-notes"
+                type="text"
+                value={recForm.notes}
+                onChange={(e) => setRecForm({ ...recForm, notes: e.target.value })}
+                placeholder="e.g., 5 Pro seats, UPI/NEFT retainer payout, GST invoice required"
+                className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="sm:col-span-2 flex flex-wrap items-center gap-5 pt-1">
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-[#14121E] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={recForm.autoApprove}
+                  onChange={(e) => setRecForm({ ...recForm, autoApprove: e.target.checked })}
+                  className="accent-[#7C3AED]"
+                />
+                Auto-approve when posted to Expenses
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-[#14121E] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={recForm.billableToClient}
+                  onChange={(e) =>
+                    setRecForm({ ...recForm, billableToClient: e.target.checked })
+                  }
+                  className="accent-[#7C3AED]"
+                />
+                Billable pass-through to client
+              </label>
+            </div>
+          </div>
+
+          <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] px-4 py-2.5 flex items-center justify-between">
+            <span className="text-xs font-bold text-[#5B586B]">Monthly Equivalent Impact</span>
+            <span className="font-mono text-sm font-extrabold text-[#14121E] tabular-nums">
+              {formatCurrencyExact(
+                computeMonthlyEquivalent(Number(recForm.amount) || 0, recForm.frequency),
+                currency,
+              )}
+              /mo
+            </span>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setRecModalOpen(false)}
+              className="studio-btn-outline px-4 py-2 text-xs"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="studio-btn-primary px-5 py-2 text-xs disabled:opacity-50"
+            >
+              {submitting
+                ? 'Saving...'
+                : editingRec
+                  ? 'Save Schedule Changes'
+                  : 'Create Recurring Schedule'}
             </button>
           </div>
         </form>

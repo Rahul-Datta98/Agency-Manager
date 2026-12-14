@@ -6,6 +6,26 @@ export type BillingCycle = 'monthly' | 'quarterly' | 'project';
 
 export type DealStage = 'lead' | 'discovery' | 'proposal' | 'negotiation' | 'won' | 'lost';
 
+export type LeadContactStatus =
+  | 'new'
+  | 'contacted'
+  | 'follow_up'
+  | 'qualified'
+  | 'converted'
+  | 'not_interested';
+
+export type LeadContactSource =
+  | 'Referral / Partner'
+  | 'Team Member'
+  | 'Area Lead Search'
+  | 'Instagram / DM'
+  | 'WhatsApp'
+  | 'Meta / Google Ads'
+  | 'Cold Call'
+  | 'Website Form'
+  | 'Walk-in / Event'
+  | 'Other';
+
 export type QuotationStatus = 'draft' | 'sent' | 'confirmed' | 'invoiced' | 'cancelled';
 
 export type CampaignChannel =
@@ -64,6 +84,8 @@ export type ExpenseCategory =
   | 'Overhead';
 
 export type ExpenseStatus = 'pending' | 'approved' | 'paid';
+export type RecurringFrequency = 'monthly' | 'quarterly' | 'yearly';
+export type RecurringExpenseStatus = 'active' | 'paused';
 
 export type TicketCategory =
   | 'Creative Revision'
@@ -164,6 +186,24 @@ export interface Deal {
   probability: number;
   expectedCloseDate: string;
   serviceLines: string[];
+  notes: string;
+}
+
+export interface LeadContact {
+  id: string;
+  ownerId: string;
+  businessName: string;
+  contactPerson: string;
+  phone: string;
+  email: string;
+  area: string;
+  category: string;
+  source: LeadContactSource;
+  generatedBy: string;
+  status: LeadContactStatus;
+  followUpDate: string; // '' or YYYY-MM-DD
+  estimatedValue: number;
+  website: string;
   notes: string;
 }
 
@@ -306,6 +346,24 @@ export interface Expense {
   notes: string;
 }
 
+export interface RecurringExpense {
+  id: string;
+  ownerId: string;
+  clientId: string;
+  clientName: string;
+  vendor: string;
+  category: ExpenseCategory;
+  amount: number;
+  frequency: RecurringFrequency;
+  dayOfMonth: number; // 1..28
+  nextRunDate: string; // YYYY-MM-DD
+  lastPostedDate: string; // '' or YYYY-MM-DD
+  billableToClient: boolean;
+  autoApprove: boolean;
+  status: RecurringExpenseStatus;
+  notes: string;
+}
+
 export interface HelpdeskTicket {
   id: string;
   ownerId: string;
@@ -426,6 +484,28 @@ export const DEAL_STAGES: { value: DealStage; label: string; defaultProb: number
   { value: 'negotiation', label: 'Negotiation', defaultProb: 80 },
   { value: 'won', label: 'Won', defaultProb: 100 },
   { value: 'lost', label: 'Lost', defaultProb: 0 },
+];
+
+export const LEAD_CONTACT_STATUSES: { value: LeadContactStatus; label: string }[] = [
+  { value: 'new', label: 'New' },
+  { value: 'contacted', label: 'Contacted' },
+  { value: 'follow_up', label: 'Follow-Up' },
+  { value: 'qualified', label: 'Qualified' },
+  { value: 'converted', label: 'Converted' },
+  { value: 'not_interested', label: 'Not Interested' },
+];
+
+export const LEAD_CONTACT_SOURCES: LeadContactSource[] = [
+  'Referral / Partner',
+  'Team Member',
+  'Area Lead Search',
+  'Instagram / DM',
+  'WhatsApp',
+  'Meta / Google Ads',
+  'Cold Call',
+  'Website Form',
+  'Walk-in / Event',
+  'Other',
 ];
 
 export const QUOTATION_STATUSES: { value: QuotationStatus; label: string }[] = [

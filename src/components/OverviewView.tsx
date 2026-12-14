@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, CheckCircle2, Filter, Flame, TrendingUp } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Filter, Flame, MapPin, Table2, TrendingUp } from 'lucide-react';
 import type {
   Campaign,
   Client,
@@ -17,6 +17,7 @@ import type {
   DeliverableTask,
   Expense,
   Invoice,
+  LeadContact,
   NavSection,
   TeamMember,
   TimeEntry,
@@ -27,12 +28,14 @@ import {
   computeClientProfitability,
   computeRetainerAlerts,
   formatCurrency,
+  formatCurrencyCompact,
 } from '../utils/erpCalculations';
 
 interface OverviewViewProps {
   currency: CurrencyCode;
   clients: Client[];
   deals: Deal[];
+  leadContacts?: LeadContact[];
   campaigns: Campaign[];
   tasks: DeliverableTask[];
   teamMembers: TeamMember[];
@@ -41,6 +44,7 @@ interface OverviewViewProps {
   expenses: Expense[];
   activeRole?: WorkspaceRoleType;
   onNavigate: (section: NavSection) => void;
+  onOpenCrmTab?: (subTab: 'pipeline' | 'clients' | 'sheet' | 'leads') => void;
   onQuickApproveTask?: (taskId: string) => void;
   onQuickMarkInvoicePaid?: (invoiceId: string) => void;
 }
@@ -49,6 +53,7 @@ export function OverviewView({
   currency,
   clients,
   deals,
+  leadContacts = [],
   campaigns,
   tasks,
   teamMembers,
@@ -57,6 +62,7 @@ export function OverviewView({
   expenses,
   activeRole = 'owner',
   onNavigate,
+  onOpenCrmTab,
   onQuickApproveTask,
   onQuickMarkInvoicePaid,
 }: OverviewViewProps) {
@@ -142,33 +148,45 @@ export function OverviewView({
     [scopedInvoices],
   );
 
+  const funnelStats = useMemo(() => {
+    const activeLeads = leadContacts.filter((l) => l.status !== 'not_interested');
+    const leadSheetValue = activeLeads.reduce((sum, l) => sum + (l.estimatedValue || 0), 0);
+    const openDealsCount = deals.filter((d) => d.stage !== 'won' && d.stage !== 'lost').length;
+    return {
+      leadSheetTotal: leadContacts.length,
+      leadSheetValue,
+      openDealsCount,
+      activeClients: summary.activeClientCount,
+    };
+  }, [leadContacts, deals, summary.activeClientCount]);
+
   const kpis = [
     {
       label: 'Monthly Retainer MRR',
       value: formatCurrency(summary.activeRetainerMRR, currency),
       detail: `${summary.activeClientCount} active & onboarding accounts`,
-      accent: 'bg-[var(--studio-pop)] text-[#14121E]',
+      accentText: 'text-[#0F766E]',
       tag: 'Recurring',
     },
     {
       label: 'Weighted Sales Pipeline',
       value: formatCurrency(summary.weightedPipelineValue, currency),
       detail: `${formatCurrency(summary.totalPipelineValue, currency)} total open value`,
-      accent: 'bg-[var(--studio-accent)] text-white',
+      accentText: 'text-[var(--studio-accent)]',
       tag: 'Forecast',
     },
     {
       label: 'Blended Media ROAS',
       value: `${summary.blendedROAS.toFixed(2)}x`,
       detail: `${formatCurrency(summary.totalMediaSpend, currency)} spent of ${formatCurrency(summary.totalMediaBudget, currency)}`,
-      accent: 'bg-[var(--studio-teal)] text-white',
+      accentText: 'text-[var(--studio-teal)]',
       tag: 'Performance',
     },
     {
       label: 'Outstanding Receivables',
       value: formatCurrency(summary.outstandingReceivables, currency),
       detail: `${formatCurrency(summary.collectedAgencyRevenue, currency)} collected fees`,
-      accent: 'bg-[var(--studio-coral)] text-white',
+      accentText: 'text-[var(--studio-coral)]',
       tag: 'Cashflow',
     },
     {
@@ -177,14 +195,14 @@ export function OverviewView({
       detail: hideMargins
         ? 'Hidden in Creative & Media role preview'
         : `Delivery cost ${formatCurrency(summary.totalLaborCost + summary.totalAgencyExpenses, currency)}`,
-      accent: 'bg-[#14121E] text-[var(--studio-pop)]',
+      accentText: 'text-[#14121E]',
       tag: 'Profitability',
     },
     {
       label: 'Team Billable Utilization',
       value: `${summary.avgTeamUtilizationPct.toFixed(1)}%`,
       detail: `${teamMembers.length} staff & contractors tracked`,
-      accent: 'bg-[#FDE047] text-[#14121E]',
+      accentText: 'text-[#B45309]',
       tag: 'Capacity',
     },
   ];
@@ -261,9 +279,7 @@ export function OverviewView({
                 <span className="text-xs font-bold uppercase tracking-wider text-[#58546B]">
                   {kpi.label}
                 </span>
-                <span
-                  className={`rounded-md border border-[#14121E] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider ${kpi.accent}`}
-                >
+                <span className={`text-[11px] font-extrabold uppercase tracking-wider ${kpi.accentText}`}>
                   {kpi.tag}
                 </span>
               </div>
@@ -273,6 +289,82 @@ export function OverviewView({
               <span className="text-xs font-medium text-[#58546B] mt-1.5">{kpi.detail}</span>
             </div>
           ))}
+        </div>
+      </section>
+
+      {/* Lead-to-Retainer Funnel Snapshot */}
+      <section aria-label="Lead to retainer funnel" className="studio-card-sm p-4 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="grid grid-cols-3 gap-3 sm:gap-6 flex-1">
+            <button
+              type="button"
+              onClick={() => (onOpenCrmTab ? onOpenCrmTab('sheet') : onNavigate('crm'))}
+              className="text-left group"
+            >
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#58546B] group-hover:text-[var(--studio-accent)] transition">
+                Lead Sheet
+              </div>
+              <div className="font-mono text-xl sm:text-2xl font-extrabold tabular-nums text-[#14121E] mt-0.5">
+                {funnelStats.leadSheetTotal}
+              </div>
+              <div className="text-[11px] font-medium text-[#58546B] truncate">
+                {funnelStats.leadSheetValue > 0
+                  ? `${formatCurrencyCompact(funnelStats.leadSheetValue, currency)} est.`
+                  : 'Partner & team leads'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => (onOpenCrmTab ? onOpenCrmTab('pipeline') : onNavigate('crm'))}
+              className="text-left border-l-2 border-[#14121E]/15 pl-3 sm:pl-5 group"
+            >
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#58546B] group-hover:text-[var(--studio-accent)] transition">
+                Open Pipeline
+              </div>
+              <div className="font-mono text-xl sm:text-2xl font-extrabold tabular-nums text-[var(--studio-accent)] mt-0.5">
+                {funnelStats.openDealsCount}
+              </div>
+              <div className="text-[11px] font-medium text-[#58546B] truncate">
+                {formatCurrencyCompact(summary.totalPipelineValue, currency)} active deals
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => (onOpenCrmTab ? onOpenCrmTab('clients') : onNavigate('crm'))}
+              className="text-left border-l-2 border-[#14121E]/15 pl-3 sm:pl-5 group"
+            >
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#58546B] group-hover:text-[var(--studio-accent)] transition">
+                Active Clients
+              </div>
+              <div className="font-mono text-xl sm:text-2xl font-extrabold tabular-nums text-[#0D9488] mt-0.5">
+                {funnelStats.activeClients}
+              </div>
+              <div className="text-[11px] font-medium text-[#58546B] truncate">
+                {formatCurrencyCompact(summary.activeRetainerMRR, currency)}/mo MRR
+              </div>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => (onOpenCrmTab ? onOpenCrmTab('sheet') : onNavigate('crm'))}
+              className="studio-btn-pop px-3 py-1.5 text-xs"
+            >
+              <Table2 className="w-3.5 h-3.5" />
+              Open Lead Sheet
+            </button>
+            <button
+              type="button"
+              onClick={() => (onOpenCrmTab ? onOpenCrmTab('leads') : onNavigate('crm'))}
+              className="studio-btn-outline px-3 py-1.5 text-xs"
+            >
+              <MapPin className="w-3.5 h-3.5 text-[#FF5C35]" />
+              Find Area Leads
+            </button>
+          </div>
         </div>
       </section>
 
@@ -308,8 +400,18 @@ export function OverviewView({
             </span>
           </div>
           {profitability.length === 0 ? (
-            <div className="h-64 flex items-center justify-center text-sm text-[#58546B]">
-              Add client accounts and time entries to view profitability trends.
+            <div className="h-64 flex flex-col items-center justify-center text-center gap-3 px-4">
+              <p className="text-sm font-medium text-[#58546B]">
+                Add client accounts and time entries to track retainer margins.
+              </p>
+              <button
+                type="button"
+                onClick={() => (onOpenCrmTab ? onOpenCrmTab('clients') : onNavigate('crm'))}
+                className="studio-btn-primary px-3.5 py-1.5 text-xs"
+              >
+                Add First Client
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           ) : (
             <div className="h-64 w-full">
@@ -328,7 +430,7 @@ export function OverviewView({
                     tick={{ fontSize: 11, fill: '#58546B', fontFamily: 'JetBrains Mono' }}
                     axisLine={false}
                     tickLine={false}
-                    tickFormatter={(v) => `$${Math.round(Number(v) / 1000)}k`}
+                    tickFormatter={(v) => formatCurrencyCompact(Number(v), currency)}
                   />
                   <Tooltip
                     formatter={(val) => formatCurrency(Number(val), currency)}
@@ -386,8 +488,18 @@ export function OverviewView({
             )}
           </div>
           {channelChartData.length === 0 ? (
-            <div className="h-64 flex items-center justify-center text-sm text-[#58546B]">
-              No active campaigns recorded yet.
+            <div className="h-64 flex flex-col items-center justify-center text-center gap-3 px-4">
+              <p className="text-sm font-medium text-[#58546B]">
+                No active campaigns recorded yet. Launch a campaign to monitor ROAS.
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('campaigns')}
+                className="studio-btn-outline px-3.5 py-1.5 text-xs"
+              >
+                Open Marketing
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           ) : (
             <div className="h-64 w-full">
@@ -408,7 +520,7 @@ export function OverviewView({
                     tick={{ fontSize: 11, fill: '#58546B', fontFamily: 'JetBrains Mono' }}
                     axisLine={false}
                     tickLine={false}
-                    tickFormatter={(v) => `$${Math.round(Number(v) / 1000)}k`}
+                    tickFormatter={(v) => formatCurrencyCompact(Number(v), currency)}
                   />
                   <Tooltip
                     formatter={(val) => formatCurrency(Number(val), currency)}

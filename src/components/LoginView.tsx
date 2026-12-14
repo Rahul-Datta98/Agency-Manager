@@ -2,9 +2,11 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  CalendarDays,
   CheckCircle2,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   KeyRound,
   Lock,
   Mail,
@@ -252,41 +254,60 @@ export function LoginView({
       </div>
 
       {/* Main Centered Login Card */}
-      <div className="max-w-5xl w-full mx-auto my-6 sm:my-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+      <div className="max-w-5xl w-full mx-auto my-5 sm:my-10 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
         {/* Left Brand & Security Showcase */}
-        <div className="lg:col-span-6 space-y-5">
-          <div className="inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-[#14121E] shadow-[3px_3px_0_#14121E]">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            Hardened Workspace Access
+        <div className="lg:col-span-6 space-y-4 sm:space-y-5">
+          <div className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.12em] text-[#6D28D9]">
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span>Hardened Workspace Access · Live Firebase Sync</span>
           </div>
 
-          <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-[#14121E] leading-[1.05]">
+          <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-[#14121E] leading-[1.04]">
             Desi Muchads <span className="text-[#6D28D9]">Command OS</span>
           </h1>
 
           <p className="text-sm sm:text-base text-[#5B586B] max-w-lg leading-relaxed">
-            Run CRM, quotations, INR (₹) accounting, creative projects, timesheets, and live
-            client portals in one real-time Firebase workspace — installable on iPhone, iPad,
-            Android, and desktop.
+            Run CRM, Google-Sheets lead tracking, free GPS local lead search, Studio Calendar,
+            INR (₹) accounting, recurring expenses, and client portals in one real-time workspace.
           </p>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          <div className="hidden sm:grid grid-cols-2 gap-3 pt-1">
             <div className="studio-card-sm p-3.5 bg-white">
               <div className="flex items-center gap-2 font-display text-xs font-extrabold text-[#14121E]">
-                <Lock className="w-4 h-4 text-[#6D28D9]" />
-                Section-Level Access
+                <Lock className="w-4 h-4 text-[#6D28D9] shrink-0" />
+                15-Module Access Control
               </div>
-              <p className="text-xs text-[#5B586B] mt-1">
-                Admin grants each team email exact module access across all 14 ERP sections.
+              <p className="text-xs text-[#5B586B] mt-1 leading-relaxed">
+                Admin grants each team email exact module access across all 15 agency sections.
               </p>
             </div>
 
             <div className="studio-card-sm p-3.5 bg-white">
               <div className="flex items-center gap-2 font-display text-xs font-extrabold text-[#14121E]">
-                <ShieldCheck className="w-4 h-4 text-[#0D9488]" />
+                <FileSpreadsheet className="w-4 h-4 text-[#FF5C35] shrink-0" />
+                Lead Sheet &amp; Area Search
+              </div>
+              <p className="text-xs text-[#5B586B] mt-1 leading-relaxed">
+                Track partner leads in a live sheet and discover local cafes &amp; shops via GPS.
+              </p>
+            </div>
+
+            <div className="studio-card-sm p-3.5 bg-white">
+              <div className="flex items-center gap-2 font-display text-xs font-extrabold text-[#14121E]">
+                <CalendarDays className="w-4 h-4 text-[#0D9488] shrink-0" />
+                Studio Calendar &amp; INR P&amp;L
+              </div>
+              <p className="text-xs text-[#5B586B] mt-1 leading-relaxed">
+                Schedule posts, shoots, GST invoices, and monthly recurring SaaS &amp; retainer payouts.
+              </p>
+            </div>
+
+            <div className="studio-card-sm p-3.5 bg-white">
+              <div className="flex items-center gap-2 font-display text-xs font-extrabold text-[#14121E]">
+                <ShieldCheck className="w-4 h-4 text-[#14121E] shrink-0" />
                 Brute-Force &amp; Breach Shield
               </div>
-              <p className="text-xs text-[#5B586B] mt-1">
+              <p className="text-xs text-[#5B586B] mt-1 leading-relaxed">
                 Server-side scrypt hashing, rate-limit lockout, signed tokens &amp; Firestore RBAC.
               </p>
             </div>
@@ -534,8 +555,8 @@ export function LoginView({
                         ? 'First-Run Admin Security Setup'
                         : 'Desi Muchads Admin Vault'}
                     </span>
-                    <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md border border-[#14121E] bg-[#D7FF40] text-[#14121E]">
-                      Rate-Limited
+                    <span className="text-[11px] font-bold text-[#0F766E]">
+                      {authStatus?.rateLimitMaxAttempts ?? 5}-Attempt Shield
                     </span>
                   </div>
                   <p className="text-xs text-[#5B586B] mt-1">

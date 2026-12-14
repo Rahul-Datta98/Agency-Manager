@@ -11,15 +11,19 @@ import {
   Globe,
   KanbanSquare,
   LifeBuoy,
+  MapPin,
   Megaphone,
   MessageSquare,
   Palette,
   Pencil,
+  PhoneCall,
   Receipt,
+  Repeat,
   Search,
   Settings,
   ShieldCheck,
   Sparkles,
+  Table2,
   Target,
   Users,
   Zap,
@@ -30,11 +34,13 @@ import { formatCurrency } from '../utils/erpCalculations';
 import { DESI_MUCHADS_LOGO } from './LoginView';
 
 export type StudioThemeId = 'pop' | 'acid' | 'sunset';
+type AppCategory = 'all' | 'growth' | 'delivery' | 'finance_ops';
 
 interface AppTile {
   id: NavSection;
   label: string;
   subtitle: string;
+  category: Exclude<AppCategory, 'all'>;
   icon: React.ComponentType<{ className?: string }>;
   iconBoxClass: string;
   badgeCount?: number;
@@ -47,10 +53,13 @@ interface OdooHomeViewProps {
   counts: {
     openActivities: number;
     openDeals: number;
+    leadSheetCount?: number;
+    leadFollowUpsDue?: number;
     draftQuotes: number;
     activeCampaigns: number;
     pendingReviews: number;
     overdueInvoices: number;
+    recurringDueCount?: number;
     pendingLeaves: number;
     openTickets: number;
     knowledgeDocs: number;
@@ -64,12 +73,20 @@ interface OdooHomeViewProps {
   allowedSections?: Set<NavSection>;
   canOpenAdmin?: boolean;
   onOpenApp: (section: NavSection) => void;
+  onOpenCrmTab?: (subTab: 'pipeline' | 'clients' | 'sheet' | 'leads') => void;
 }
 
 const THEME_OPTIONS: { id: StudioThemeId; label: string; swatch: string }[] = [
   { id: 'pop', label: 'Pop Studio', swatch: 'bg-[#7C3AED]' },
   { id: 'acid', label: 'Acid Ink', swatch: 'bg-[#0F766E]' },
   { id: 'sunset', label: 'Sunset', swatch: 'bg-[#E11D48]' },
+];
+
+const CATEGORY_TABS: { id: AppCategory; label: string }[] = [
+  { id: 'all', label: 'All Apps' },
+  { id: 'growth', label: 'Growth & CRM' },
+  { id: 'delivery', label: 'Delivery & Studio' },
+  { id: 'finance_ops', label: 'Finance & Ops' },
 ];
 
 export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
@@ -85,10 +102,15 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   allowedSections,
   canOpenAdmin = false,
   onOpenApp,
+  onOpenCrmTab,
 }) => {
   const [query, setQuery] = useState('');
+  const [activeCategory, setActiveCategory] = useState<AppCategory>('all');
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState(String(mrrGoal));
+
+  const crmTotalBadge = counts.openDeals + (counts.leadSheetCount ?? 0);
+  const financeAlertBadge = counts.overdueInvoices + (counts.recurringDueCount ?? 0);
 
   const apps: AppTile[] = useMemo(
     () => [
@@ -96,6 +118,7 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
         id: 'copilot',
         label: 'AI Copilot',
         subtitle: 'Proposals, Reports & Briefs',
+        category: 'growth',
         icon: Sparkles,
         iconBoxClass: 'bg-gradient-to-br from-[#7C3AED] to-[#FF5C35] text-[#D7FF40]',
       },
@@ -103,37 +126,33 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
         id: 'calendar',
         label: 'Calendar',
         subtitle: 'Events, Posts & Work',
+        category: 'delivery',
         icon: CalendarDays,
         iconBoxClass: 'bg-[#FF5C35] text-white',
         badgeCount: counts.calendarDueCount,
       },
       {
-        id: 'discuss',
-        label: 'Discuss',
-        subtitle: 'Channels & Chatter',
-        icon: MessageSquare,
-        iconBoxClass: 'bg-[#F97316] text-white',
-        badgeCount: counts.openActivities,
+        id: 'crm',
+        label: 'CRM',
+        subtitle: 'Pipeline, Lead Sheet & GPS',
+        category: 'growth',
+        icon: Briefcase,
+        iconBoxClass: 'bg-[#C8FF2E] text-[#14121E]',
+        badgeCount: crmTotalBadge,
       },
       {
         id: 'overview',
         label: 'Dashboards',
         subtitle: 'Executive BI & KPIs',
+        category: 'finance_ops',
         icon: BarChart3,
         iconBoxClass: 'bg-[#7C3AED] text-white',
-      },
-      {
-        id: 'crm',
-        label: 'CRM',
-        subtitle: 'Drag & Drop Pipeline',
-        icon: Briefcase,
-        iconBoxClass: 'bg-[#C8FF2E] text-[#14121E]',
-        badgeCount: counts.openDeals,
       },
       {
         id: 'sales',
         label: 'Sales',
         subtitle: 'Quotes & Proposals',
+        category: 'growth',
         icon: FileSpreadsheet,
         iconBoxClass: 'bg-[#2563EB] text-white',
         badgeCount: counts.draftQuotes,
@@ -142,6 +161,7 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
         id: 'campaigns',
         label: 'Marketing',
         subtitle: 'Media, UTMs & Ads',
+        category: 'growth',
         icon: Megaphone,
         iconBoxClass: 'bg-[#F59E0B] text-[#14121E]',
         badgeCount: counts.activeCampaigns,
@@ -150,29 +170,42 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
         id: 'deliverables',
         label: 'Projects',
         subtitle: 'Kanban, Gantt & .ics',
+        category: 'delivery',
         icon: KanbanSquare,
         iconBoxClass: 'bg-[#0D9488] text-white',
         badgeCount: counts.pendingReviews,
       },
       {
+        id: 'finance',
+        label: 'Accounting',
+        subtitle: 'INR Billing, P&L & Recurring',
+        category: 'finance_ops',
+        icon: Receipt,
+        iconBoxClass: 'bg-[#9333EA] text-white',
+        badgeCount: financeAlertBadge,
+      },
+      {
+        id: 'discuss',
+        label: 'Discuss',
+        subtitle: 'Channels & Chatter',
+        category: 'delivery',
+        icon: MessageSquare,
+        iconBoxClass: 'bg-[#F97316] text-white',
+        badgeCount: counts.openActivities,
+      },
+      {
         id: 'time',
         label: 'Timesheets',
         subtitle: 'Live Timer & Logs',
+        category: 'delivery',
         icon: Clock,
         iconBoxClass: 'bg-[#0284C7] text-white',
-      },
-      {
-        id: 'finance',
-        label: 'Accounting',
-        subtitle: 'Forecast, P&L & Billing',
-        icon: Receipt,
-        iconBoxClass: 'bg-[#9333EA] text-white',
-        badgeCount: counts.overdueInvoices,
       },
       {
         id: 'hr',
         label: 'Employees',
         subtitle: 'Roles, Roster & Leave',
+        category: 'finance_ops',
         icon: Users,
         iconBoxClass: 'bg-[#10B981] text-[#14121E]',
         badgeCount: counts.pendingLeaves,
@@ -181,6 +214,7 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
         id: 'helpdesk',
         label: 'Helpdesk',
         subtitle: 'Revisions & SLA',
+        category: 'delivery',
         icon: LifeBuoy,
         iconBoxClass: 'bg-[#E11D48] text-white',
         badgeCount: counts.openTickets,
@@ -189,6 +223,7 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
         id: 'knowledge',
         label: 'Knowledge',
         subtitle: 'Agency SOPs & Wiki',
+        category: 'delivery',
         icon: BookOpen,
         iconBoxClass: 'bg-[#FDE047] text-[#14121E]',
         badgeCount: counts.knowledgeDocs,
@@ -197,13 +232,15 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
         id: 'portal',
         label: 'Client Portal',
         subtitle: 'Shareable Reports',
+        category: 'growth',
         icon: Globe,
         iconBoxClass: 'bg-[#4F46E5] text-white',
       },
       {
         id: 'settings',
         label: 'Settings',
-        subtitle: 'PWA, Calendar & Quota',
+        subtitle: 'Backup, PWA & Sync',
+        category: 'finance_ops',
         icon: Settings,
         iconBoxClass: 'bg-[#14121E] text-white',
       },
@@ -213,13 +250,14 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               id: 'admin' as NavSection,
               label: 'Admin Panel',
               subtitle: 'Sections, Security & Audit',
+              category: 'finance_ops' as const,
               icon: ShieldCheck,
               iconBoxClass: 'bg-[#14121E] text-[#D7FF40]',
             },
           ]
         : []),
     ],
-    [counts, canOpenAdmin],
+    [counts, canOpenAdmin, crmTotalBadge, financeAlertBadge],
   );
 
   const visibleApps = useMemo(() => {
@@ -234,11 +272,12 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
 
   const filteredApps = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return visibleApps;
-    return visibleApps.filter(
-      (a) => a.label.toLowerCase().includes(q) || a.subtitle.toLowerCase().includes(q),
-    );
-  }, [visibleApps, query]);
+    return visibleApps.filter((a) => {
+      if (activeCategory !== 'all' && a.category !== activeCategory) return false;
+      if (!q) return true;
+      return a.label.toLowerCase().includes(q) || a.subtitle.toLowerCase().includes(q);
+    });
+  }, [visibleApps, query, activeCategory]);
 
   const goalPct = mrrGoal > 0 ? Math.min(100, Math.round((summary.activeRetainerMRR / mrrGoal) * 100)) : 0;
 
@@ -252,10 +291,62 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
     setEditingGoal(false);
   };
 
+  const canSee = (sec: NavSection) => !allowedSections || allowedSections.has(sec);
+
+  const dailyFocusItems = [
+    canSee('calendar') && {
+      key: 'cal',
+      label: 'Schedule',
+      value: counts.calendarDueCount ?? 0,
+      hint: (counts.calendarDueCount ?? 0) > 0 ? 'Due today' : 'All clear',
+      icon: CalendarDays,
+      accent: 'text-[#FF5C35]',
+      onClick: () => onOpenApp('calendar'),
+    },
+    canSee('crm') && {
+      key: 'leads',
+      label: 'Follow-Ups',
+      value: counts.leadFollowUpsDue ?? 0,
+      hint:
+        (counts.leadFollowUpsDue ?? 0) > 0
+          ? 'Due in sheet'
+          : `${counts.leadSheetCount ?? 0} in sheet`,
+      icon: PhoneCall,
+      accent: 'text-[#7C3AED]',
+      onClick: () => (onOpenCrmTab ? onOpenCrmTab('sheet') : onOpenApp('crm')),
+    },
+    canSee('finance') && {
+      key: 'recurring',
+      label: 'Recurring',
+      value: counts.recurringDueCount ?? 0,
+      hint: (counts.recurringDueCount ?? 0) > 0 ? 'Ready to post' : 'Up to date',
+      icon: Repeat,
+      accent: 'text-[#0D9488]',
+      onClick: () => onOpenApp('finance'),
+    },
+    canSee('deliverables') && {
+      key: 'reviews',
+      label: 'Reviews',
+      value: counts.pendingReviews,
+      hint: counts.pendingReviews > 0 ? 'Pending sign-off' : 'All clear',
+      icon: KanbanSquare,
+      accent: 'text-[#2563EB]',
+      onClick: () => onOpenApp('deliverables'),
+    },
+  ].filter(Boolean) as {
+    key: string;
+    label: string;
+    value: number;
+    hint: string;
+    icon: React.ComponentType<{ className?: string }>;
+    accent: string;
+    onClick: () => void;
+  }[];
+
   return (
-    <div className="min-h-[calc(100vh-56px)] studio-grid-bg px-3 pt-4 pb-24 sm:px-8 sm:py-8 md:pb-12">
-      <div className="mx-auto max-w-6xl space-y-5 sm:space-y-6">
-        {/* Funky Editorial Agency Studio Masthead */}
+    <div className="min-h-[calc(100vh-56px)] studio-grid-bg px-3 pt-4 pb-24 sm:px-8 sm:py-7 md:pb-12">
+      <div className="mx-auto max-w-6xl space-y-5">
+        {/* Editorial Agency Studio Masthead */}
         <section className="studio-card overflow-hidden">
           <div className="grid grid-cols-1 lg:grid-cols-12">
             {/* Left Identity + Monthly MRR Goal */}
@@ -270,19 +361,23 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
                     />
                   </div>
                   <div>
-                    <div className="inline-flex items-center gap-1.5 rounded-md border-2 border-[#14121E] bg-[var(--studio-pop)] px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]">
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-[0.12em] text-[var(--studio-accent)]">
                       <Sparkles className="h-3.5 w-3.5" />
-                      Creative Agency OS · {currency}
+                      Creative Agency OS · {currency} · Firebase Live
                     </div>
-                    <h1 className="mt-2 font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#14121E]">
+                    <h1 className="mt-1 font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#14121E]">
                       {agencyName}
                     </h1>
-                    <p className="mt-1 text-sm text-[#58546B]">
-                      {visibleApps.length} connected studio apps · Firebase Live Sync. Press{' '}
-                      <kbd className="rounded border-2 border-[#14121E] bg-[var(--studio-canvas)] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#14121E]">
-                        Ctrl+K
-                      </kbd>{' '}
-                      to jump anywhere.
+                    <p className="mt-1 text-xs sm:text-sm text-[#58546B]">
+                      {visibleApps.length} connected studio apps.{' '}
+                      <span className="hidden sm:inline">
+                        Press{' '}
+                        <kbd className="rounded border border-[#14121E] bg-[var(--studio-canvas)] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#14121E]">
+                          Ctrl+K
+                        </kbd>{' '}
+                        to search records &amp; jump anywhere.
+                      </span>
+                      <span className="sm:hidden">Tap search above to jump anywhere.</span>
                     </p>
                   </div>
                 </div>
@@ -322,7 +417,7 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
                     <Target className="h-4 w-4 text-[var(--studio-accent)]" />
                     Monthly MRR Goal
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2.5">
                     {editingGoal ? (
                       <div className="flex items-center gap-1.5">
                         <input
@@ -360,12 +455,12 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
                         <Pencil className="h-3 w-3 text-[#58546B]" />
                       </button>
                     )}
-                    <span className="rounded-md border-2 border-[#14121E] bg-[var(--studio-pop)] px-2 py-0.5 font-mono text-xs font-extrabold tabular-nums text-[#14121E]">
+                    <span className="font-mono text-xs font-extrabold tabular-nums text-[var(--studio-accent)]">
                       {goalPct}%
                     </span>
                   </div>
                 </div>
-                <div className="mt-2.5 h-3.5 w-full overflow-hidden rounded-full border-2 border-[#14121E] bg-white">
+                <div className="mt-2.5 h-3 w-full overflow-hidden rounded-full border-2 border-[#14121E] bg-white">
                   <div
                     className="h-full bg-[var(--studio-accent)] transition-all duration-300"
                     style={{ width: `${goalPct}%` }}
@@ -449,88 +544,146 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
           </div>
         </section>
 
-        {/* Quick-Launch Bar + App Filter */}
+        {/* Today's Studio Action Brief */}
+        {dailyFocusItems.length > 0 && (
+          <section aria-label="Today's agency priorities" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {dailyFocusItems.map((item) => {
+              const Icon = item.icon;
+              const hasAttention = item.value > 0;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={item.onClick}
+                  className="group studio-card-sm p-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:bg-[var(--studio-soft)] flex flex-col justify-between gap-1.5"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#58546B] min-w-0">
+                      <Icon className={`h-3.5 w-3.5 shrink-0 ${item.accent}`} />
+                      <span className="truncate">{item.label}</span>
+                    </div>
+                    <ArrowUpRight className="h-3.5 w-3.5 text-[#58546B] group-hover:text-[#14121E] shrink-0 transition" />
+                  </div>
+                  <div className="flex items-baseline gap-2 min-w-0">
+                    <span
+                      className={`font-mono text-xl font-extrabold tabular-nums shrink-0 ${
+                        hasAttention ? 'text-[#14121E]' : 'text-[#58546B]'
+                      }`}
+                    >
+                      {item.value}
+                    </span>
+                    <span className="text-[11px] font-medium text-[#58546B] truncate">
+                      {item.hint}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </section>
+        )}
+
+        {/* Quick-Launch Shortcuts */}
+        <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto no-scrollbar pb-1 sm:pb-0">
+          <span className="inline-flex items-center gap-1 text-xs font-extrabold uppercase tracking-wider text-[#58546B] mr-1 shrink-0">
+            <Zap className="h-3.5 w-3.5 text-[var(--studio-coral)]" />
+            Quick Launch:
+          </span>
+          {canSee('copilot') && (
+            <button
+              type="button"
+              onClick={() => onOpenApp('copilot')}
+              className="studio-btn-primary px-3 py-1.5 text-xs shrink-0"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#D7FF40]" />
+              AI Copilot
+            </button>
+          )}
+          {canSee('crm') && (
+            <button
+              type="button"
+              onClick={() => (onOpenCrmTab ? onOpenCrmTab('sheet') : onOpenApp('crm'))}
+              className="studio-btn-pop px-3 py-1.5 text-xs shrink-0"
+            >
+              <Table2 className="h-3.5 w-3.5" />
+              Lead Sheet
+            </button>
+          )}
+          {canSee('crm') && (
+            <button
+              type="button"
+              onClick={() => (onOpenCrmTab ? onOpenCrmTab('leads') : onOpenApp('crm'))}
+              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
+            >
+              <MapPin className="h-3.5 w-3.5 text-[#FF5C35]" />
+              Area Leads (GPS)
+            </button>
+          )}
+          {canSee('calendar') && (
+            <button
+              type="button"
+              onClick={() => onOpenApp('calendar')}
+              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
+            >
+              <CalendarDays className="h-3.5 w-3.5 text-[#7C3AED]" />
+              Calendar
+            </button>
+          )}
+          {canSee('overview') && (
+            <button
+              type="button"
+              onClick={() => onOpenApp('overview')}
+              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
+            >
+              Executive BI
+            </button>
+          )}
+          {canSee('finance') && (
+            <button
+              type="button"
+              onClick={() => onOpenApp('finance')}
+              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
+            >
+              INR Accounting
+            </button>
+          )}
+          {canOpenAdmin && (
+            <button
+              type="button"
+              onClick={() => onOpenApp('admin')}
+              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-[#6D3BFF]" />
+              Admin Panel
+            </button>
+          )}
+        </div>
+
+        {/* Category Filter Tabs + Search */}
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto no-scrollbar pb-1 sm:pb-0">
-            <span className="inline-flex items-center gap-1 text-xs font-extrabold uppercase tracking-wider text-[#58546B] mr-1 shrink-0">
-              <Zap className="h-3.5 w-3.5 text-[var(--studio-coral)]" />
-              Jump:
-            </span>
-            {(!allowedSections || allowedSections.has('copilot')) && (
-              <button
-                type="button"
-                onClick={() => onOpenApp('copilot')}
-                className="studio-btn-primary px-3 py-1.5 text-xs shrink-0"
-              >
-                <Sparkles className="h-3.5 w-3.5 text-[#D7FF40]" />
-                AI Copilot
-              </button>
-            )}
-            {(!allowedSections || allowedSections.has('calendar')) && (
-              <button
-                type="button"
-                onClick={() => onOpenApp('calendar')}
-                className="studio-btn-pop px-3 py-1.5 text-xs shrink-0"
-              >
-                <CalendarDays className="h-3.5 w-3.5" />
-                Calendar
-              </button>
-            )}
-            {(!allowedSections || allowedSections.has('overview')) && (
-              <button
-                type="button"
-                onClick={() => onOpenApp('overview')}
-                className="studio-btn-pop px-3 py-1.5 text-xs shrink-0"
-              >
-                Executive BI
-              </button>
-            )}
-            {(!allowedSections || allowedSections.has('crm')) && (
-              <button
-                type="button"
-                onClick={() => onOpenApp('crm')}
-                className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
-              >
-                Pipeline Board
-              </button>
-            )}
-            {(!allowedSections || allowedSections.has('sales')) && (
-              <button
-                type="button"
-                onClick={() => onOpenApp('sales')}
-                className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
-              >
-                Proposals &amp; Quotes
-              </button>
-            )}
-            {(!allowedSections || allowedSections.has('time')) && (
-              <button
-                type="button"
-                onClick={() => onOpenApp('time')}
-                className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
-              >
-                Live Timer
-              </button>
-            )}
-            {(!allowedSections || allowedSections.has('portal')) && (
-              <button
-                type="button"
-                onClick={() => onOpenApp('portal')}
-                className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
-              >
-                Client Portal
-              </button>
-            )}
-            {canOpenAdmin && (
-              <button
-                type="button"
-                onClick={() => onOpenApp('admin')}
-                className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-[#6D3BFF]" />
-                Admin Panel
-              </button>
-            )}
+          <div
+            role="tablist"
+            aria-label="Filter studio apps by category"
+            className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-white p-1 overflow-x-auto no-scrollbar max-w-full"
+          >
+            {CATEGORY_TABS.map((tab) => {
+              const active = activeCategory === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveCategory(tab.id)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-extrabold transition whitespace-nowrap ${
+                    active
+                      ? 'bg-[#14121E] text-[#D7FF40]'
+                      : 'text-[#14121E] hover:bg-[var(--studio-canvas)]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
           </div>
 
           <div className="relative w-full md:w-72">
@@ -546,7 +699,7 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
           </div>
         </div>
 
-        {/* Funky Tactile App Studio Grid */}
+        {/* Tactile App Studio Grid */}
         <div className="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
           {filteredApps.map((app) => {
             const Icon = app.icon;
@@ -581,8 +734,20 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
         </div>
 
         {filteredApps.length === 0 && (
-          <div className="studio-card p-10 text-center text-sm font-medium text-[#58546B]">
-            No studio apps match &ldquo;{query}&rdquo;.
+          <div className="studio-card p-10 text-center space-y-2">
+            <p className="text-sm font-bold text-[#14121E]">
+              No studio apps match &ldquo;{query}&rdquo;.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                setActiveCategory('all');
+              }}
+              className="studio-btn-outline px-3 py-1.5 text-xs"
+            >
+              Show All Apps
+            </button>
           </div>
         )}
       </div>

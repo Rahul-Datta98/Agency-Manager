@@ -471,6 +471,7 @@ interface SettingsViewProps {
   onCreateWorkspaceRole?: (input: Omit<import('../types/erp').WorkspaceRole, 'id' | 'ownerId'>) => void;
   onUpdateWorkspaceRole?: (id: string, patch: Partial<import('../types/erp').WorkspaceRole>) => void;
   onDeleteWorkspaceRole?: (id: string) => void;
+  fullDataset?: import('../data/demoSeed').ErpDataset;
   clearingData?: boolean;
 }
 
@@ -506,6 +507,7 @@ export function SettingsView({
   onCreateWorkspaceRole,
   onUpdateWorkspaceRole,
   onDeleteWorkspaceRole,
+  fullDataset,
   clearingData = false,
 }: SettingsViewProps) {
   const [agencyName, setAgencyName] = useState(profile.agencyName);
@@ -629,12 +631,34 @@ export function SettingsView({
       })}`,
     );
 
-  const exportFullJsonBackup = () =>
+  const exportFullJsonBackup = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const payload = fullDataset
+      ? {
+          exportedAt: new Date().toISOString(),
+          brand: profile.agencyName,
+          version: '2.0',
+          ...fullDataset,
+        }
+      : {
+          exportedAt: new Date().toISOString(),
+          profile,
+          clients,
+          deals,
+          campaigns,
+          tasks,
+          leaveRequests,
+          timeEntries,
+          invoices,
+          expenses,
+          workspaceRoles,
+        };
     downloadExport(
-      'agency-erp-backup.json',
-      JSON.stringify({ profile, clients, campaigns, timeEntries, invoices, expenses }, null, 2),
+      `desi-muchads-backup-${today}.json`,
+      JSON.stringify(payload, null, 2),
       'application/json',
     );
+  };
 
   const readPct = Math.min(100, Math.round((quota.reads / 50000) * 10000) / 100);
   const writePct = Math.min(100, Math.round((quota.writes / 20000) * 10000) / 100);
@@ -1006,18 +1030,22 @@ export function SettingsView({
               <div className="flex items-center gap-2">
                 <Cloud className="w-5 h-5 text-[#7C3AED]" />
                 <h2 className="font-display text-lg font-extrabold text-[#14121E]">
-                  Firebase Cloud Sync ($0/mo)
+                  Firebase Cloud Sync (Free Tier)
                 </h2>
               </div>
-              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-md border-2 border-[#14121E] bg-[#D7FF40] text-[#14121E]">
-                {isAuthenticated ? 'Cloud Synced' : 'Local Only'}
+              <span
+                className={`text-xs font-extrabold uppercase tracking-wider ${
+                  isAuthenticated ? 'text-[#0F766E]' : 'text-[#B45309]'
+                }`}
+              >
+                {isAuthenticated ? '● Cloud Synced' : '○ Local Browser'}
               </span>
             </div>
 
             <p className="text-xs text-[#5B586B]">
               {isAuthenticated
-                ? `Signed in as ${userEmail}. All 18 ERP collections, workspace settings, themes, MRR goals, and team permissions are backed to Firebase Firestore.`
-                : 'Currently storing changes in your browser. Connect Google Firebase to back up all 18 ERP collections, settings, and team permissions to the cloud.'}
+                ? `Signed in as ${userEmail}. All 22 Firestore collections — including Lead Sheet, Studio Calendar, Recurring Expenses, settings, and team permissions — are backed to Firebase.`
+                : 'Currently storing changes in your browser. Connect Google Firebase to back up all 22 ERP collections, Lead Sheet, Calendar, Recurring Expenses, and team permissions to the cloud.'}
             </p>
 
             {isAuthenticated && isOwnWorkspace && localPendingCount > 0 && onSyncLocalToCloud && (

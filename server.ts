@@ -20,6 +20,7 @@ import {
   handleRevokeAllSessions,
   handleSecurityAudit,
 } from './api/_lib/securityAuth';
+import { handleLeadSearchRequest } from './api/_lib/leadSearch';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -122,6 +123,14 @@ async function startServer() {
 
   app.post('/api/ai/creative', async (req, res) => {
     const result = await handleCreativeRequest(req.body, req.ip || req.socket.remoteAddress || 'unknown');
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/leads/search', async (req, res) => {
+    const result = await handleLeadSearchRequest(
+      req.body,
+      req.ip || req.socket.remoteAddress || 'unknown',
+    );
     res.status(result.status).json(result.body);
   });
 

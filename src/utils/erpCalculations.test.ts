@@ -781,6 +781,7 @@ test('team access helpers normalize emails, build safe access IDs, invite URLs, 
 
 import {
   formatCurrency,
+  formatCurrencyCompact,
   formatCurrencyExact,
   getDefaultSectionsForRole,
   getEffectiveAllowedSections,
@@ -804,6 +805,14 @@ test('Desi Muchads defaults to INR (₹) with Indian locale grouping and enforce
   assert.ok(formattedExact.includes('₹'));
   assert.ok(formattedExact.includes('1,25,000.50'));
 
+  // Compact chart axis formatting (INR Lakhs/Crores & USD K/M)
+  assert.equal(formatCurrencyCompact(25000, 'INR'), '₹25K');
+  assert.equal(formatCurrencyCompact(150000, 'INR'), '₹1.5L');
+  assert.equal(formatCurrencyCompact(12500000, 'INR'), '₹1.3Cr');
+  assert.equal(formatCurrencyCompact(-45000, 'INR'), '-₹45K');
+  assert.equal(formatCurrencyCompact(25000, 'USD'), '$25K');
+  assert.equal(formatCurrencyCompact(1500000, 'USD'), '$1.5M');
+
   // Granular section access control
   assert.deepEqual(sanitizeAllowedSections(['crm', 'finance', 'crm', 'invalid_xyz' as never]), [
     'crm',
@@ -826,4 +835,72 @@ test('Desi Muchads defaults to INR (₹) with Indian locale grouping and enforce
   assert.equal(isSectionAllowed('admin', adminSections), true);
   assert.equal(isSectionAllowed('finance', adminSections), true);
 });
+
+test('computeAgencyNotifications surfaces overdue Lead Sheet follow-ups and formats Sales Orders in active currency', () => {
+  const notifs = computeAgencyNotifications({
+    clients: [],
+    invoices: [],
+    quotations: [
+      {
+        id: 'q_inr',
+        quoteNumber: 'QT-2026-01',
+        clientName: 'Chai Culture',
+        status: 'confirmed',
+        totalAmount: 150000,
+      },
+    ],
+    tickets: [],
+    leaveRequests: [],
+    timeEntries: [],
+    currency: 'INR',
+    leadContacts: [
+      {
+        id: 'lc_overdue',
+        ownerId: 'u1',
+        businessName: 'Brew House Mumbai',
+        contactPerson: 'Rohan',
+        phone: '+91 98201 11223',
+        email: '',
+        area: 'Bandra',
+        category: 'Cafe',
+        source: 'Referral / Partner',
+        generatedBy: 'Aarav',
+        status: 'follow_up',
+        estimatedValue: 75000,
+        followUpDate: '2020-01-10',
+        website: '',
+        notes: 'Send reel pitch',
+      },
+      {
+        id: 'lc_converted',
+        ownerId: 'u1',
+        businessName: 'Converted Brand',
+        contactPerson: 'Diya',
+        phone: '',
+        email: '',
+        area: 'Delhi',
+        category: 'D2C',
+        source: 'Website Form',
+        generatedBy: 'Aarav',
+        status: 'converted',
+        estimatedValue: 100000,
+        followUpDate: '2020-01-05',
+        website: '',
+        notes: '',
+      },
+    ],
+  });
+
+  const leadNotif = notifs.find((n) => n.id === 'notif_lead_lc_overdue');
+  assert.ok(leadNotif, 'Expected overdue Lead Sheet follow-up alert');
+  assert.equal(leadNotif?.severity, 'critical');
+  assert.equal(leadNotif?.category, 'Lead Sheet');
+  assert.equal(leadNotif?.targetSection, 'crm');
+  assert.equal(leadNotif?.subTab, 'sheet');
+  assert.equal(notifs.some((n) => n.id === 'notif_lead_lc_converted'), false);
+
+  const salesNotif = notifs.find((n) => n.id === 'notif_so_q_inr');
+  assert.ok(salesNotif?.detail.includes('₹'), `Expected ₹ in "${salesNotif?.detail}"`);
+});
+
 

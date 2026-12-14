@@ -11,9 +11,11 @@ import type {
   HelpdeskTicket,
   Invoice,
   KnowledgeDoc,
+  LeadContact,
   LeaveRequest,
   MediaPlanRow,
   Quotation,
+  RecurringExpense,
   TeamMember,
   TimeEntry,
   UserProfile,
@@ -42,6 +44,8 @@ export interface ErpDataset {
   creativeAssets: CreativeAsset[];
   mediaPlans: MediaPlanRow[];
   calendarEvents: CalendarEvent[];
+  recurringExpenses: RecurringExpense[];
+  leadContacts: LeadContact[];
 }
 
 export function createEmptyDataset(
@@ -79,5 +83,7 @@ export function createEmptyDataset(
     creativeAssets: [],
     mediaPlans: [],
     calendarEvents: [],
+    recurringExpenses: [],
+    leadContacts: [],
   };
 }

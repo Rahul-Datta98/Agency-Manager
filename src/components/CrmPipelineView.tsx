@@ -1,13 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileSpreadsheet,
   GripVertical,
   Kanban,
   List,
+  MapPin,
   MessageSquare,
   Pencil,
   Plus,
   Search,
+  Table2,
   Trash2,
   UserCheck,
 } from 'lucide-react';
@@ -19,6 +21,7 @@ import type {
   CurrencyCode,
   Deal,
   DealStage,
+  LeadContact,
   TimeEntry,
 } from '../types/erp';
 import {
@@ -35,12 +38,16 @@ import {
 } from '../utils/erpCalculations';
 import { Modal } from './Modal';
 import type { ChatterRecordContext } from './OdooChatterDrawer';
+import { AreaLeadSearchView } from './AreaLeadSearchView';
+import { LeadContactSheetView } from './LeadContactSheetView';
 
 interface CrmPipelineViewProps {
   ownerId: string;
   currency: CurrencyCode;
+  currentUserName?: string;
   clients: Client[];
   deals: Deal[];
+  leadContacts: LeadContact[];
   timeEntries: TimeEntry[];
   onCreateClient: (client: Client) => Promise<void>;
   onUpdateClient: (id: string, patch: Partial<Client>) => Promise<void>;
@@ -48,9 +55,15 @@ interface CrmPipelineViewProps {
   onCreateDeal: (deal: Deal) => Promise<void>;
   onUpdateDeal: (id: string, patch: Partial<Deal>) => Promise<void>;
   onDeleteDeal: (id: string) => Promise<void>;
+  onCreateLeadContact: (lead: LeadContact) => Promise<void>;
+  onBulkCreateLeadContacts: (leads: LeadContact[]) => Promise<void>;
+  onUpdateLeadContact: (id: string, patch: Partial<LeadContact>) => Promise<void>;
+  onDeleteLeadContact: (id: string) => Promise<void>;
   onConvertDealToClient: (deal: Deal, newClient: Client) => Promise<void>;
   onCreateQuotationFromDeal?: (deal: Deal) => void;
   onOpenChatter?: (ctx: ChatterRecordContext) => void;
+  onNotify?: (msg: string) => void;
+  initialSubTab?: 'pipeline' | 'clients' | 'sheet' | 'leads';
 }
 
 const STAGE_ACCENT: Record<DealStage, string> = {
@@ -65,8 +78,10 @@ const STAGE_ACCENT: Record<DealStage, string> = {
 export function CrmPipelineView({
   ownerId,
   currency,
+  currentUserName = '',
   clients,
   deals,
+  leadContacts,
   timeEntries,
   onCreateClient,
   onUpdateClient,
@@ -74,11 +89,25 @@ export function CrmPipelineView({
   onCreateDeal,
   onUpdateDeal,
   onDeleteDeal,
+  onCreateLeadContact,
+  onBulkCreateLeadContacts,
+  onUpdateLeadContact,
+  onDeleteLeadContact,
   onConvertDealToClient,
   onCreateQuotationFromDeal,
   onOpenChatter,
+  onNotify,
+  initialSubTab,
 }: CrmPipelineViewProps) {
-  const [subTab, setSubTab] = useState<'pipeline' | 'clients'>('pipeline');
+  const [subTab, setSubTab] = useState<'pipeline' | 'clients' | 'sheet' | 'leads'>(
+    initialSubTab ?? 'pipeline',
+  );
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
   const [pipelineView, setPipelineView] = useState<'kanban' | 'list'>('kanban');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ClientStatus>('all');
@@ -396,7 +425,7 @@ export function CrmPipelineView({
       {/* Studio Control Toolbar */}
       <div className="studio-card-sm px-5 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex items-center gap-1 p-1 bg-[var(--studio-canvas)] border-2 border-[#14121E] rounded-xl">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[var(--studio-canvas)] border-2 border-[#14121E] rounded-xl max-w-full">
             <button
               type="button"
               onClick={() => setSubTab('pipeline')}
@@ -419,76 +448,137 @@ export function CrmPipelineView({
             >
               Client Accounts ({clients.length})
             </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('sheet')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-extrabold rounded-lg transition whitespace-nowrap ${
+                subTab === 'sheet'
+                  ? 'bg-[#14121E] text-[var(--studio-pop)]'
+                  : 'text-[#14121E] hover:bg-white'
+              }`}
+            >
+              <Table2 className="w-3.5 h-3.5" />
+              Lead Sheet ({leadContacts.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('leads')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-extrabold rounded-lg transition whitespace-nowrap ${
+                subTab === 'leads'
+                  ? 'bg-[#14121E] text-[var(--studio-pop)]'
+                  : 'text-[#14121E] hover:bg-white'
+              }`}
+            >
+              <MapPin className="w-3.5 h-3.5" />
+              Free Area Leads
+            </button>
           </div>
           <span className="hidden xl:inline text-xs font-medium text-[#58546B]">
             {subTab === 'pipeline'
               ? 'Drag cards across columns to advance opportunities'
-              : 'Track retainer caps, health, and renewal dates'}
+              : subTab === 'clients'
+                ? 'Track retainer caps, health, and renewal dates'
+                : subTab === 'sheet'
+                  ? 'Google-Sheets-style contact tracker for referrals, partners, and team leads'
+                  : 'Search local cafes, shops, or any business by GPS & phone — 100% free'}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative">
-            <Search className="w-4 h-4 text-[#58546B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={subTab === 'clients' ? 'Search clients...' : 'Search deals...'}
-              aria-label="Search CRM records"
-              className="studio-input !pl-9 !py-1.5 !w-52 !text-xs"
-            />
-          </div>
+        {subTab !== 'leads' && subTab !== 'sheet' && (
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#58546B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={subTab === 'clients' ? 'Search clients...' : 'Search deals...'}
+                aria-label="Search CRM records"
+                className="studio-input !pl-9 !py-1.5 !w-52 !text-xs"
+              />
+            </div>
 
-          {subTab === 'clients' ? (
-            <button
-              type="button"
-              onClick={openNewClientModal}
-              className="studio-btn-primary px-4 py-2 text-xs"
-            >
-              <Plus className="w-4 h-4" />
-              Add Client
-            </button>
-          ) : (
-            <div className="flex items-center gap-2">
-              <div className="inline-flex rounded-xl border-2 border-[#14121E] bg-[var(--studio-canvas)] p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setPipelineView('kanban')}
-                  aria-label="Pipeline Kanban view"
-                  className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
-                    pipelineView === 'kanban'
-                      ? 'bg-[#14121E] text-[var(--studio-pop)]'
-                      : 'text-[#14121E]'
-                  }`}
-                >
-                  <Kanban className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPipelineView('list')}
-                  aria-label="Pipeline List view"
-                  className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
-                    pipelineView === 'list'
-                      ? 'bg-[#14121E] text-[var(--studio-pop)]'
-                      : 'text-[#14121E]'
-                  }`}
-                >
-                  <List className="w-3.5 h-3.5" />
-                </button>
-              </div>
+            {subTab === 'clients' ? (
               <button
                 type="button"
-                onClick={openNewDealModal}
+                onClick={openNewClientModal}
                 className="studio-btn-primary px-4 py-2 text-xs"
               >
                 <Plus className="w-4 h-4" />
-                New Opportunity
+                Add Client
               </button>
-            </div>
-          )}
-        </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-xl border-2 border-[#14121E] bg-[var(--studio-canvas)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setPipelineView('kanban')}
+                    aria-label="Pipeline Kanban view"
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                      pipelineView === 'kanban'
+                        ? 'bg-[#14121E] text-[var(--studio-pop)]'
+                        : 'text-[#14121E]'
+                    }`}
+                  >
+                    <Kanban className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPipelineView('list')}
+                    aria-label="Pipeline List view"
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                      pipelineView === 'list'
+                        ? 'bg-[#14121E] text-[var(--studio-pop)]'
+                        : 'text-[#14121E]'
+                    }`}
+                  >
+                    <List className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={openNewDealModal}
+                  className="studio-btn-primary px-4 py-2 text-xs"
+                >
+                  <Plus className="w-4 h-4" />
+                  New Opportunity
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Sub-view 0: Google-Sheets-Style Lead Contact Sheet */}
+      {subTab === 'sheet' && (
+        <LeadContactSheetView
+          ownerId={ownerId}
+          currency={currency}
+          currentUserName={currentUserName}
+          leadContacts={leadContacts}
+          existingDeals={deals}
+          onCreateLeadContact={onCreateLeadContact}
+          onBulkCreateLeadContacts={onBulkCreateLeadContacts}
+          onUpdateLeadContact={onUpdateLeadContact}
+          onDeleteLeadContact={onDeleteLeadContact}
+          onCreateDeal={onCreateDeal}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* Sub-view 1: Free Area Lead Finder (OpenStreetMap GPS + Phone Search) */}
+      {subTab === 'leads' && (
+        <AreaLeadSearchView
+          ownerId={ownerId}
+          currency={currency}
+          currentUserName={currentUserName}
+          existingDeals={deals}
+          existingLeadContacts={leadContacts}
+          onCreateDeal={onCreateDeal}
+          onSaveToLeadSheet={onCreateLeadContact}
+          onNotify={onNotify}
+        />
+      )}
 
       {/* Sub-view 1: Client Accounts */}
       {subTab === 'clients' && (

@@ -6,8 +6,10 @@ import type {
   Deal,
   Expense,
   Invoice,
+  LeadContact,
   LeaveRequest,
   NavSection,
+  RecurringExpense,
   TeamMember,
   TimeEntry,
   WorkspaceRoleType,
@@ -18,6 +20,7 @@ import {
   formatNowTimeLocal,
   isCalendarEventOverdue,
 } from './calendarUtils';
+import { isRecurringExpenseDue } from './recurringExpenses';
 
 export interface CampaignMetrics {
   ctr: number;
@@ -108,6 +111,35 @@ export function formatCurrencyExact(amount: number, currency: CurrencyCode = 'IN
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(safe);
+}
+
+const COMPACT_SYMBOLS: Record<CurrencyCode, string> = {
+  INR: '₹',
+  USD: '$',
+  EUR: '€',
+  GBP: '£',
+  CAD: 'CA$',
+  AUD: 'A$',
+};
+
+export function formatCurrencyCompact(amount: number, currency: CurrencyCode = 'INR'): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const sign = safe < 0 ? '-' : '';
+  const abs = Math.abs(safe);
+  const sym = COMPACT_SYMBOLS[currency] ?? '₹';
+
+  const trimZero = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, ''));
+
+  if (currency === 'INR') {
+    if (abs >= 1e7) return `${sign}${sym}${trimZero(Math.round((abs / 1e7) * 10) / 10)}Cr`;
+    if (abs >= 1e5) return `${sign}${sym}${trimZero(Math.round((abs / 1e5) * 10) / 10)}L`;
+    if (abs >= 1e3) return `${sign}${sym}${trimZero(Math.round((abs / 1e3) * 10) / 10)}K`;
+    return `${sign}${sym}${Math.round(abs)}`;
+  }
+
+  if (abs >= 1e6) return `${sign}${sym}${trimZero(Math.round((abs / 1e6) * 10) / 10)}M`;
+  if (abs >= 1e3) return `${sign}${sym}${trimZero(Math.round((abs / 1e3) * 10) / 10)}K`;
+  return `${sign}${sym}${Math.round(abs)}`;
 }
 
 export function computeCampaignMetrics(
@@ -860,6 +892,7 @@ export function buildTimeToInvoiceDraft(
   timeEntries: TimeEntry[],
   expenses: Expense[],
   taxRate: number,
+  currency: CurrencyCode = 'INR',
 ): TimeToInvoiceDraft {
   const billableEntries = timeEntries.filter((t) => t.clientId === client.id && t.billable);
   const billableHours = round1(billableEntries.reduce((sum, t) => sum + t.hours, 0));
@@ -890,18 +923,18 @@ export function buildTimeToInvoiceDraft(
   const lineSummary: string[] = [];
   if (retainerFee > 0) {
     lineSummary.push(
-      `Monthly Retainer (${client.retainerHours}h cap · ${billableHours}h logged) ($${retainerFee.toLocaleString()})`,
+      `Monthly Retainer (${client.retainerHours}h cap · ${billableHours}h logged) (${formatCurrency(retainerFee, currency)})`,
     );
   }
   if (projectFee > 0) {
     lineSummary.push(
       overageHours > 0
-        ? `Approved Retainer Overage (${overageHours}h @ $${avgRate}/h) ($${projectFee.toLocaleString()})`
-        : `Billable Time Logged (${billableHours}h @ $${avgRate}/h) ($${projectFee.toLocaleString()})`,
+        ? `Approved Retainer Overage (${overageHours}h @ ${formatCurrency(avgRate, currency)}/h) (${formatCurrency(projectFee, currency)})`
+        : `Billable Time Logged (${billableHours}h @ ${formatCurrency(avgRate, currency)}/h) (${formatCurrency(projectFee, currency)})`,
     );
   }
   for (const exp of clientBillableExpenses.slice(0, 4)) {
-    lineSummary.push(`Pass-through: ${exp.vendor} ($${exp.amount.toLocaleString()})`);
+    lineSummary.push(`Pass-through: ${exp.vendor} (${formatCurrency(exp.amount, currency)})`);
   }
   if (lineSummary.length === 0) {
     lineSummary.push('Agency Services Retainer');
@@ -924,10 +957,11 @@ export function buildTimeToInvoiceDraft(
 export interface AgencyNotification {
   id: string;
   severity: 'critical' | 'warning' | 'info';
-  category: 'Retainer' | 'Invoice' | 'Helpdesk' | 'HR' | 'Sales' | 'Calendar';
+  category: 'Retainer' | 'Invoice' | 'Recurring' | 'Helpdesk' | 'HR' | 'Sales' | 'Calendar' | 'Lead Sheet';
   title: string;
   detail: string;
-  targetSection: 'finance' | 'helpdesk' | 'hr' | 'sales' | 'calendar';
+  targetSection: 'finance' | 'helpdesk' | 'hr' | 'sales' | 'calendar' | 'crm';
+  subTab?: 'sheet' | 'leads' | 'pipeline';
 }
 
 export function computeAgencyNotifications(input: {
@@ -938,8 +972,13 @@ export function computeAgencyNotifications(input: {
   leaveRequests: LeaveRequest[];
   timeEntries: TimeEntry[];
   calendarEvents?: CalendarEvent[];
+  recurringExpenses?: RecurringExpense[];
+  leadContacts?: LeadContact[];
+  currency?: CurrencyCode;
 }): AgencyNotification[] {
   const items: AgencyNotification[] = [];
+  const notifCurrency: CurrencyCode = input.currency ?? 'INR';
+  const todayIso = formatIsoDateLocal(new Date());
 
   for (const alert of computeRetainerAlerts(input.clients, input.timeEntries)) {
     items.push({
@@ -958,14 +997,50 @@ export function computeAgencyNotifications(input: {
       severity: 'critical',
       category: 'Invoice',
       title: `${inv.invoiceNumber} overdue (${inv.clientName})`,
-      detail: `$${inv.totalAmount.toLocaleString()} past due since ${inv.dueDate}.`,
+      detail: `${formatCurrency(inv.totalAmount, notifCurrency)} past due since ${inv.dueDate}.`,
       targetSection: 'finance',
     });
   }
 
+  if (input.recurringExpenses && input.recurringExpenses.length > 0) {
+    for (const rec of input.recurringExpenses) {
+      if (isRecurringExpenseDue(rec, todayIso)) {
+        items.push({
+          id: `notif_rec_${rec.id}`,
+          severity: 'warning',
+          category: 'Recurring',
+          title: `Recurring payout due: ${rec.vendor}`,
+          detail: `${formatCurrency(rec.amount, notifCurrency)} (${rec.category}) scheduled for ${rec.nextRunDate}.`,
+          targetSection: 'finance',
+        });
+      }
+    }
+  }
+
+  if (input.leadContacts && input.leadContacts.length > 0) {
+    for (const lead of input.leadContacts) {
+      if (
+        lead.followUpDate &&
+        lead.status !== 'converted' &&
+        lead.status !== 'not_interested' &&
+        lead.followUpDate <= todayIso
+      ) {
+        const isOverdue = lead.followUpDate < todayIso;
+        items.push({
+          id: `notif_lead_${lead.id}`,
+          severity: isOverdue ? 'critical' : 'warning',
+          category: 'Lead Sheet',
+          title: `${isOverdue ? 'Overdue' : 'Today'} follow-up: ${lead.businessName}`,
+          detail: `${lead.contactPerson || lead.phone || 'Contact'} · Due ${lead.followUpDate}${lead.generatedBy ? ` · By ${lead.generatedBy}` : ''}`,
+          targetSection: 'crm',
+          subTab: 'sheet',
+        });
+      }
+    }
+  }
+
   if (input.calendarEvents && input.calendarEvents.length > 0) {
     const now = new Date();
-    const todayIso = formatIsoDateLocal(now);
     const nowTime = formatNowTimeLocal(now);
     for (const ev of input.calendarEvents) {
       if (isCalendarEventOverdue(ev, todayIso, nowTime)) {
@@ -1013,7 +1088,7 @@ export function computeAgencyNotifications(input: {
       severity: 'info',
       category: 'Sales',
       title: `${q.quoteNumber} ready to invoice`,
-      detail: `${q.clientName} signed $${q.totalAmount.toLocaleString()} Sales Order.`,
+      detail: `${q.clientName} signed ${formatCurrency(q.totalAmount, notifCurrency)} Sales Order.`,
       targetSection: 'sales',
     });
   }
@@ -1049,7 +1124,7 @@ export function buildIcsCalendar(
     const dt = formatIcsDate(task.dueDate);
     lines.push(
       'BEGIN:VEVENT',
-      `UID:task-${task.id}@meridian-erp`,
+      `UID:task-${task.id}@desimuchads-erp`,
       `DTSTART;VALUE=DATE:${dt}`,
       `DTEND;VALUE=DATE:${dt}`,
       `SUMMARY:${escapeIcsText(`[Deliverable] ${task.title} (${task.clientName})`)}`,
@@ -1064,7 +1139,7 @@ export function buildIcsCalendar(
     const endDt = formatIcsDate(leave.endDate || leave.startDate);
     lines.push(
       'BEGIN:VEVENT',
-      `UID:leave-${leave.id}@meridian-erp`,
+      `UID:leave-${leave.id}@desimuchads-erp`,
       `DTSTART;VALUE=DATE:${startDt}`,
       `DTEND;VALUE=DATE:${endDt}`,
       `SUMMARY:${escapeIcsText(`[Time Off] ${leave.memberName} — ${leave.leaveType}`)}`,
@@ -1127,6 +1202,8 @@ export function countDatasetRecords(data: {
   creativeAssets: unknown[];
   mediaPlans: unknown[];
   calendarEvents?: unknown[];
+  recurringExpenses?: unknown[];
+  leadContacts?: unknown[];
 }): number {
   return (
     data.clients.length +
@@ -1147,7 +1224,9 @@ export function countDatasetRecords(data: {
     data.utmLinks.length +
     data.creativeAssets.length +
     data.mediaPlans.length +
-    (data.calendarEvents?.length ?? 0)
+    (data.calendarEvents?.length ?? 0) +
+    (data.recurringExpenses?.length ?? 0) +
+    (data.leadContacts?.length ?? 0)
   );
 }
 

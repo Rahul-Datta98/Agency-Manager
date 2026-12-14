@@ -27,10 +27,12 @@ import type {
   HelpdeskTicket,
   Invoice,
   KnowledgeDoc,
+  LeadContact,
   LeaveRequest,
   MediaPlanRow,
   QuotaCounters,
   Quotation,
+  RecurringExpense,
   StudioThemeId,
   TeamMember,
   TimeEntry,
@@ -63,7 +65,9 @@ export type CollectionKey =
   | 'utmLinks'
   | 'creativeAssets'
   | 'mediaPlans'
-  | 'calendarEvents';
+  | 'calendarEvents'
+  | 'recurringExpenses'
+  | 'leadContacts';
 
 export const ALL_COLLECTIONS: CollectionKey[] = [
   'clients',
@@ -85,6 +89,8 @@ export const ALL_COLLECTIONS: CollectionKey[] = [
   'creativeAssets',
   'mediaPlans',
   'calendarEvents',
+  'recurringExpenses',
+  'leadContacts',
 ];
 
 export interface LoadedWorkspaceResult {
@@ -295,6 +301,8 @@ export async function loadWorkspaceFromFirestore(
     creativeAssets,
     mediaPlans,
     calendarEvents,
+    recurringExpenses,
+    leadContacts,
   ] = await Promise.all([
     fetchCollection<Client>('clients'),
     fetchCollection<Deal>('deals'),
@@ -315,6 +323,8 @@ export async function loadWorkspaceFromFirestore(
     fetchCollection<CreativeAsset>('creativeAssets'),
     fetchCollection<MediaPlanRow>('mediaPlans'),
     fetchCollection<CalendarEvent>('calendarEvents'),
+    fetchCollection<RecurringExpense>('recurringExpenses'),
+    fetchCollection<LeadContact>('leadContacts'),
   ]);
 
   return {
@@ -340,6 +350,8 @@ export async function loadWorkspaceFromFirestore(
       creativeAssets,
       mediaPlans,
       calendarEvents,
+      recurringExpenses,
+      leadContacts,
     },
   };
 }
@@ -359,6 +371,33 @@ export async function createFirestoreRecord<T extends { id: string }>(
     onQuota({ writes: 1 });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `${colName}/${id}`);
+  }
+}
+
+export async function createFirestoreRecordsBatch<T extends { id: string }>(
+  colName: CollectionKey,
+  records: T[],
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<void> {
+  if (records.length === 0) return;
+  const CHUNK_SIZE = 350;
+  for (let i = 0; i < records.length; i += CHUNK_SIZE) {
+    const chunk = records.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const record of chunk) {
+      const { id, ...fields } = record;
+      batch.set(doc(db, colName, id), {
+        ...fields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+      onQuota({ writes: chunk.length });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `${colName}/batch`);
+    }
   }
 }
 
@@ -612,6 +651,8 @@ export async function syncLocalWorkspaceToFirestore(
     creativeAssets: localData.creativeAssets.map((r) => ({ ...r, ownerId: uid })),
     mediaPlans: localData.mediaPlans.map((r) => ({ ...r, ownerId: uid })),
     calendarEvents: (localData.calendarEvents ?? []).map((r) => ({ ...r, ownerId: uid })),
+    recurringExpenses: (localData.recurringExpenses ?? []).map((r) => ({ ...r, ownerId: uid })),
+    leadContacts: (localData.leadContacts ?? []).map((r) => ({ ...r, ownerId: uid })),
   };
 
   // Ordered so clients & teamMembers commit first (satisfying relational rules)
@@ -650,6 +691,8 @@ export async function syncLocalWorkspaceToFirestore(
   pushCol('creativeAssets', scoped.creativeAssets);
   pushCol('mediaPlans', scoped.mediaPlans);
   pushCol('calendarEvents', scoped.calendarEvents);
+  pushCol('recurringExpenses', scoped.recurringExpenses);
+  pushCol('leadContacts', scoped.leadContacts);
 
   for (const roleRec of scoped.workspaceRoles) {
     if (isValidEmailAddress(roleRec.email)) {

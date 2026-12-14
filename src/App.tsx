@@ -33,6 +33,7 @@ import {
 import {
   clearWorkspaceInFirestore,
   createFirestoreRecord,
+  createFirestoreRecordsBatch,
   createWorkspaceRoleWithAccess,
   deleteFirestoreRecord,
   deleteWorkspaceRoleWithAccess,
@@ -60,6 +61,7 @@ import type {
   HelpdeskTicket,
   Invoice,
   KnowledgeDoc,
+  LeadContact,
   LeaveRequest,
   LeaveStatus,
   MediaPlanRow,
@@ -67,6 +69,7 @@ import type {
   QuotaCounters,
   Quotation,
   QuotationStatus,
+  RecurringExpense,
   StudioThemeId,
   TeamMember,
   TicketStage,
@@ -114,6 +117,11 @@ import {
   formatNowTimeLocal,
   isCalendarEventOverdue,
 } from './utils/calendarUtils';
+import {
+  buildExpenseFromRecurring,
+  getTodayIsoLocal,
+  isRecurringExpenseDue,
+} from './utils/recurringExpenses';
 
 const LEGACY_SANDBOX_KEY = 'meridian_erp_sandbox_v3';
 const WORKSPACE_STORAGE_KEY = 'meridian_erp_workspace_v4';
@@ -170,6 +178,8 @@ function loadLocalWorkspace(): ErpDataset {
           creativeAssets: Array.isArray(parsed.creativeAssets) ? parsed.creativeAssets : [],
           mediaPlans: Array.isArray(parsed.mediaPlans) ? parsed.mediaPlans : [],
           calendarEvents: Array.isArray(parsed.calendarEvents) ? parsed.calendarEvents : [],
+          recurringExpenses: Array.isArray(parsed.recurringExpenses) ? parsed.recurringExpenses : [],
+          leadContacts: Array.isArray(parsed.leadContacts) ? parsed.leadContacts : [],
         };
         // Auto-upgrade empty legacy default profile to Desi Muchads + INR + 18% GST
         if (countDatasetRecords(merged) === 0) {
@@ -256,6 +266,7 @@ export default function App() {
   const [activeNav, setActiveNav] = useState<NavSection>(
     initialUrl.portalClientId ? 'portal' : 'home',
   );
+  const [crmSubTab, setCrmSubTab] = useState<'pipeline' | 'clients' | 'sheet' | 'leads'>('pipeline');
   const [studioTheme, setStudioTheme] = useState<StudioThemeId>(() => loadStudioTheme());
   const [mrrGoal, setMrrGoal] = useState<number>(() => loadMrrGoal());
   const [activeRole, setActiveRole] = useState<WorkspaceRoleType>(() =>
@@ -365,6 +376,14 @@ export default function App() {
       setCommandQuery('');
     },
     [allowedSections, showToast],
+  );
+
+  const openCrmTab = useCallback(
+    (subTab: 'pipeline' | 'clients' | 'sheet' | 'leads') => {
+      setCrmSubTab(subTab);
+      navigateTo('crm');
+    },
+    [navigateTo],
   );
 
   const bumpQuota = useCallback((delta: Partial<QuotaCounters>) => {
@@ -554,7 +573,11 @@ export default function App() {
   );
 
   useEffect(() => {
+    const fallbackTimer = window.setTimeout(() => {
+      setAuthReady(true);
+    }, 2000);
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      window.clearTimeout(fallbackTimer);
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
@@ -566,7 +589,10 @@ export default function App() {
         setData(loadLocalWorkspace());
       }
     });
-    return unsubscribe;
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      unsubscribe();
+    };
   }, [refreshCloudWorkspace]);
 
   const handleSignIn = async () => {
@@ -815,6 +841,38 @@ export default function App() {
     showToast(`Converted ${deal.companyName} into an onboarding client.`);
   };
 
+  // Lead Contact Sheet (Google-Sheets-style directory for external & team leads)
+  const handleCreateLeadContact = async (lead: LeadContact) => {
+    await persistCloud(() => createFirestoreRecord('leadContacts', lead, bumpQuota));
+    setData((prev) => ({ ...prev, leadContacts: [lead, ...(prev.leadContacts ?? [])] }));
+  };
+
+  const handleBulkCreateLeadContacts = async (leads: LeadContact[]) => {
+    if (leads.length === 0) return;
+    await persistCloud(() => createFirestoreRecordsBatch('leadContacts', leads, bumpQuota));
+    setData((prev) => ({ ...prev, leadContacts: [...leads, ...(prev.leadContacts ?? [])] }));
+  };
+
+  const handleUpdateLeadContact = async (id: string, patch: Partial<LeadContact>) => {
+    await persistCloud(() =>
+      updateFirestoreRecord('leadContacts', id, patch as Record<string, unknown>, bumpQuota),
+    );
+    setData((prev) => ({
+      ...prev,
+      leadContacts: (prev.leadContacts ?? []).map((l) =>
+        l.id === id ? { ...l, ...patch } : l,
+      ),
+    }));
+  };
+
+  const handleDeleteLeadContact = async (id: string) => {
+    await persistCloud(() => deleteFirestoreRecord('leadContacts', id, bumpQuota));
+    setData((prev) => ({
+      ...prev,
+      leadContacts: (prev.leadContacts ?? []).filter((l) => l.id !== id),
+    }));
+  };
+
   // Quotations (Sales)
   const handleAddQuotation = (input: Omit<Quotation, 'id' | 'ownerId'>) => {
     const rec: Quotation = { ...input, id: generateSafeId('quo'), ownerId };
@@ -943,6 +1001,58 @@ export default function App() {
   const handleDeleteExpense = async (id: string) => {
     await persistCloud(() => deleteFirestoreRecord('expenses', id, bumpQuota));
     setData((prev) => ({ ...prev, expenses: prev.expenses.filter((e) => e.id !== id) }));
+  };
+
+  // Recurring Expenses (SaaS Subscriptions & Contractor Retainers)
+  const handleCreateRecurringExpense = async (rec: RecurringExpense) => {
+    await persistCloud(() => createFirestoreRecord('recurringExpenses', rec, bumpQuota));
+    setData((prev) => ({ ...prev, recurringExpenses: [rec, ...prev.recurringExpenses] }));
+    showToast(`Scheduled recurring expense for ${rec.vendor}.`);
+  };
+
+  const handleUpdateRecurringExpense = async (id: string, patch: Partial<RecurringExpense>) => {
+    await persistCloud(() =>
+      updateFirestoreRecord('recurringExpenses', id, patch as Record<string, unknown>, bumpQuota),
+    );
+    setData((prev) => ({
+      ...prev,
+      recurringExpenses: prev.recurringExpenses.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+    }));
+  };
+
+  const handleDeleteRecurringExpense = async (id: string) => {
+    await persistCloud(() => deleteFirestoreRecord('recurringExpenses', id, bumpQuota));
+    setData((prev) => ({
+      ...prev,
+      recurringExpenses: prev.recurringExpenses.filter((r) => r.id !== id),
+    }));
+    showToast('Removed recurring expense schedule.');
+  };
+
+  const handlePostRecurringExpense = async (rec: RecurringExpense) => {
+    const postingDate = getTodayIsoLocal();
+    const { expense, nextPatch } = buildExpenseFromRecurring(
+      rec,
+      generateSafeId('exp'),
+      postingDate,
+    );
+    await persistCloud(async () => {
+      await createFirestoreRecord('expenses', expense, bumpQuota);
+      await updateFirestoreRecord(
+        'recurringExpenses',
+        rec.id,
+        nextPatch as Record<string, unknown>,
+        bumpQuota,
+      );
+    });
+    setData((prev) => ({
+      ...prev,
+      expenses: [expense, ...prev.expenses],
+      recurringExpenses: prev.recurringExpenses.map((r) =>
+        r.id === rec.id ? { ...r, ...nextPatch } : r,
+      ),
+    }));
+    showToast(`Posted ${rec.vendor} to Expenses · next run ${nextPatch.nextRunDate}.`);
   };
 
   const handleCreateInvoiceFromQuotation = async (quote: Quotation) => {
@@ -1496,14 +1606,28 @@ export default function App() {
         ev.status !== 'completed' &&
         (ev.date === todayIso || isCalendarEventOverdue(ev, todayIso, nowTime)),
     ).length;
+    const leadContacts = data.leadContacts ?? [];
+    const leadFollowUpsDue = leadContacts.filter(
+      (l) =>
+        l.followUpDate &&
+        l.status !== 'converted' &&
+        l.status !== 'not_interested' &&
+        l.followUpDate <= todayIso,
+    ).length;
+    const recurringDueCount = data.recurringExpenses.filter((r) =>
+      isRecurringExpenseDue(r, todayIso),
+    ).length;
 
     return {
       openActivities: data.chatterLogs.filter((l) => l.logType === 'activity' && !l.done).length,
       openDeals: data.deals.filter((d) => d.stage !== 'won' && d.stage !== 'lost').length,
+      leadSheetCount: leadContacts.length,
+      leadFollowUpsDue,
       draftQuotes: data.quotations.filter((q) => q.status === 'draft' || q.status === 'sent').length,
       activeCampaigns: data.campaigns.filter((c) => c.status === 'active').length,
       pendingReviews: data.tasks.filter((t) => t.status === 'client_review').length,
       overdueInvoices: data.invoices.filter((i) => i.status === 'overdue').length,
+      recurringDueCount,
       pendingLeaves: data.leaveRequests.filter((l) => l.status === 'pending').length,
       openTickets: data.tickets.filter((t) => t.stage !== 'solved').length,
       knowledgeDocs: data.knowledgeDocs.length,
@@ -1521,6 +1645,9 @@ export default function App() {
         leaveRequests: data.leaveRequests,
         timeEntries: data.timeEntries,
         calendarEvents: data.calendarEvents,
+        recurringExpenses: data.recurringExpenses,
+        leadContacts: data.leadContacts,
+        currency: data.profile.currency,
       }),
     [
       data.clients,
@@ -1530,65 +1657,109 @@ export default function App() {
       data.leaveRequests,
       data.timeEntries,
       data.calendarEvents,
+      data.recurringExpenses,
+      data.leadContacts,
+      data.profile.currency,
     ],
   );
 
-  // Upgraded Universal Command Palette (Apps + Calendar + Clients + Deals + Sales + Deliverables + Tickets + Playbooks)
+  // Upgraded Universal Command Palette (Apps + Lead Sheet + Area Search + Recurring Bills + Calendar + Clients + Deals + Sales + Deliverables + Tickets + Playbooks)
   const commandResults = useMemo(() => {
     const q = commandQuery.trim().toLowerCase();
-    const appEntries = (Object.keys(APP_META) as NavSection[])
-      .filter((id) => id !== 'home')
-      .map((id) => ({
-        kind: 'App',
-        label: APP_META[id].label,
-        sub: `Open ${APP_META[id].label} workspace`,
-        nav: id,
-      }));
-    const calendarEntries = data.calendarEvents.map((ev) => ({
+    type CommandItem = {
+      kind: string;
+      label: string;
+      sub: string;
+      nav: NavSection;
+      crmTab?: 'pipeline' | 'clients' | 'sheet' | 'leads';
+    };
+
+    const appEntries: CommandItem[] = [
+      {
+        kind: 'Tool',
+        label: 'Lead Contact Sheet',
+        sub: 'Google-Sheets-style tracker for partner & team leads',
+        nav: 'crm',
+        crmTab: 'sheet',
+      },
+      {
+        kind: 'Tool',
+        label: 'Free Area Lead Search (GPS & Phone)',
+        sub: 'Find nearby cafes, shops & local businesses for free',
+        nav: 'crm',
+        crmTab: 'leads',
+      },
+      ...(Object.keys(APP_META) as NavSection[])
+        .filter((id) => id !== 'home')
+        .map((id) => ({
+          kind: 'App',
+          label: APP_META[id].label,
+          sub: `Open ${APP_META[id].label} workspace`,
+          nav: id,
+        })),
+    ];
+    const leadSheetEntries: CommandItem[] = (data.leadContacts ?? []).map((lc) => ({
+      kind: 'Lead Sheet',
+      label: lc.businessName,
+      sub: `${lc.contactPerson || 'Contact'}${lc.phone ? ` · ${lc.phone}` : ''}${lc.area ? ` · ${lc.area}` : ''}${lc.generatedBy ? ` · By ${lc.generatedBy}` : ''}`,
+      nav: 'crm',
+      crmTab: 'sheet',
+    }));
+    const recurringEntries: CommandItem[] = data.recurringExpenses.map((rec) => ({
+      kind: 'Recurring',
+      label: rec.vendor,
+      sub: `${rec.category} · ${rec.frequency} · Next ${rec.nextRunDate}`,
+      nav: 'finance',
+    }));
+    const calendarEntries: CommandItem[] = data.calendarEvents.map((ev) => ({
       kind: ev.category === 'post' ? 'Post' : ev.category === 'work' ? 'Work' : 'Event',
       label: ev.title,
       sub: `${ev.date}${ev.startTime ? ` · ${ev.startTime}` : ''}${ev.platform ? ` · ${ev.platform}` : ''}${ev.clientName ? ` · ${ev.clientName}` : ''}`,
-      nav: 'calendar' as NavSection,
+      nav: 'calendar',
     }));
-    const clientEntries = data.clients.map((c) => ({
+    const clientEntries: CommandItem[] = data.clients.map((c) => ({
       kind: 'Client',
       label: c.name,
       sub: `${c.industry} · ${c.accountManager}`,
-      nav: 'crm' as NavSection,
+      nav: 'crm',
+      crmTab: 'clients',
     }));
-    const dealEntries = data.deals.map((d) => ({
+    const dealEntries: CommandItem[] = data.deals.map((d) => ({
       kind: 'Deal',
       label: d.title,
       sub: `${d.companyName} · ${d.stage}`,
-      nav: 'crm' as NavSection,
+      nav: 'crm',
+      crmTab: 'pipeline',
     }));
-    const quoteEntries = data.quotations.map((qt) => ({
+    const quoteEntries: CommandItem[] = data.quotations.map((qt) => ({
       kind: 'Sales',
       label: `${qt.quoteNumber} · ${qt.clientName}`,
       sub: qt.title,
-      nav: 'sales' as NavSection,
+      nav: 'sales',
     }));
-    const taskEntries = data.tasks.map((t) => ({
+    const taskEntries: CommandItem[] = data.tasks.map((t) => ({
       kind: 'Project',
       label: t.title,
       sub: `${t.clientName} · ${t.deliverableType}`,
-      nav: 'deliverables' as NavSection,
+      nav: 'deliverables',
     }));
-    const ticketEntries = data.tickets.map((tk) => ({
+    const ticketEntries: CommandItem[] = data.tickets.map((tk) => ({
       kind: 'Ticket',
       label: `${tk.ticketNumber} · ${tk.subject}`,
       sub: tk.clientName,
-      nav: 'helpdesk' as NavSection,
+      nav: 'helpdesk',
     }));
-    const docEntries = data.knowledgeDocs.map((doc) => ({
+    const docEntries: CommandItem[] = data.knowledgeDocs.map((doc) => ({
       kind: 'Playbook',
       label: doc.title,
       sub: `${doc.category} · ${doc.author}`,
-      nav: 'knowledge' as NavSection,
+      nav: 'knowledge',
     }));
 
     const combined = [
       ...appEntries,
+      ...leadSheetEntries,
+      ...recurringEntries,
       ...calendarEntries,
       ...clientEntries,
       ...dealEntries,
@@ -1610,6 +1781,8 @@ export default function App() {
   }, [
     commandQuery,
     allowedSections,
+    data.leadContacts,
+    data.recurringExpenses,
     data.calendarEvents,
     data.clients,
     data.deals,
@@ -1676,7 +1849,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => navigateTo('home')}
-            className="font-display font-extrabold text-sm sm:text-base tracking-tight text-white truncate hover:text-[var(--studio-pop)] transition"
+            className="font-display font-extrabold text-sm sm:text-base tracking-tight text-white whitespace-nowrap shrink-0 hover:text-[var(--studio-pop)] transition"
           >
             {activeNav === 'home' ? data.profile.agencyName || 'Desi Muchads' : currentMeta.label}
           </button>
@@ -1723,9 +1896,9 @@ export default function App() {
             </div>
           )}
 
-          {/* Compact Theme Palette Switcher */}
+          {/* Compact Theme Palette Switcher (2xl+ only; also available on Home masthead) */}
           <div
-            className="hidden xl:flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2 py-1"
+            className="hidden 2xl:flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2 py-1"
             title="Switch Studio Color Theme"
           >
             <Palette className="w-3.5 h-3.5 text-white/75 mr-0.5" />
@@ -1750,10 +1923,10 @@ export default function App() {
             type="button"
             onClick={() => setCommandOpen(true)}
             aria-label="Open Command Palette"
-            className="hidden sm:inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-2.5 text-xs font-bold text-white hover:bg-white/20 transition whitespace-nowrap"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-2.5 text-xs font-bold text-white hover:bg-white/20 transition whitespace-nowrap"
           >
             <Search className="w-3.5 h-3.5" />
-            <span>Jump</span>
+            <span className="hidden sm:inline">Jump</span>
             <kbd className="hidden lg:inline rounded bg-black/30 px-1.5 py-0.5 text-[10px] font-mono text-[var(--studio-pop)]">
               Ctrl+K
             </kbd>
@@ -1823,7 +1996,13 @@ export default function App() {
                       <button
                         key={n.id}
                         type="button"
-                        onClick={() => navigateTo(n.targetSection)}
+                        onClick={() => {
+                          if (n.targetSection === 'crm' && n.subTab) {
+                            openCrmTab(n.subTab);
+                          } else {
+                            navigateTo(n.targetSection);
+                          }
+                        }}
                         className="w-full px-4 py-3 text-left hover:bg-[#FFFBF4] transition flex items-start gap-2.5"
                       >
                         <span
@@ -1887,7 +2066,9 @@ export default function App() {
             </button>
           )}
 
-          <PWAInstallButton compact />
+          <div className="hidden sm:block">
+            <PWAInstallButton compact />
+          </div>
 
           {user ? (
             <div className="flex items-center gap-1">
@@ -2015,6 +2196,7 @@ export default function App() {
           allowedSections={allowedSections}
           canOpenAdmin={canManageTeam}
           onOpenApp={navigateTo}
+          onOpenCrmTab={openCrmTab}
         />
       ) : (
         <main className="flex-1 px-3 pt-4 pb-24 sm:p-6 lg:p-7 md:pb-10 max-w-[1440px] w-full mx-auto space-y-5">
@@ -2108,6 +2290,7 @@ export default function App() {
                   currency={data.profile.currency}
                   clients={data.clients}
                   deals={data.deals}
+                  leadContacts={data.leadContacts ?? []}
                   campaigns={data.campaigns}
                   tasks={data.tasks}
                   teamMembers={data.teamMembers}
@@ -2116,6 +2299,7 @@ export default function App() {
                   expenses={data.expenses}
                   activeRole={activeRole}
                   onNavigate={navigateTo}
+                  onOpenCrmTab={openCrmTab}
                   onQuickApproveTask={(taskId) => {
                     void handleUpdateTask(taskId, { status: 'approved' });
                     showToast('Deliverable approved from Dashboard.');
@@ -2142,18 +2326,26 @@ export default function App() {
                 <CrmPipelineView
                   ownerId={ownerId}
                   currency={data.profile.currency}
+                  currentUserName={data.profile.displayName}
                   clients={data.clients}
                   deals={data.deals}
+                  leadContacts={data.leadContacts ?? []}
                   timeEntries={data.timeEntries}
+                  initialSubTab={crmSubTab}
                   onCreateClient={handleCreateClient}
                   onUpdateClient={handleUpdateClient}
                   onDeleteClient={handleDeleteClient}
                   onCreateDeal={handleCreateDeal}
                   onUpdateDeal={handleUpdateDeal}
                   onDeleteDeal={handleDeleteDeal}
+                  onCreateLeadContact={handleCreateLeadContact}
+                  onBulkCreateLeadContacts={handleBulkCreateLeadContacts}
+                  onUpdateLeadContact={handleUpdateLeadContact}
+                  onDeleteLeadContact={handleDeleteLeadContact}
                   onConvertDealToClient={handleConvertDealToClient}
                   onCreateQuotationFromDeal={handleCreateQuotationFromDeal}
                   onOpenChatter={setChatterCtx}
+                  onNotify={(msg) => showToast(msg)}
                 />
               )}
 
@@ -2240,6 +2432,7 @@ export default function App() {
                   deals={data.deals}
                   invoices={data.invoices}
                   expenses={data.expenses}
+                  recurringExpenses={data.recurringExpenses}
                   timeEntries={data.timeEntries}
                   hideAgencyMargins={activeRole === 'creative_media'}
                   onCreateInvoice={handleCreateInvoice}
@@ -2248,6 +2441,10 @@ export default function App() {
                   onCreateExpense={handleCreateExpense}
                   onUpdateExpense={handleUpdateExpense}
                   onDeleteExpense={handleDeleteExpense}
+                  onCreateRecurringExpense={handleCreateRecurringExpense}
+                  onUpdateRecurringExpense={handleUpdateRecurringExpense}
+                  onDeleteRecurringExpense={handleDeleteRecurringExpense}
+                  onPostRecurringExpense={handlePostRecurringExpense}
                   onCreateChangeOrderQuote={handleCreateChangeOrderFromAlert}
                   onNotify={(msg) => showToast(msg)}
                 />
@@ -2380,6 +2577,7 @@ export default function App() {
                   onCreateWorkspaceRole={handleCreateWorkspaceRole}
                   onUpdateWorkspaceRole={handleUpdateWorkspaceRole}
                   onDeleteWorkspaceRole={handleDeleteWorkspaceRole}
+                  fullDataset={data}
                   clearingData={clearingData}
                 />
               )}
@@ -2414,7 +2612,7 @@ export default function App() {
                 autoFocus
                 value={commandQuery}
                 onChange={(e) => setCommandQuery(e.target.value)}
-                placeholder="Jump to app, client, deal, quote, deliverable, ticket, or playbook..."
+                placeholder="Jump to app, Lead Sheet contact, recurring bill, client, deal, calendar, or playbook..."
                 className="flex-1 bg-transparent text-sm font-medium text-[#14121E] outline-none placeholder:text-[#5B586B]"
               />
               <button
@@ -2431,7 +2629,13 @@ export default function App() {
                 <button
                   key={`${res.kind}-${res.label}-${i}`}
                   type="button"
-                  onClick={() => navigateTo(res.nav)}
+                  onClick={() => {
+                    if (res.nav === 'crm' && res.crmTab) {
+                      openCrmTab(res.crmTab);
+                    } else {
+                      navigateTo(res.nav);
+                    }
+                  }}
                   className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-[#FFFBF4] transition"
                 >
                   <div className="min-w-0">

@@ -1,0 +1,1443 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRightCircle,
+  CalendarClock,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  LayoutGrid,
+  Mail,
+  MessageCircle,
+  PhoneCall,
+  Plus,
+  Search,
+  Table2,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import type {
+  CurrencyCode,
+  Deal,
+  LeadContact,
+  LeadContactSource,
+  LeadContactStatus,
+} from '../types/erp';
+import {
+  LEAD_CONTACT_SOURCES,
+  LEAD_CONTACT_STATUSES,
+} from '../types/erp';
+import {
+  formatCurrency,
+  generateSafeId,
+  isSafeHttpUrl,
+  sanitizeText,
+} from '../utils/erpCalculations';
+import { formatIsoDateLocal } from '../utils/calendarUtils';
+import {
+  buildDealFromLeadContact,
+  buildLeadSheetCsv,
+  buildSafeTelHref,
+  computeLeadSheetStats,
+  LEAD_SHEET_MAX_IMPORT_ROWS,
+  normalizeLeadWhatsappDigits,
+  parseEstimatedValue,
+  parseSpreadsheetPasteOrCsv,
+  sanitizeLeadContact,
+} from '../utils/leadSheetUtils';
+import { Modal } from './Modal';
+
+interface LeadContactSheetViewProps {
+  ownerId: string;
+  currency: CurrencyCode;
+  currentUserName: string;
+  leadContacts: LeadContact[];
+  existingDeals: Deal[];
+  onCreateLeadContact: (lead: LeadContact) => Promise<void>;
+  onBulkCreateLeadContacts: (leads: LeadContact[]) => Promise<void>;
+  onUpdateLeadContact: (id: string, patch: Partial<LeadContact>) => Promise<void>;
+  onDeleteLeadContact: (id: string) => Promise<void>;
+  onCreateDeal: (deal: Deal) => Promise<void>;
+  onNotify?: (msg: string) => void;
+}
+
+const STATUS_STYLE: Record<LeadContactStatus, string> = {
+  new: 'bg-white text-[#14121E]',
+  contacted: 'bg-[#E0F2FE] text-[#0369A1]',
+  follow_up: 'bg-[#FEF08A] text-[#854D0E]',
+  qualified: 'bg-[#EDE9FE] text-[#6D28D9]',
+  converted: 'bg-[#CCFBF1] text-[#0F766E]',
+  not_interested: 'bg-slate-200 text-slate-600',
+};
+
+interface SheetCellInputProps {
+  value: string;
+  onCommit: (nextValue: string) => void;
+  ariaLabel: string;
+  placeholder?: string;
+  type?: 'text' | 'email' | 'date' | 'number';
+  required?: boolean;
+  listId?: string;
+  className?: string;
+  maxLength?: number;
+}
+
+function SheetCellInput({
+  value,
+  onCommit,
+  ariaLabel,
+  placeholder = '',
+  type = 'text',
+  required = false,
+  listId,
+  className = '',
+  maxLength,
+}: SheetCellInputProps) {
+  const [draft, setDraft] = useState(value);
+
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  const commit = () => {
+    const cleaned = type === 'number' ? draft.trim() : draft.trim();
+    if (required && !cleaned) {
+      setDraft(value);
+      return;
+    }
+    if (cleaned !== value) {
+      onCommit(cleaned);
+    }
+  };
+
+  return (
+    <input
+      type={type}
+      value={draft}
+      list={listId}
+      maxLength={maxLength}
+      aria-label={ariaLabel}
+      placeholder={placeholder}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          setDraft(value);
+          e.currentTarget.blur();
+        }
+      }}
+      className={`w-full bg-transparent px-2 py-2 text-xs text-[#14121E] outline-none transition focus:bg-[#FEFCE8] focus:ring-2 focus:ring-inset focus:ring-[#7C3AED] ${className}`}
+    />
+  );
+}
+
+export function LeadContactSheetView({
+  ownerId,
+  currency,
+  currentUserName,
+  leadContacts,
+  existingDeals,
+  onCreateLeadContact,
+  onBulkCreateLeadContacts,
+  onUpdateLeadContact,
+  onDeleteLeadContact,
+  onCreateDeal,
+  onNotify,
+}: LeadContactSheetViewProps) {
+  const todayIso = useMemo(() => formatIsoDateLocal(new Date()), []);
+  const [viewMode, setViewMode] = useState<'sheet' | 'cards'>('sheet');
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | LeadContactStatus>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | LeadContactSource>('all');
+  const [generatorFilter, setGeneratorFilter] = useState<string>('all');
+
+  // Quick-add row bar state
+  const [quickName, setQuickName] = useState('');
+  const [quickContact, setQuickContact] = useState('');
+  const [quickPhone, setQuickPhone] = useState('');
+  const [quickArea, setQuickArea] = useState('');
+  const [quickGeneratedBy, setQuickGeneratedBy] = useState('');
+  const [quickSource, setQuickSource] = useState<LeadContactSource>('Referral / Partner');
+  const [quickValue, setQuickValue] = useState('');
+  const [quickNotes, setQuickNotes] = useState('');
+  const [quickError, setQuickError] = useState<string | null>(null);
+  const [addingQuick, setAddingQuick] = useState(false);
+
+  // Import / Paste from Google Sheets modal state
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importDefaultGenerator, setImportDefaultGenerator] = useState('');
+  const [importDefaultSource, setImportDefaultSource] =
+    useState<LeadContactSource>('Referral / Partner');
+  const [importing, setImporting] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [promotingId, setPromotingId] = useState<string | null>(null);
+  const quickNameInputRef = useRef<HTMLInputElement | null>(null);
+
+  const stats = useMemo(
+    () => computeLeadSheetStats(leadContacts, todayIso),
+    [leadContacts, todayIso],
+  );
+
+  const existingDealCompanies = useMemo(
+    () => new Set(existingDeals.map((d) => d.companyName.trim().toLowerCase())),
+    [existingDeals],
+  );
+
+  const filteredLeads = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const digits = search.replace(/[^0-9]/g, '');
+    return leadContacts.filter((lead) => {
+      if (statusFilter !== 'all' && lead.status !== statusFilter) return false;
+      if (sourceFilter !== 'all' && lead.source !== sourceFilter) return false;
+      if (generatorFilter === '__unassigned__') {
+        if (lead.generatedBy.trim()) return false;
+      } else if (generatorFilter !== 'all') {
+        if (lead.generatedBy.trim() !== generatorFilter) return false;
+      }
+      if (!q) return true;
+      const phoneDigitsMatch = digits
+        ? lead.phone.replace(/[^0-9]/g, '').includes(digits)
+        : false;
+      return (
+        lead.businessName.toLowerCase().includes(q) ||
+        lead.contactPerson.toLowerCase().includes(q) ||
+        lead.phone.toLowerCase().includes(q) ||
+        lead.email.toLowerCase().includes(q) ||
+        lead.area.toLowerCase().includes(q) ||
+        lead.category.toLowerCase().includes(q) ||
+        lead.generatedBy.toLowerCase().includes(q) ||
+        lead.notes.toLowerCase().includes(q) ||
+        phoneDigitsMatch
+      );
+    });
+  }, [leadContacts, search, statusFilter, sourceFilter, generatorFilter]);
+
+  const parsedImport = useMemo(() => {
+    if (!importText.trim()) return null;
+    return parseSpreadsheetPasteOrCsv(importText, {
+      ownerId,
+      defaultSource: importDefaultSource,
+      defaultGeneratedBy: importDefaultGenerator,
+      maxRows: LEAD_SHEET_MAX_IMPORT_ROWS,
+    });
+  }, [importText, ownerId, importDefaultSource, importDefaultGenerator]);
+
+  const handleQuickAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickName.trim()) {
+      setQuickError('Enter a business or lead name to add a row.');
+      quickNameInputRef.current?.focus();
+      return;
+    }
+    setAddingQuick(true);
+    setQuickError(null);
+    try {
+      const record = sanitizeLeadContact(
+        {
+          businessName: quickName,
+          contactPerson: quickContact,
+          phone: quickPhone,
+          area: quickArea,
+          source: quickSource,
+          generatedBy: quickGeneratedBy.trim() || currentUserName,
+          status: 'new',
+          estimatedValue: parseEstimatedValue(quickValue),
+          notes: quickNotes,
+        },
+        ownerId,
+      );
+      await onCreateLeadContact(record);
+      setQuickName('');
+      setQuickContact('');
+      setQuickPhone('');
+      setQuickArea('');
+      setQuickValue('');
+      setQuickNotes('');
+      onNotify?.(`Added "${record.businessName}" to Lead Contact Sheet.`);
+    } finally {
+      setAddingQuick(false);
+    }
+  };
+
+  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setImportText(reader.result);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleConfirmImport = async () => {
+    if (!parsedImport || parsedImport.leads.length === 0) return;
+    setImporting(true);
+    try {
+      await onBulkCreateLeadContacts(parsedImport.leads);
+      setImportOpen(false);
+      setImportText('');
+      onNotify?.(
+        `Imported ${parsedImport.leads.length} lead${parsedImport.leads.length === 1 ? '' : 's'} into Lead Contact Sheet.`,
+      );
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    if (filteredLeads.length === 0) return;
+    const csv = buildLeadSheetCsv(filteredLeads, currency);
+    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `desimuchads-lead-sheet-${todayIso}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    onNotify?.(`Exported ${filteredLeads.length} lead contact rows to CSV.`);
+  };
+
+  const handleCopyPhone = (lead: LeadContact) => {
+    if (!lead.phone.trim()) return;
+    void navigator.clipboard?.writeText(lead.phone);
+    setCopiedId(lead.id);
+    onNotify?.(`Copied phone: ${lead.phone}`);
+    window.setTimeout(() => setCopiedId((prev) => (prev === lead.id ? null : prev)), 1800);
+  };
+
+  const handlePromoteToPipeline = async (lead: LeadContact) => {
+    setPromotingId(lead.id);
+    try {
+      const defaultRetainer = currency === 'INR' ? 25000 : 1500;
+      const deal = buildDealFromLeadContact(
+        lead,
+        ownerId,
+        generateSafeId('deal'),
+        defaultRetainer,
+      );
+      await onCreateDeal(deal);
+      if (lead.status !== 'converted') {
+        await onUpdateLeadContact(lead.id, { status: 'converted' });
+      }
+      onNotify?.(`Sent "${lead.businessName}" to your Sales Pipeline.`);
+    } finally {
+      setPromotingId(null);
+    }
+  };
+
+  const commitField = (
+    lead: LeadContact,
+    field: keyof Omit<LeadContact, 'id' | 'ownerId'>,
+    rawValue: string,
+  ) => {
+    if (field === 'estimatedValue') {
+      const nextNum = parseEstimatedValue(rawValue);
+      if (nextNum === lead.estimatedValue) return;
+      void onUpdateLeadContact(lead.id, { estimatedValue: nextNum });
+      return;
+    }
+
+    const maxMap: Record<string, number> = {
+      businessName: 140,
+      contactPerson: 100,
+      phone: 40,
+      email: 160,
+      area: 140,
+      category: 80,
+      generatedBy: 100,
+      followUpDate: 20,
+      website: 300,
+      notes: 1000,
+    };
+    const nextStr = sanitizeText(rawValue, maxMap[field] ?? 140);
+    if (field === 'businessName' && !nextStr) return;
+    if (nextStr === lead[field]) return;
+    void onUpdateLeadContact(lead.id, { [field]: nextStr } as Partial<LeadContact>);
+  };
+
+  const hasUnassignedGenerator = useMemo(
+    () => leadContacts.some((l) => !l.generatedBy.trim()),
+    [leadContacts],
+  );
+
+  return (
+    <div className="space-y-4 min-w-0">
+      {/* Compact KPI Summary Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="studio-card-sm p-3.5">
+          <div className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider text-[#58546B]">
+            <span>Sheet Rows</span>
+            <FileSpreadsheet className="w-3.5 h-3.5 text-[#0D9488]" />
+          </div>
+          <p className="mt-1 font-display text-2xl font-extrabold text-[#14121E] tabular-nums">
+            {stats.total}
+          </p>
+          <p className="text-[11px] font-medium text-[#58546B]">
+            {stats.generators.length} lead generator{stats.generators.length === 1 ? '' : 's'}
+          </p>
+        </div>
+
+        <div className="studio-card-sm p-3.5">
+          <div className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider text-[#58546B]">
+            <span>With Phone</span>
+            <PhoneCall className="w-3.5 h-3.5 text-[#22C55E]" />
+          </div>
+          <p className="mt-1 font-display text-2xl font-extrabold text-[#14121E] tabular-nums">
+            {stats.withPhone}
+          </p>
+          <p className="text-[11px] font-medium text-[#58546B]">
+            1-tap Call &amp; WhatsApp
+          </p>
+        </div>
+
+        <div
+          className={`studio-card-sm p-3.5 ${
+            stats.followUpsDue > 0 ? '!bg-[#FEF9C3]' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider text-[#58546B]">
+            <span>Follow-Ups Due</span>
+            <CalendarClock
+              className={`w-3.5 h-3.5 ${
+                stats.followUpsDue > 0 ? 'text-[#FF5C35]' : 'text-[#58546B]'
+              }`}
+            />
+          </div>
+          <p className="mt-1 font-display text-2xl font-extrabold text-[#14121E] tabular-nums">
+            {stats.followUpsDue}
+          </p>
+          <p className="text-[11px] font-medium text-[#58546B]">
+            Due today or overdue
+          </p>
+        </div>
+
+        <div className="studio-card-sm p-3.5">
+          <div className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider text-[#58546B]">
+            <span>Qualified / Won</span>
+            <Users className="w-3.5 h-3.5 text-[#7C3AED]" />
+          </div>
+          <p className="mt-1 font-display text-2xl font-extrabold text-[#14121E] tabular-nums">
+            {stats.qualifiedOrConverted}
+          </p>
+          <p className="text-[11px] font-medium text-[#58546B]">
+            Ready or in pipeline
+          </p>
+        </div>
+
+        <div className="studio-card-sm p-3.5 col-span-2 sm:col-span-1">
+          <div className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider text-[#58546B]">
+            <span>Est. Potential</span>
+            <span className="font-mono text-[10px] font-extrabold text-[#14121E]">
+              {currency}
+            </span>
+          </div>
+          <p className="mt-1 font-display text-xl sm:text-2xl font-extrabold text-[#14121E] tabular-nums truncate">
+            {formatCurrency(stats.totalEstimatedValue, currency)}
+          </p>
+          <p className="text-[11px] font-medium text-[#58546B]">
+            Active sheet value
+          </p>
+        </div>
+      </div>
+
+      {/* Spreadsheet Action & Filter Toolbar */}
+      <div className="studio-card-sm p-4 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="font-display text-base sm:text-lg font-extrabold text-[#14121E] flex items-center gap-2">
+              <Table2 className="w-5 h-5 text-[#0D9488] shrink-0" />
+              <span>Lead Contact Sheet</span>
+              <span className="rounded-md border border-[#14121E] bg-[#D7FF40] px-2 py-0.5 text-[11px] font-mono font-extrabold text-[#14121E]">
+                Live Sheet
+              </span>
+            </h2>
+            <p className="text-xs text-[#58546B] mt-0.5">
+              Click any cell to edit inline like Google Sheets, track who generated each lead, or paste rows straight from Sheets/Excel.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl border-2 border-[#14121E] bg-[var(--studio-canvas)] p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('sheet')}
+                aria-label="Spreadsheet Grid view"
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-extrabold transition ${
+                  viewMode === 'sheet'
+                    ? 'bg-[#14121E] text-[var(--studio-pop)]'
+                    : 'text-[#14121E]'
+                }`}
+              >
+                <Table2 className="w-3.5 h-3.5" />
+                <span>Sheet</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('cards')}
+                aria-label="Mobile Cards view"
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-extrabold transition ${
+                  viewMode === 'cards'
+                    ? 'bg-[#14121E] text-[var(--studio-pop)]'
+                    : 'text-[#14121E]'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>Cards</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="studio-btn-pop px-3.5 py-2 text-xs"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Paste / Import CSV
+            </button>
+
+            <button
+              type="button"
+              disabled={filteredLeads.length === 0}
+              onClick={handleExportCsv}
+              className="studio-btn-outline px-3.5 py-2 text-xs disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
+          </div>
+        </div>
+
+        {/* Filter Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 pt-2 border-t-2 border-dashed border-[#14121E]/15">
+          <div className="relative lg:col-span-4">
+            <Search className="w-3.5 h-3.5 text-[#58546B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search business, contact, phone, area, notes..."
+              aria-label="Search lead contact sheet"
+              className="studio-input w-full !pl-8 !py-1.5 text-xs"
+            />
+          </div>
+
+          <div className="lg:col-span-3">
+            <select
+              aria-label="Filter by Generated By"
+              value={generatorFilter}
+              onChange={(e) => setGeneratorFilter(e.target.value)}
+              className="studio-input w-full !py-1.5 text-xs font-bold"
+            >
+              <option value="all">Generated By: Everyone ({leadContacts.length})</option>
+              {stats.generators.map((g) => (
+                <option key={g.name} value={g.name}>
+                  By {g.name} ({g.count})
+                </option>
+              ))}
+              {hasUnassignedGenerator && (
+                <option value="__unassigned__">Unassigned Generator</option>
+              )}
+            </select>
+          </div>
+
+          <div className="lg:col-span-3">
+            <select
+              aria-label="Filter by Lead Source"
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value as 'all' | LeadContactSource)}
+              className="studio-input w-full !py-1.5 text-xs font-bold"
+            >
+              <option value="all">All Sources</option>
+              {LEAD_CONTACT_SOURCES.map((src) => (
+                <option key={src} value={src}>
+                  {src}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="lg:col-span-2">
+            <select
+              aria-label="Filter by Lead Status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | LeadContactStatus)}
+              className="studio-input w-full !py-1.5 text-xs font-bold"
+            >
+              <option value="all">All Statuses</option>
+              {LEAD_CONTACT_STATUSES.map((st) => (
+                <option key={st.value} value={st.value}>
+                  {st.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Quick-Add Row Bar (Google Sheets Fast Entry) */}
+      <form
+        onSubmit={handleQuickAdd}
+        className="studio-card-sm p-3.5 bg-[#FFFDF7] space-y-2.5"
+        noValidate
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]">
+            <UserPlus className="w-3.5 h-3.5 text-[#7C3AED]" />
+            Quick Add Row to Sheet
+          </span>
+          {quickError && (
+            <span role="alert" className="text-xs font-bold text-rose-600">
+              {quickError}
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2">
+          <input
+            ref={quickNameInputRef}
+            type="text"
+            value={quickName}
+            onChange={(e) => {
+              setQuickName(e.target.value);
+              if (quickError) setQuickError(null);
+            }}
+            placeholder="Business / Lead Name *"
+            aria-label="New lead business name"
+            className="studio-input lg:col-span-2 !py-1.5 text-xs font-semibold"
+          />
+          <input
+            type="text"
+            value={quickContact}
+            onChange={(e) => setQuickContact(e.target.value)}
+            placeholder="Contact Person"
+            aria-label="New lead contact person"
+            className="studio-input lg:col-span-2 !py-1.5 text-xs"
+          />
+          <input
+            type="text"
+            value={quickPhone}
+            onChange={(e) => setQuickPhone(e.target.value)}
+            placeholder="Phone / WhatsApp"
+            aria-label="New lead phone"
+            className="studio-input lg:col-span-2 !py-1.5 text-xs font-mono"
+          />
+          <input
+            type="text"
+            value={quickGeneratedBy}
+            list="lead-generators-datalist"
+            onChange={(e) => setQuickGeneratedBy(e.target.value)}
+            placeholder="Generated By (Referrer / Rep)"
+            aria-label="New lead generated by"
+            className="studio-input lg:col-span-2 !py-1.5 text-xs"
+          />
+          <select
+            value={quickSource}
+            onChange={(e) => setQuickSource(e.target.value as LeadContactSource)}
+            aria-label="New lead source"
+            className="studio-input lg:col-span-2 !py-1.5 text-xs font-bold"
+          >
+            {LEAD_CONTACT_SOURCES.map((src) => (
+              <option key={src} value={src}>
+                {src}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={quickArea}
+            onChange={(e) => setQuickArea(e.target.value)}
+            placeholder="Area / City"
+            aria-label="New lead area"
+            className="studio-input lg:col-span-2 !py-1.5 text-xs"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+          <input
+            type="text"
+            value={quickValue}
+            onChange={(e) => setQuickValue(e.target.value)}
+            placeholder={`Est. Value (${currency}, e.g. 35000)`}
+            aria-label="New lead estimated value"
+            className="studio-input sm:col-span-3 !py-1.5 text-xs font-mono"
+          />
+          <input
+            type="text"
+            value={quickNotes}
+            onChange={(e) => setQuickNotes(e.target.value)}
+            placeholder="Notes, requirements, or call context..."
+            aria-label="New lead notes"
+            className="studio-input sm:col-span-7 !py-1.5 text-xs"
+          />
+          <button
+            type="submit"
+            disabled={addingQuick}
+            className="studio-btn-primary sm:col-span-2 py-1.5 px-3 text-xs justify-center disabled:opacity-60"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            {addingQuick ? 'Adding...' : 'Add Row'}
+          </button>
+        </div>
+
+        <datalist id="lead-generators-datalist">
+          {stats.generators.map((g) => (
+            <option key={g.name} value={g.name} />
+          ))}
+          {currentUserName && <option value={currentUserName} />}
+        </datalist>
+      </form>
+
+      {/* Main Sheet Grid or Mobile Cards View */}
+      {filteredLeads.length === 0 ? (
+        <div className="studio-card p-10 text-center space-y-3">
+          <div className="mx-auto w-12 h-12 rounded-2xl border-2 border-[#14121E] bg-[#CCFBF1] flex items-center justify-center">
+            <FileSpreadsheet className="w-6 h-6 text-[#0F766E]" />
+          </div>
+          <div className="space-y-1">
+            <p className="font-display text-base font-extrabold text-[#14121E]">
+              {leadContacts.length === 0
+                ? 'Your Lead Contact Sheet is ready'
+                : 'No sheet rows match your current filters'}
+            </p>
+            <p className="text-xs text-[#58546B] max-w-md mx-auto">
+              {leadContacts.length === 0
+                ? 'Add rows above, paste lead lists directly from Google Sheets or Excel, or save leads from Free Area Leads.'
+                : 'Clear your search or filter selections to view all saved contacts.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="studio-btn-pop px-4 py-2 text-xs"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Paste from Google Sheets / CSV
+            </button>
+            {leadContacts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setStatusFilter('all');
+                  setSourceFilter('all');
+                  setGeneratorFilter('all');
+                }}
+                className="studio-btn-outline px-4 py-2 text-xs"
+              >
+                Reset Filters
+              </button>
+            )}
+          </div>
+        </div>
+      ) : viewMode === 'sheet' ? (
+        <div className="studio-card overflow-hidden">
+          <div className="overflow-x-auto max-w-full">
+            <table className="w-full min-w-[1380px] border-collapse text-left">
+              <thead>
+                {/* Spreadsheet Column Letter Row */}
+                <tr className="bg-[#F5F2EB] border-b border-[#14121E]/20 text-[10px] font-mono font-bold text-[#58546B] text-center select-none">
+                  <th className="w-10 min-w-[40px] max-w-[40px] py-1 border-r border-[#14121E]/20 bg-[#ECE7DC] sticky left-0 z-20">
+                    #
+                  </th>
+                  <th className="py-1 border-r-2 border-[#14121E]/30 bg-[#F5F2EB] sticky left-10 z-20">
+                    A
+                  </th>
+                  <th className="py-1 border-r border-[#14121E]/15">B</th>
+                  <th className="py-1 border-r border-[#14121E]/15">C</th>
+                  <th className="py-1 border-r border-[#14121E]/15">D</th>
+                  <th className="py-1 border-r border-[#14121E]/15">E</th>
+                  <th className="py-1 border-r border-[#14121E]/15">F</th>
+                  <th className="py-1 border-r border-[#14121E]/15">G</th>
+                  <th className="py-1 border-r border-[#14121E]/15">H</th>
+                  <th className="py-1 border-r border-[#14121E]/15">I</th>
+                  <th className="py-1 border-r border-[#14121E]/15">J</th>
+                  <th className="py-1 border-r border-[#14121E]/15">K</th>
+                  <th className="py-1 border-r border-[#14121E]/15">L</th>
+                  <th className="py-1">Actions</th>
+                </tr>
+                {/* Column Header Titles */}
+                <tr className="border-b-2 border-[#14121E] bg-[var(--studio-soft)] text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]">
+                  <th className="w-10 min-w-[40px] max-w-[40px] py-2 px-1 text-center border-r border-[#14121E]/25 bg-[#E6E0F8] sticky left-0 z-20">
+                    Row
+                  </th>
+                  <th className="py-2 px-2.5 border-r-2 border-[#14121E]/30 bg-[var(--studio-soft)] min-w-[175px] sticky left-10 z-20">
+                    Business / Lead
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[130px]">
+                    Contact Person
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[195px]">
+                    Phone &amp; Outreach
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[135px]">
+                    Generated By
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[145px]">
+                    Source
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[130px]">
+                    Status
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[125px]">
+                    Area / City
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[130px]">
+                    Follow-Up
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[105px] text-right">
+                    Est. ({currency})
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[165px]">
+                    Email
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[140px]">
+                    Website / Social
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[200px]">
+                    Notes
+                  </th>
+                  <th className="py-2 px-2.5 text-center min-w-[110px]">
+                    Pipeline
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#14121E]/15 bg-white">
+                {filteredLeads.map((lead, idx) => {
+                  const waDigits = normalizeLeadWhatsappDigits(lead.phone);
+                  const telHref = buildSafeTelHref(lead.phone);
+                  const safeWeb = isSafeHttpUrl(lead.website) ? lead.website : '';
+                  const isDue =
+                    Boolean(lead.followUpDate) &&
+                    lead.followUpDate <= todayIso &&
+                    lead.status !== 'converted' &&
+                    lead.status !== 'not_interested';
+                  const alreadyInPipeline =
+                    lead.status === 'converted' ||
+                    existingDealCompanies.has(lead.businessName.trim().toLowerCase());
+
+                  return (
+                    <tr
+                      key={lead.id}
+                      className="group hover:bg-[#FAF8F2] transition-colors"
+                    >
+                      {/* Row # */}
+                      <td className="w-10 min-w-[40px] max-w-[40px] border-r border-[#14121E]/20 bg-[#F5F2EB] text-center font-mono text-[11px] font-bold text-[#58546B] sticky left-0 z-10">
+                        {idx + 1}
+                      </td>
+
+                      {/* A: Business Name (Frozen Column) */}
+                      <td className="border-r-2 border-[#14121E]/30 bg-white group-hover:bg-[#FAF8F2] p-0 sticky left-10 z-10">
+                        <SheetCellInput
+                          value={lead.businessName}
+                          required
+                          maxLength={140}
+                          ariaLabel={`Business name row ${idx + 1}`}
+                          onCommit={(val) => commitField(lead, 'businessName', val)}
+                          className="font-bold"
+                        />
+                      </td>
+
+                      {/* B: Contact Person */}
+                      <td className="border-r border-[#14121E]/15 p-0">
+                        <SheetCellInput
+                          value={lead.contactPerson}
+                          maxLength={100}
+                          placeholder="Add contact"
+                          ariaLabel={`Contact person for ${lead.businessName}`}
+                          onCommit={(val) => commitField(lead, 'contactPerson', val)}
+                        />
+                      </td>
+
+                      {/* C: Phone + Inline Call/WhatsApp/Copy */}
+                      <td className="border-r border-[#14121E]/15 p-0">
+                        <div className="flex items-center pr-1.5">
+                          <SheetCellInput
+                            value={lead.phone}
+                            maxLength={40}
+                            placeholder="+91..."
+                            ariaLabel={`Phone for ${lead.businessName}`}
+                            onCommit={(val) => commitField(lead, 'phone', val)}
+                            className="font-mono font-semibold"
+                          />
+                          {lead.phone.trim() && (
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              {telHref && (
+                                <a
+                                  href={telHref}
+                                  title={`Call ${lead.businessName}`}
+                                  aria-label={`Call ${lead.businessName}`}
+                                  className="rounded border border-[#14121E]/40 bg-white p-1 text-[#14121E] hover:bg-[#D7FF40] transition"
+                                >
+                                  <PhoneCall className="w-3 h-3" />
+                                </a>
+                              )}
+                              {waDigits && (
+                                <a
+                                  href={`https://wa.me/${waDigits}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={`WhatsApp ${lead.businessName}`}
+                                  aria-label={`WhatsApp ${lead.businessName}`}
+                                  className="rounded border border-[#14121E]/40 bg-[#22C55E] p-1 text-white hover:brightness-95 transition"
+                                >
+                                  <MessageCircle className="w-3 h-3" />
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleCopyPhone(lead)}
+                                title="Copy phone"
+                                aria-label={`Copy phone for ${lead.businessName}`}
+                                className="rounded border border-[#14121E]/40 bg-white p-1 text-[#14121E] hover:bg-[#F5F2EB] transition"
+                              >
+                                {copiedId === lead.id ? (
+                                  <Check className="w-3 h-3 text-[#0F766E]" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* D: Generated By */}
+                      <td className="border-r border-[#14121E]/15 p-0">
+                        <SheetCellInput
+                          value={lead.generatedBy}
+                          maxLength={100}
+                          listId="lead-generators-datalist"
+                          placeholder="Referrer / Rep"
+                          ariaLabel={`Generated by for ${lead.businessName}`}
+                          onCommit={(val) => commitField(lead, 'generatedBy', val)}
+                          className="font-semibold text-[#6D28D9]"
+                        />
+                      </td>
+
+                      {/* E: Source */}
+                      <td className="border-r border-[#14121E]/15 px-1.5 py-1">
+                        <select
+                          aria-label={`Source for ${lead.businessName}`}
+                          value={lead.source}
+                          onChange={(e) => {
+                            const nextSrc = e.target.value as LeadContactSource;
+                            if (nextSrc !== lead.source) {
+                              void onUpdateLeadContact(lead.id, { source: nextSrc });
+                            }
+                          }}
+                          className="w-full rounded border border-[#14121E]/25 bg-white px-1.5 py-1 text-[11px] font-bold text-[#14121E] focus:border-[#7C3AED] outline-none"
+                        >
+                          {LEAD_CONTACT_SOURCES.map((src) => (
+                            <option key={src} value={src}>
+                              {src}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+
+                      {/* F: Status */}
+                      <td className="border-r border-[#14121E]/15 px-1.5 py-1">
+                        <select
+                          aria-label={`Status for ${lead.businessName}`}
+                          value={lead.status}
+                          onChange={(e) => {
+                            const nextSt = e.target.value as LeadContactStatus;
+                            if (nextSt !== lead.status) {
+                              void onUpdateLeadContact(lead.id, { status: nextSt });
+                            }
+                          }}
+                          className={`w-full rounded border border-[#14121E] px-1.5 py-1 text-[11px] font-extrabold outline-none ${STATUS_STYLE[lead.status]}`}
+                        >
+                          {LEAD_CONTACT_STATUSES.map((st) => (
+                            <option key={st.value} value={st.value}>
+                              {st.label}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+
+                      {/* G: Area / City */}
+                      <td className="border-r border-[#14121E]/15 p-0">
+                        <SheetCellInput
+                          value={lead.area}
+                          maxLength={140}
+                          placeholder="City / Locality"
+                          ariaLabel={`Area for ${lead.businessName}`}
+                          onCommit={(val) => commitField(lead, 'area', val)}
+                        />
+                      </td>
+
+                      {/* H: Follow-Up Date */}
+                      <td
+                        className={`border-r border-[#14121E]/15 p-0 ${
+                          isDue ? 'bg-[#FEF3C7]' : ''
+                        }`}
+                      >
+                        <SheetCellInput
+                          type="date"
+                          value={lead.followUpDate}
+                          ariaLabel={`Follow-up date for ${lead.businessName}`}
+                          onCommit={(val) => commitField(lead, 'followUpDate', val)}
+                          className={`font-mono text-[11px] ${
+                            isDue ? 'font-extrabold text-[#B45309]' : ''
+                          }`}
+                        />
+                      </td>
+
+                      {/* I: Estimated Value */}
+                      <td className="border-r border-[#14121E]/15 p-0">
+                        <SheetCellInput
+                          type="number"
+                          value={lead.estimatedValue > 0 ? String(lead.estimatedValue) : ''}
+                          placeholder="0"
+                          ariaLabel={`Estimated value for ${lead.businessName}`}
+                          onCommit={(val) => commitField(lead, 'estimatedValue', val)}
+                          className="text-right font-mono font-bold tabular-nums"
+                        />
+                      </td>
+
+                      {/* J: Email */}
+                      <td className="border-r border-[#14121E]/15 p-0">
+                        <div className="flex items-center pr-1">
+                          <SheetCellInput
+                            type="email"
+                            value={lead.email}
+                            maxLength={160}
+                            placeholder="email@domain.com"
+                            ariaLabel={`Email for ${lead.businessName}`}
+                            onCommit={(val) => commitField(lead, 'email', val)}
+                          />
+                          {lead.email.trim() && (
+                            <a
+                              href={`mailto:${lead.email.trim()}`}
+                              title={`Email ${lead.businessName}`}
+                              aria-label={`Email ${lead.businessName}`}
+                              className="rounded border border-[#14121E]/30 bg-white p-1 text-[#58546B] hover:text-[#14121E] shrink-0"
+                            >
+                              <Mail className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* K: Website / Social */}
+                      <td className="border-r border-[#14121E]/15 p-0">
+                        <div className="flex items-center pr-1">
+                          <SheetCellInput
+                            value={lead.website}
+                            maxLength={300}
+                            placeholder="https://..."
+                            ariaLabel={`Website for ${lead.businessName}`}
+                            onCommit={(val) => commitField(lead, 'website', val)}
+                          />
+                          {safeWeb && (
+                            <a
+                              href={safeWeb}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={`Open website for ${lead.businessName}`}
+                              aria-label={`Open website for ${lead.businessName}`}
+                              className="rounded border border-[#14121E]/30 bg-white p-1 text-[#7C3AED] hover:bg-[#EDE9FE] shrink-0"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* L: Notes */}
+                      <td className="border-r border-[#14121E]/15 p-0">
+                        <SheetCellInput
+                          value={lead.notes}
+                          maxLength={1000}
+                          placeholder="Add notes..."
+                          ariaLabel={`Notes for ${lead.businessName}`}
+                          onCommit={(val) => commitField(lead, 'notes', val)}
+                        />
+                      </td>
+
+                      {/* Actions */}
+                      <td className="px-2 py-1 text-center">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={alreadyInPipeline || promotingId === lead.id}
+                            onClick={() => void handlePromoteToPipeline(lead)}
+                            title={
+                              alreadyInPipeline
+                                ? 'Already in Sales Pipeline'
+                                : 'Send to Sales Pipeline'
+                            }
+                            aria-label={`Send ${lead.businessName} to pipeline`}
+                            className={`inline-flex items-center gap-1 rounded-md border border-[#14121E] px-2 py-1 text-[11px] font-extrabold transition ${
+                              alreadyInPipeline
+                                ? 'bg-[#CCFBF1] text-[#0F766E] cursor-default'
+                                : 'bg-[#14121E] text-[#D7FF40] hover:brightness-110'
+                            }`}
+                          >
+                            {alreadyInPipeline ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <ArrowRightCircle className="w-3 h-3" />
+                            )}
+                            <span>{alreadyInPipeline ? 'Sent' : 'Deal'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteLeadContact(lead.id)}
+                            title="Delete row"
+                            aria-label={`Delete lead ${lead.businessName}`}
+                            className="rounded-md border border-[#14121E]/40 bg-white p-1 text-[#58546B] hover:border-[#14121E] hover:bg-rose-500 hover:text-white transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="border-t-2 border-[#14121E] bg-[#F5F2EB] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-[#58546B]">
+            <span>
+              Showing {filteredLeads.length} of {leadContacts.length} contact rows · Edits save automatically when you leave a cell
+            </span>
+            <span className="font-mono text-[#14121E]">
+              Filtered Value:{' '}
+              {formatCurrency(
+                filteredLeads
+                  .filter((l) => l.status !== 'not_interested')
+                  .reduce((sum, l) => sum + (l.estimatedValue || 0), 0),
+                currency,
+              )}
+            </span>
+          </div>
+        </div>
+      ) : (
+        /* Mobile-First Cards View */
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+          {filteredLeads.map((lead, idx) => {
+            const waDigits = normalizeLeadWhatsappDigits(lead.phone);
+            const telHref = buildSafeTelHref(lead.phone);
+            const alreadyInPipeline =
+              lead.status === 'converted' ||
+              existingDealCompanies.has(lead.businessName.trim().toLowerCase());
+            return (
+              <article
+                key={lead.id}
+                className="studio-card-sm p-4 flex flex-col justify-between gap-3"
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-mono text-[10px] font-bold text-[#58546B]">
+                        ROW #{idx + 1} · {lead.source}
+                      </span>
+                      <h3 className="font-display text-base font-extrabold text-[#14121E] break-words">
+                        {lead.businessName}
+                      </h3>
+                      <p className="text-xs text-[#58546B]">
+                        {[lead.contactPerson, lead.area].filter(Boolean).join(' · ') || 'No contact person yet'}
+                      </p>
+                    </div>
+                    <select
+                      aria-label={`Card status for ${lead.businessName}`}
+                      value={lead.status}
+                      onChange={(e) =>
+                        void onUpdateLeadContact(lead.id, {
+                          status: e.target.value as LeadContactStatus,
+                        })
+                      }
+                      className={`rounded-lg border-2 border-[#14121E] px-2 py-1 text-[11px] font-extrabold shrink-0 ${STATUS_STYLE[lead.status]}`}
+                    >
+                      {LEAD_CONTACT_STATUSES.map((st) => (
+                        <option key={st.value} value={st.value}>
+                          {st.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                    {lead.generatedBy && (
+                      <span className="rounded border border-[#14121E] bg-[#EDE9FE] text-[#6D28D9] px-2 py-0.5">
+                        By: {lead.generatedBy}
+                      </span>
+                    )}
+                    {lead.estimatedValue > 0 && (
+                      <span className="rounded border border-[#14121E] bg-[#D7FF40] text-[#14121E] font-mono px-2 py-0.5">
+                        {formatCurrency(lead.estimatedValue, currency)}
+                      </span>
+                    )}
+                    {lead.followUpDate && (
+                      <span className="rounded border border-[#14121E] bg-[#FEF9C3] text-[#854D0E] font-mono px-2 py-0.5">
+                        Follow-up: {lead.followUpDate}
+                      </span>
+                    )}
+                  </div>
+
+                  {lead.phone && (
+                    <div className="rounded-xl border-2 border-[#14121E] bg-[#F0FDF4] px-3 py-2 flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-extrabold text-[#14121E] truncate">
+                        {lead.phone}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {telHref && (
+                          <a
+                            href={telHref}
+                            aria-label={`Call ${lead.businessName}`}
+                            className="rounded-md border border-[#14121E] bg-white px-2 py-1 text-[11px] font-extrabold text-[#14121E] inline-flex items-center gap-1"
+                          >
+                            <PhoneCall className="w-3 h-3" />
+                            Call
+                          </a>
+                        )}
+                        {waDigits && (
+                          <a
+                            href={`https://wa.me/${waDigits}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`WhatsApp ${lead.businessName}`}
+                            className="rounded-md border border-[#14121E] bg-[#22C55E] px-2 py-1 text-[11px] font-extrabold text-white inline-flex items-center gap-1"
+                          >
+                            <MessageCircle className="w-3 h-3" />
+                            WA
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {lead.notes && (
+                    <p className="text-xs text-[#58546B] leading-relaxed">
+                      {lead.notes}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t-2 border-dashed border-[#14121E]/15">
+                  <button
+                    type="button"
+                    disabled={alreadyInPipeline || promotingId === lead.id}
+                    onClick={() => void handlePromoteToPipeline(lead)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border-2 border-[#14121E] px-3 py-1.5 text-xs font-extrabold transition ${
+                      alreadyInPipeline
+                        ? 'bg-[#CCFBF1] text-[#0F766E] cursor-default'
+                        : 'bg-[#14121E] text-[#D7FF40]'
+                    }`}
+                  >
+                    {alreadyInPipeline ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        In Pipeline
+                      </>
+                    ) : (
+                      <>
+                        <ArrowRightCircle className="w-3.5 h-3.5" />
+                        Send to Pipeline
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onDeleteLeadContact(lead.id)}
+                    aria-label={`Delete lead ${lead.businessName}`}
+                    className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-rose-500 hover:text-white transition"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Paste from Google Sheets / Upload CSV Modal */}
+      <Modal
+        open={importOpen}
+        title="Paste from Google Sheets or Upload CSV"
+        subtitle="Copy rows directly from Google Sheets / Excel and paste below, or upload a .csv file (up to 100 rows at once)."
+        onClose={() => setImportOpen(false)}
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="import-default-generator"
+                className="block text-[11px] font-extrabold uppercase tracking-wider text-[#14121E] mb-1"
+              >
+                Default Generated By (Referrer / Partner / Rep)
+              </label>
+              <input
+                id="import-default-generator"
+                type="text"
+                value={importDefaultGenerator}
+                onChange={(e) => setImportDefaultGenerator(e.target.value)}
+                placeholder="e.g., Rohan Partner or External Scout"
+                className="studio-input w-full !py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="import-default-source"
+                className="block text-[11px] font-extrabold uppercase tracking-wider text-[#14121E] mb-1"
+              >
+                Default Source (if not in sheet)
+              </label>
+              <select
+                id="import-default-source"
+                value={importDefaultSource}
+                onChange={(e) => setImportDefaultSource(e.target.value as LeadContactSource)}
+                className="studio-input w-full !py-2 text-xs font-bold"
+              >
+                {LEAD_CONTACT_SOURCES.map((src) => (
+                  <option key={src} value={src}>
+                    {src}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="import-paste-area"
+                className="text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]"
+              >
+                Paste Google Sheets / CSV Rows
+              </label>
+              <div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values"
+                  onChange={handleImportFile}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="studio-btn-outline px-2.5 py-1 text-[11px]"
+                >
+                  <Upload className="w-3 h-3" />
+                  Choose .CSV File
+                </button>
+              </div>
+            </div>
+            <textarea
+              id="import-paste-area"
+              rows={6}
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+              placeholder={
+                'Business Name\tContact Person\tPhone\tArea\tGenerated By\tEst Value\nChai Tapri\tRohan\t9820112233\tBandra West\tAarav Partner\t35000'
+              }
+              className="studio-input w-full font-mono text-xs leading-relaxed"
+            />
+          </div>
+
+          {parsedImport && (
+            <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[#14121E]">
+                <span>
+                  Detected:{' '}
+                  <span className="font-mono text-[#0D9488]">
+                    {parsedImport.delimiter === '\t'
+                      ? 'Google Sheets / Tab-Separated'
+                      : 'CSV (Comma-Separated)'}
+                  </span>{' '}
+                  · {parsedImport.hasHeaderRow ? 'Headers auto-mapped' : 'Positional columns'}
+                </span>
+                <span className="rounded border border-[#14121E] bg-[#D7FF40] px-2 py-0.5 font-mono text-[11px] font-extrabold">
+                  {parsedImport.leads.length} ready
+                </span>
+              </div>
+
+              {parsedImport.leads.length > 0 && (
+                <div className="overflow-x-auto rounded-lg border border-[#14121E]/25 bg-white">
+                  <table className="w-full text-left text-[11px] border-collapse">
+                    <thead>
+                      <tr className="bg-[var(--studio-soft)] border-b border-[#14121E]/20 font-extrabold text-[#14121E]">
+                        <th className="py-1.5 px-2">Business</th>
+                        <th className="py-1.5 px-2">Contact</th>
+                        <th className="py-1.5 px-2">Phone</th>
+                        <th className="py-1.5 px-2">Generated By</th>
+                        <th className="py-1.5 px-2">Area</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#14121E]/10">
+                      {parsedImport.leads.slice(0, 5).map((row) => (
+                        <tr key={row.id}>
+                          <td className="py-1.5 px-2 font-bold text-[#14121E]">
+                            {row.businessName}
+                          </td>
+                          <td className="py-1.5 px-2 text-[#58546B]">
+                            {row.contactPerson || '—'}
+                          </td>
+                          <td className="py-1.5 px-2 font-mono">{row.phone || '—'}</td>
+                          <td className="py-1.5 px-2 text-[#6D28D9] font-semibold">
+                            {row.generatedBy || '—'}
+                          </td>
+                          <td className="py-1.5 px-2 text-[#58546B]">{row.area || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {parsedImport.leads.length > 5 && (
+                    <p className="px-2 py-1 text-[10px] font-bold text-[#58546B] bg-[#FAF8F2]">
+                      + {parsedImport.leads.length - 5} more rows ready to import
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {parsedImport.truncatedCount > 0 && (
+                <p className="text-[11px] font-bold text-amber-800">
+                  Only the first {LEAD_SHEET_MAX_IMPORT_ROWS} rows will be imported in one batch ({parsedImport.truncatedCount} extra rows skipped).
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setImportOpen(false)}
+              className="studio-btn-outline px-4 py-2 text-xs"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={!parsedImport || parsedImport.leads.length === 0 || importing}
+              onClick={() => void handleConfirmImport()}
+              className="studio-btn-primary px-4 py-2 text-xs disabled:opacity-50"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {importing
+                ? 'Importing...'
+                : `Import ${parsedImport?.leads.length ?? 0} Leads to Sheet`}
+            </button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+}
