@@ -42,6 +42,7 @@ function createPersistentDb(): Firestore {
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
+        experimentalAutoDetectLongPolling: true,
       },
       firebaseConfig.firestoreDatabaseId,
     );
@@ -71,6 +72,13 @@ export async function registerWithEmailPassword(name: string, email: string, pas
     // Non-fatal if verification email rate-limited
   }
   return cred;
+}
+
+export async function resendCurrentUserVerificationEmail(): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Sign in with your email first.');
+  }
+  await sendEmailVerification(auth.currentUser);
 }
 
 export async function requestEmailPasswordReset(email: string) {

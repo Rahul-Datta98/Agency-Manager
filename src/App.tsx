@@ -28,6 +28,7 @@ import {
   googleProvider,
   registerWithEmailPassword,
   requestEmailPasswordReset,
+  resendCurrentUserVerificationEmail,
   signInWithEmailPassword,
 } from './lib/firebase';
 import {
@@ -40,11 +41,18 @@ import {
   fetchAccessibleWorkspaces,
   loadWorkspaceFromFirestore,
   saveWorkspaceSettingsInFirestore,
+  subscribeToWorkspaceRealtime,
   syncLocalWorkspaceToFirestore,
   updateFirestoreRecord,
   updateUserProfileInFirestore,
   updateWorkspaceRoleWithAccess,
 } from './lib/erpStore';
+import {
+  classifySyncError,
+  resolveTargetWorkspaceOwnerId,
+  shouldOfferLocalMerge,
+  type CloudSyncState,
+} from './utils/workspaceSync';
 import { createEmptyDataset, type ErpDataset } from './data/demoSeed';
 import type {
   AutomationFlow,
@@ -128,6 +136,24 @@ const WORKSPACE_STORAGE_KEY = 'meridian_erp_workspace_v4';
 const STUDIO_THEME_KEY = 'meridian_studio_theme_v1';
 const MRR_GOAL_KEY = 'meridian_mrr_goal_v1';
 const ACTIVE_ROLE_KEY = 'meridian_active_role_v1';
+const LAST_WORKSPACE_KEY_PREFIX = 'meridian_last_workspace_v1_';
+
+function loadSavedWorkspaceId(uid: string): string | null {
+  try {
+    const val = window.localStorage.getItem(`${LAST_WORKSPACE_KEY_PREFIX}${uid}`);
+    return val && val.trim().length > 0 ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastWorkspaceId(uid: string, targetOwnerId: string): void {
+  try {
+    window.localStorage.setItem(`${LAST_WORKSPACE_KEY_PREFIX}${uid}`, targetOwnerId);
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 const APP_META: Record<NavSection, { label: string; peers: NavSection[] }> = {
   home: { label: 'Desi Muchads', peers: ['calendar', 'copilot', 'overview', 'crm', 'finance'] },
@@ -283,10 +309,14 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   // In-memory only admin Bearer session (never persisted to localStorage/sessionStorage)
   const [adminSession, setAdminSession] = useState<AdminSessionInfo | null>(null);
+  const [unlockedAdminMode, setUnlockedAdminMode] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [clearingData, setClearingData] = useState(false);
   const [syncingLocal, setSyncingLocal] = useState(false);
+  const [syncState, setSyncState] = useState<CloudSyncState>('local_only');
+  const [checkingVerify, setCheckingVerify] = useState(false);
+  const [resendingVerify, setResendingVerify] = useState(false);
 
   const [sharedWorkspaces, setSharedWorkspaces] = useState<WorkspaceAccess[]>([]);
   const [activeWorkspaceOwnerId, setActiveWorkspaceOwnerId] = useState<string | null>(null);
@@ -303,16 +333,17 @@ export default function App() {
         : null,
     [isOwnWorkspace, activeWorkspaceOwnerId, sharedWorkspaces],
   );
-  const canManageTeam = Boolean(adminSession) || isOwnWorkspace || activeMembership?.role === 'owner';
+  const canManageTeam =
+    unlockedAdminMode || Boolean(adminSession) || isOwnWorkspace || activeMembership?.role === 'owner';
 
   const allowedSections = useMemo(
     () =>
       getEffectiveAllowedSections(
         activeRole,
         activeMembership?.allowedSections,
-        Boolean(adminSession) || (isOwnWorkspace && activeRole === 'owner'),
+        unlockedAdminMode || Boolean(adminSession) || (isOwnWorkspace && activeRole === 'owner'),
       ),
-    [activeRole, activeMembership?.allowedSections, adminSession, isOwnWorkspace],
+    [activeRole, activeMembership?.allowedSections, adminSession, unlockedAdminMode, isOwnWorkspace],
   );
 
   const ownerId = user ? activeWorkspaceOwnerId ?? user.uid : 'local_workspace';
@@ -395,19 +426,28 @@ export default function App() {
   }, []);
 
   const persistCloud = useCallback(
-    async (task: () => Promise<void>, fallbackMsg = 'Could not sync change to Firebase.') => {
-      if (!user) return;
+    async (
+      task: () => Promise<void>,
+      fallbackMsg = 'Could not sync change to Firebase.',
+    ): Promise<boolean> => {
+      if (!user) return true;
+      if (!user.emailVerified) {
+        setSyncState('unverified_email');
+        setAuthError(
+          'Your email is not verified yet. Click the verification link in your inbox (then tap "I Verified — Sync Now") or sign in with Google for instant Firebase sync.',
+        );
+        return false;
+      }
+      setSyncState('saving');
       try {
         await task();
+        setSyncState('live');
+        return true;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : fallbackMsg;
-        if (msg.includes('Missing or insufficient permissions') || msg.includes('PERMISSION_DENIED')) {
-          setAuthError('Your assigned workspace role does not have permission for that change.');
-        } else if (msg.includes('Quota exceeded')) {
-          setAuthError('Firebase daily free-tier quota exceeded. Quota resets at midnight Pacific.');
-        } else {
-          setAuthError(fallbackMsg);
-        }
+        const classified = classifySyncError(err, user.emailVerified, fallbackMsg);
+        setSyncState(classified.kind === 'offline' ? 'offline_cached' : 'error');
+        setAuthError(classified.message);
+        return false;
       }
     },
     [user],
@@ -491,6 +531,15 @@ export default function App() {
       setLoadingCloud(true);
       setAuthError(null);
       try {
+        if (!firebaseUser.emailVerified) {
+          setSyncState('unverified_email');
+          setActiveWorkspaceOwnerId(firebaseUser.uid);
+          setLoadingCloud(false);
+          return;
+        }
+
+        setSyncState('connecting');
+
         // 1. Discover any team workspaces this user has been invited to
         const memberships = firebaseUser.email
           ? await fetchAccessibleWorkspaces(firebaseUser.email, bumpQuota)
@@ -498,35 +547,25 @@ export default function App() {
         const otherWorkspaces = memberships.filter((m) => m.ownerId !== firebaseUser.uid);
         setSharedWorkspaces(otherWorkspaces);
 
-        // 2. Resolve target workspace: explicit switch > ?workspace= link > current > own UID
-        let targetOwnerId = explicitWorkspaceOwnerId ?? activeWorkspaceOwnerId ?? firebaseUser.uid;
-        if (!explicitWorkspaceOwnerId && initialUrl.invitedWorkspaceId) {
-          if (initialUrl.invitedWorkspaceId === firebaseUser.uid) {
-            targetOwnerId = firebaseUser.uid;
-          } else {
-            const matchedInvite = otherWorkspaces.find(
-              (m) => m.ownerId === initialUrl.invitedWorkspaceId,
-            );
-            if (matchedInvite) {
-              targetOwnerId = matchedInvite.ownerId;
-            } else {
-              setAuthError(
-                `Your Google account (${firebaseUser.email ?? 'unknown'}) is not yet on the invited team list for that workspace. Ask the workspace owner to add your email in Settings → Team Access.`,
-              );
-              targetOwnerId = firebaseUser.uid;
-            }
-          }
+        // 2. Resolve target workspace: explicit switch > ?workspace= link > current/saved > auto-join shared team workspace > own UID
+        const resolution = resolveTargetWorkspaceOwnerId({
+          currentUserUid: firebaseUser.uid,
+          explicitWorkspaceOwnerId,
+          invitedWorkspaceIdFromUrl: initialUrl.invitedWorkspaceId,
+          savedWorkspaceOwnerId: loadSavedWorkspaceId(firebaseUser.uid),
+          currentActiveWorkspaceOwnerId: activeWorkspaceOwnerId,
+          otherWorkspaces,
+        });
+
+        if (resolution.missingInviteWarning) {
+          setAuthError(
+            `Your account (${firebaseUser.email ?? 'unknown'}) is not yet on the invited team list for that workspace. Ask the workspace owner to add your email in Admin Panel.`,
+          );
         }
 
-        const matchedMembership =
-          targetOwnerId !== firebaseUser.uid
-            ? otherWorkspaces.find((m) => m.ownerId === targetOwnerId) ?? null
-            : null;
-        if (targetOwnerId !== firebaseUser.uid && !matchedMembership) {
-          targetOwnerId = firebaseUser.uid;
-        }
-
+        const { targetOwnerId, matchedMembership } = resolution;
         setActiveWorkspaceOwnerId(targetOwnerId);
+        saveLastWorkspaceId(firebaseUser.uid, targetOwnerId);
 
         const loaded = await loadWorkspaceFromFirestore(
           targetOwnerId,
@@ -549,22 +588,22 @@ export default function App() {
               setPortalClientId(matchedMembership.assignedClientIds[0]);
             }
           }
+          setLocalPendingCount(0);
         } else {
-          // Check if local browser storage has unsynced records we can migrate
+          // Check if local browser storage has unsynced records we can push/merge into Firebase
           const localSnap = loadLocalWorkspace();
           const localCount = countDatasetRecords(localSnap);
-          const cloudCount = countDatasetRecords(loaded.dataset);
-          setLocalPendingCount(localCount > 0 && cloudCount === 0 ? localCount : 0);
+          setLocalPendingCount(shouldOfferLocalMerge(localCount, true) ? localCount : 0);
         }
+        setSyncState('live');
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to sync with Firestore.';
-        if (msg.includes('Quota exceeded')) {
-          setAuthError(
-            'Firestore daily free-tier quota exceeded. Quota resets at midnight Pacific time.',
-          );
-        } else {
-          setAuthError('Could not load cloud records. Please check your connection and retry.');
-        }
+        const classified = classifySyncError(
+          err,
+          firebaseUser.emailVerified,
+          'Could not load cloud records. Please check your connection and retry.',
+        );
+        setSyncState(classified.kind === 'offline' ? 'offline_cached' : 'error');
+        setAuthError(classified.message);
       } finally {
         setLoadingCloud(false);
       }
@@ -583,6 +622,7 @@ export default function App() {
       if (nextUser) {
         void refreshCloudWorkspace(nextUser);
       } else {
+        setSyncState('local_only');
         setSharedWorkspaces([]);
         setActiveWorkspaceOwnerId(null);
         setLocalPendingCount(0);
@@ -594,6 +634,94 @@ export default function App() {
       unsubscribe();
     };
   }, [refreshCloudWorkspace]);
+
+  // Real-time Firestore onSnapshot listeners so clients & ERP records sync live between Mobile & PC
+  const userUid = user?.uid ?? null;
+  const userEmailVerified = Boolean(user?.emailVerified);
+  useEffect(() => {
+    if (!authReady || !userUid || !userEmailVerified || !activeWorkspaceOwnerId) {
+      return;
+    }
+
+    const unsubscribeRealtime = subscribeToWorkspaceRealtime(activeWorkspaceOwnerId, {
+      onCollectionData: (colName, items, meta) => {
+        setData((prev) => ({
+          ...prev,
+          [colName]: items,
+        }));
+        setSyncState(
+          meta.hasPendingWrites ? 'saving' : meta.fromCache ? 'offline_cached' : 'live',
+        );
+      },
+      onSettingsData: (settings, meta) => {
+        setStudioTheme(settings.studioTheme);
+        if (settings.mrrGoal >= 1000) {
+          setMrrGoal(settings.mrrGoal);
+        }
+        setData((prev) => ({
+          ...prev,
+          profile: {
+            ...prev.profile,
+            agencyName: settings.agencyName,
+            currency: settings.currency,
+            defaultTaxRate: settings.defaultTaxRate,
+            targetUtilization: settings.targetUtilization,
+          },
+        }));
+        setSyncState(
+          meta.hasPendingWrites ? 'saving' : meta.fromCache ? 'offline_cached' : 'live',
+        );
+      },
+      onQuota: bumpQuota,
+      onError: (_path, err) => {
+        const classified = classifySyncError(
+          err,
+          userEmailVerified,
+          'Live Firebase sync paused. Check your connection or sign in again.',
+        );
+        setSyncState(classified.kind === 'offline' ? 'offline_cached' : 'error');
+        setAuthError(classified.message);
+      },
+    });
+
+    return () => {
+      unsubscribeRealtime();
+    };
+  }, [authReady, userUid, userEmailVerified, activeWorkspaceOwnerId, bumpQuota]);
+
+  const handleCheckEmailVerification = async () => {
+    if (!auth.currentUser) return;
+    setCheckingVerify(true);
+    setAuthError(null);
+    try {
+      await auth.currentUser.reload();
+      await auth.currentUser.getIdToken(true);
+      const refreshedUser = auth.currentUser;
+      if (refreshedUser.emailVerified) {
+        setUser(Object.assign(Object.create(Object.getPrototypeOf(refreshedUser)), refreshedUser));
+        await refreshCloudWorkspace(refreshedUser);
+        showToast('Email verified! Live Firebase sync across Mobile & PC is now active.');
+      } else {
+        showToast('Email is not verified yet. Open the verification email in your inbox and click the link first.');
+      }
+    } catch {
+      setAuthError('Could not check verification status. Please try signing in again.');
+    } finally {
+      setCheckingVerify(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setResendingVerify(true);
+    try {
+      await resendCurrentUserVerificationEmail();
+      showToast('Verification email resent! Check your inbox and spam folder.');
+    } catch {
+      setAuthError('Could not resend verification email right now. Please wait a minute and retry.');
+    } finally {
+      setResendingVerify(false);
+    }
+  };
 
   const handleSignIn = async () => {
     setAuthError(null);
@@ -661,9 +789,17 @@ export default function App() {
 
   const handleAdminAuthenticated = (session: AdminSessionInfo) => {
     setAdminSession(session);
+    setUnlockedAdminMode(false);
     setActiveRole('owner');
     setActiveNav('admin');
     showToast(`Signed in as ${session.username}. Desi Muchads Admin Panel unlocked.`);
+  };
+
+  const handleEnterUnlockedAdmin = (target: 'admin' | 'home' = 'admin') => {
+    setUnlockedAdminMode(true);
+    setActiveRole('owner');
+    setActiveNav(target);
+    showToast('Desi Muchads Admin workspace opened (unlocked mode). Connect Google or Email to sync with Firebase.');
   };
 
   const handleRevokeAllAdminSessions = async () => {
@@ -696,6 +832,7 @@ export default function App() {
       }
       setAdminSession(null);
     }
+    setUnlockedAdminMode(false);
     if (user) {
       await signOut(auth);
     }
@@ -784,14 +921,25 @@ export default function App() {
   // --- CRUD Handlers (Unified Cloud Firestore + Local Sandbox) ---
 
   const handleCreateClient = async (client: Client) => {
-    await persistCloud(() => createFirestoreRecord('clients', client, bumpQuota));
-    setData((prev) => ({ ...prev, clients: [client, ...prev.clients] }));
+    const record: Client = { ...client, ownerId };
+    const ok = await persistCloud(() => createFirestoreRecord('clients', record, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      clients: [record, ...prev.clients.filter((c) => c.id !== record.id)],
+    }));
+    showToast(
+      user
+        ? `Client "${record.name}" synced live to Firebase.`
+        : `Client "${record.name}" saved on this device only. Sign in via Sync Cloud to sync across devices.`,
+    );
   };
 
   const handleUpdateClient = async (id: string, patch: Partial<Client>) => {
-    await persistCloud(() =>
+    const ok = await persistCloud(() =>
       updateFirestoreRecord('clients', id, patch as Record<string, unknown>, bumpQuota),
     );
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
       clients: prev.clients.map((c) => (c.id === id ? { ...c, ...patch } : c)),
@@ -799,19 +947,26 @@ export default function App() {
   };
 
   const handleDeleteClient = async (id: string) => {
-    await persistCloud(() => deleteFirestoreRecord('clients', id, bumpQuota));
+    const ok = await persistCloud(() => deleteFirestoreRecord('clients', id, bumpQuota));
+    if (!ok) return;
     setData((prev) => ({ ...prev, clients: prev.clients.filter((c) => c.id !== id) }));
   };
 
   const handleCreateDeal = async (deal: Deal) => {
-    await persistCloud(() => createFirestoreRecord('deals', deal, bumpQuota));
-    setData((prev) => ({ ...prev, deals: [deal, ...prev.deals] }));
+    const record: Deal = { ...deal, ownerId };
+    const ok = await persistCloud(() => createFirestoreRecord('deals', record, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      deals: [record, ...prev.deals.filter((d) => d.id !== record.id)],
+    }));
   };
 
   const handleUpdateDeal = async (id: string, patch: Partial<Deal>) => {
-    await persistCloud(() =>
+    const ok = await persistCloud(() =>
       updateFirestoreRecord('deals', id, patch as Record<string, unknown>, bumpQuota),
     );
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
       deals: prev.deals.map((d) => (d.id === id ? { ...d, ...patch } : d)),
@@ -822,18 +977,21 @@ export default function App() {
   };
 
   const handleDeleteDeal = async (id: string) => {
-    await persistCloud(() => deleteFirestoreRecord('deals', id, bumpQuota));
+    const ok = await persistCloud(() => deleteFirestoreRecord('deals', id, bumpQuota));
+    if (!ok) return;
     setData((prev) => ({ ...prev, deals: prev.deals.filter((d) => d.id !== id) }));
   };
 
   const handleConvertDealToClient = async (deal: Deal, newClient: Client) => {
-    await persistCloud(async () => {
-      await createFirestoreRecord('clients', newClient, bumpQuota);
+    const clientRecord: Client = { ...newClient, ownerId };
+    const ok = await persistCloud(async () => {
+      await createFirestoreRecord('clients', clientRecord, bumpQuota);
       await updateFirestoreRecord('deals', deal.id, { stage: 'won', probability: 100 }, bumpQuota);
     });
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
-      clients: [newClient, ...prev.clients],
+      clients: [clientRecord, ...prev.clients.filter((c) => c.id !== clientRecord.id)],
       deals: prev.deals.map((d) =>
         d.id === deal.id ? { ...d, stage: 'won', probability: 100 } : d,
       ),
@@ -843,14 +1001,25 @@ export default function App() {
 
   // Lead Contact Sheet (Google-Sheets-style directory for external & team leads)
   const handleCreateLeadContact = async (lead: LeadContact) => {
-    await persistCloud(() => createFirestoreRecord('leadContacts', lead, bumpQuota));
-    setData((prev) => ({ ...prev, leadContacts: [lead, ...(prev.leadContacts ?? [])] }));
+    const record: LeadContact = { ...lead, ownerId };
+    const ok = await persistCloud(() => createFirestoreRecord('leadContacts', record, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      leadContacts: [record, ...(prev.leadContacts ?? []).filter((l) => l.id !== record.id)],
+    }));
   };
 
   const handleBulkCreateLeadContacts = async (leads: LeadContact[]) => {
     if (leads.length === 0) return;
-    await persistCloud(() => createFirestoreRecordsBatch('leadContacts', leads, bumpQuota));
-    setData((prev) => ({ ...prev, leadContacts: [...leads, ...(prev.leadContacts ?? [])] }));
+    const records = leads.map((l) => ({ ...l, ownerId }));
+    const ok = await persistCloud(() => createFirestoreRecordsBatch('leadContacts', records, bumpQuota));
+    if (!ok) return;
+    const addedIds = new Set(records.map((r) => r.id));
+    setData((prev) => ({
+      ...prev,
+      leadContacts: [...records, ...(prev.leadContacts ?? []).filter((l) => !addedIds.has(l.id))],
+    }));
   };
 
   const handleUpdateLeadContact = async (id: string, patch: Partial<LeadContact>) => {
@@ -964,14 +1133,20 @@ export default function App() {
 
   // Accounting (Invoices & Expenses)
   const handleCreateInvoice = async (inv: Invoice) => {
-    await persistCloud(() => createFirestoreRecord('invoices', inv, bumpQuota));
-    setData((prev) => ({ ...prev, invoices: [inv, ...prev.invoices] }));
+    const record: Invoice = { ...inv, ownerId };
+    const ok = await persistCloud(() => createFirestoreRecord('invoices', record, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      invoices: [record, ...prev.invoices.filter((i) => i.id !== record.id)],
+    }));
   };
 
   const handleUpdateInvoice = async (id: string, patch: Partial<Invoice>) => {
-    await persistCloud(() =>
+    const ok = await persistCloud(() =>
       updateFirestoreRecord('invoices', id, patch as Record<string, unknown>, bumpQuota),
     );
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
       invoices: prev.invoices.map((i) => (i.id === id ? { ...i, ...patch } : i)),
@@ -979,19 +1154,26 @@ export default function App() {
   };
 
   const handleDeleteInvoice = async (id: string) => {
-    await persistCloud(() => deleteFirestoreRecord('invoices', id, bumpQuota));
+    const ok = await persistCloud(() => deleteFirestoreRecord('invoices', id, bumpQuota));
+    if (!ok) return;
     setData((prev) => ({ ...prev, invoices: prev.invoices.filter((i) => i.id !== id) }));
   };
 
   const handleCreateExpense = async (exp: Expense) => {
-    await persistCloud(() => createFirestoreRecord('expenses', exp, bumpQuota));
-    setData((prev) => ({ ...prev, expenses: [exp, ...prev.expenses] }));
+    const record: Expense = { ...exp, ownerId };
+    const ok = await persistCloud(() => createFirestoreRecord('expenses', record, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      expenses: [record, ...prev.expenses.filter((e) => e.id !== record.id)],
+    }));
   };
 
   const handleUpdateExpense = async (id: string, patch: Partial<Expense>) => {
-    await persistCloud(() =>
+    const ok = await persistCloud(() =>
       updateFirestoreRecord('expenses', id, patch as Record<string, unknown>, bumpQuota),
     );
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
       expenses: prev.expenses.map((e) => (e.id === id ? { ...e, ...patch } : e)),
@@ -999,21 +1181,28 @@ export default function App() {
   };
 
   const handleDeleteExpense = async (id: string) => {
-    await persistCloud(() => deleteFirestoreRecord('expenses', id, bumpQuota));
+    const ok = await persistCloud(() => deleteFirestoreRecord('expenses', id, bumpQuota));
+    if (!ok) return;
     setData((prev) => ({ ...prev, expenses: prev.expenses.filter((e) => e.id !== id) }));
   };
 
   // Recurring Expenses (SaaS Subscriptions & Contractor Retainers)
   const handleCreateRecurringExpense = async (rec: RecurringExpense) => {
-    await persistCloud(() => createFirestoreRecord('recurringExpenses', rec, bumpQuota));
-    setData((prev) => ({ ...prev, recurringExpenses: [rec, ...prev.recurringExpenses] }));
-    showToast(`Scheduled recurring expense for ${rec.vendor}.`);
+    const record: RecurringExpense = { ...rec, ownerId };
+    const ok = await persistCloud(() => createFirestoreRecord('recurringExpenses', record, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      recurringExpenses: [record, ...prev.recurringExpenses.filter((r) => r.id !== record.id)],
+    }));
+    showToast(`Scheduled recurring expense for ${record.vendor}.`);
   };
 
   const handleUpdateRecurringExpense = async (id: string, patch: Partial<RecurringExpense>) => {
-    await persistCloud(() =>
+    const ok = await persistCloud(() =>
       updateFirestoreRecord('recurringExpenses', id, patch as Record<string, unknown>, bumpQuota),
     );
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
       recurringExpenses: prev.recurringExpenses.map((r) => (r.id === id ? { ...r, ...patch } : r)),
@@ -1021,7 +1210,8 @@ export default function App() {
   };
 
   const handleDeleteRecurringExpense = async (id: string) => {
-    await persistCloud(() => deleteFirestoreRecord('recurringExpenses', id, bumpQuota));
+    const ok = await persistCloud(() => deleteFirestoreRecord('recurringExpenses', id, bumpQuota));
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
       recurringExpenses: prev.recurringExpenses.filter((r) => r.id !== id),
@@ -1032,11 +1222,11 @@ export default function App() {
   const handlePostRecurringExpense = async (rec: RecurringExpense) => {
     const postingDate = getTodayIsoLocal();
     const { expense, nextPatch } = buildExpenseFromRecurring(
-      rec,
+      { ...rec, ownerId },
       generateSafeId('exp'),
       postingDate,
     );
-    await persistCloud(async () => {
+    const ok = await persistCloud(async () => {
       await createFirestoreRecord('expenses', expense, bumpQuota);
       await updateFirestoreRecord(
         'recurringExpenses',
@@ -1045,9 +1235,10 @@ export default function App() {
         bumpQuota,
       );
     });
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
-      expenses: [expense, ...prev.expenses],
+      expenses: [expense, ...prev.expenses.filter((e) => e.id !== expense.id)],
       recurringExpenses: prev.recurringExpenses.map((r) =>
         r.id === rec.id ? { ...r, ...nextPatch } : r,
       ),
@@ -1134,8 +1325,13 @@ export default function App() {
 
   // Campaigns & Automations
   const handleCreateCampaign = async (campaign: Campaign) => {
-    await persistCloud(() => createFirestoreRecord('campaigns', campaign, bumpQuota));
-    setData((prev) => ({ ...prev, campaigns: [campaign, ...prev.campaigns] }));
+    const record: Campaign = { ...campaign, ownerId };
+    const ok = await persistCloud(() => createFirestoreRecord('campaigns', record, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      campaigns: [record, ...prev.campaigns.filter((c) => c.id !== record.id)],
+    }));
   };
 
   const handleUpdateCampaign = async (id: string, patch: Partial<Campaign>) => {
@@ -1199,14 +1395,20 @@ export default function App() {
 
   // Deliverables
   const handleCreateTask = async (task: DeliverableTask) => {
-    await persistCloud(() => createFirestoreRecord('tasks', task, bumpQuota));
-    setData((prev) => ({ ...prev, tasks: [task, ...prev.tasks] }));
+    const record: DeliverableTask = { ...task, ownerId };
+    const ok = await persistCloud(() => createFirestoreRecord('tasks', record, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      tasks: [record, ...prev.tasks.filter((t) => t.id !== record.id)],
+    }));
   };
 
   const handleUpdateTask = async (id: string, patch: Partial<DeliverableTask>) => {
-    await persistCloud(() =>
+    const ok = await persistCloud(() =>
       updateFirestoreRecord('tasks', id, patch as Record<string, unknown>, bumpQuota),
     );
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
       tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
@@ -1217,20 +1419,27 @@ export default function App() {
   };
 
   const handleDeleteTask = async (id: string) => {
-    await persistCloud(() => deleteFirestoreRecord('tasks', id, bumpQuota));
+    const ok = await persistCloud(() => deleteFirestoreRecord('tasks', id, bumpQuota));
+    if (!ok) return;
     setData((prev) => ({ ...prev, tasks: prev.tasks.filter((t) => t.id !== id) }));
   };
 
   // Studio Calendar (Events, Social Posts & Work Details)
   const handleCreateCalendarEvent = async (ev: CalendarEvent) => {
-    await persistCloud(() => createFirestoreRecord('calendarEvents', ev, bumpQuota));
-    setData((prev) => ({ ...prev, calendarEvents: [ev, ...prev.calendarEvents] }));
+    const record: CalendarEvent = { ...ev, ownerId };
+    const ok = await persistCloud(() => createFirestoreRecord('calendarEvents', record, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      calendarEvents: [record, ...prev.calendarEvents.filter((e) => e.id !== record.id)],
+    }));
   };
 
   const handleUpdateCalendarEvent = async (id: string, patch: Partial<CalendarEvent>) => {
-    await persistCloud(() =>
+    const ok = await persistCloud(() =>
       updateFirestoreRecord('calendarEvents', id, patch as Record<string, unknown>, bumpQuota),
     );
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
       calendarEvents: prev.calendarEvents.map((e) => (e.id === id ? { ...e, ...patch } : e)),
@@ -1238,7 +1447,8 @@ export default function App() {
   };
 
   const handleDeleteCalendarEvent = async (id: string) => {
-    await persistCloud(() => deleteFirestoreRecord('calendarEvents', id, bumpQuota));
+    const ok = await persistCloud(() => deleteFirestoreRecord('calendarEvents', id, bumpQuota));
+    if (!ok) return;
     setData((prev) => ({
       ...prev,
       calendarEvents: prev.calendarEvents.filter((e) => e.id !== id),
@@ -1247,8 +1457,13 @@ export default function App() {
 
   // HR & Time Off
   const handleCreateMember = async (member: TeamMember) => {
-    await persistCloud(() => createFirestoreRecord('teamMembers', member, bumpQuota));
-    setData((prev) => ({ ...prev, teamMembers: [member, ...prev.teamMembers] }));
+    const record: TeamMember = { ...member, ownerId };
+    const ok = await persistCloud(() => createFirestoreRecord('teamMembers', record, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      teamMembers: [record, ...prev.teamMembers.filter((m) => m.id !== record.id)],
+    }));
   };
 
   const handleAddMemberFromHr = (input: Omit<TeamMember, 'id' | 'ownerId'>) => {
@@ -1809,8 +2024,8 @@ export default function App() {
     );
   }
 
-  // Enforce Login Page Gate when neither Firebase user nor Admin session is active
-  if (!user && !adminSession) {
+  // Enforce Login Page Gate when neither Firebase user, server Admin session, nor unlocked Admin mode is active
+  if (!user && !adminSession && !unlockedAdminMode) {
     return (
       <LoginView
         invitedWorkspaceId={initialUrl.invitedWorkspaceId}
@@ -1819,6 +2034,7 @@ export default function App() {
         onEmailRegister={handleEmailRegister}
         onPasswordReset={handlePasswordReset}
         onAdminAuthenticated={handleAdminAuthenticated}
+        onEnterUnlockedAdmin={handleEnterUnlockedAdmin}
       />
     );
   }
@@ -2076,11 +2292,46 @@ export default function App() {
                 type="button"
                 onClick={() => void refreshCloudWorkspace(user, ownerId)}
                 disabled={loadingCloud}
-                title="Refresh Firebase Cloud"
-                className="inline-flex h-9 items-center gap-1 rounded-xl border border-white/25 bg-white/10 px-2.5 text-xs font-bold text-white hover:bg-white/20 transition whitespace-nowrap"
+                title={
+                  syncState === 'live'
+                    ? `Live Firebase sync active (${user.email ?? 'Signed in'}) — click to refresh`
+                    : syncState === 'unverified_email'
+                      ? 'Verify your email address to activate live Firebase sync'
+                      : 'Refresh Firebase Cloud'
+                }
+                className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition whitespace-nowrap ${
+                  syncState === 'live'
+                    ? 'border-[#10B981]/60 bg-[#10B981]/20 text-[#D7FF40] hover:bg-[#10B981]/30'
+                    : syncState === 'unverified_email' || syncState === 'error'
+                      ? 'border-[#F59E0B]/70 bg-[#F59E0B]/20 text-[#FEF3C7] hover:bg-[#F59E0B]/30'
+                      : 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+                }`}
               >
+                <span
+                  className={`h-2 w-2 rounded-full shrink-0 ${
+                    syncState === 'live'
+                      ? 'bg-[#34D399]'
+                      : syncState === 'saving' || syncState === 'connecting' || loadingCloud
+                        ? 'bg-[#D7FF40] animate-pulse'
+                        : syncState === 'unverified_email' || syncState === 'error'
+                          ? 'bg-[#F59E0B]'
+                          : 'bg-slate-400'
+                  }`}
+                />
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingCloud ? 'animate-spin' : ''}`} />
-                <span className="hidden sm:inline">{loadingCloud ? 'Syncing' : 'Cloud'}</span>
+                <span className="hidden sm:inline">
+                  {loadingCloud || syncState === 'connecting'
+                    ? 'Syncing'
+                    : syncState === 'saving'
+                      ? 'Saving'
+                      : syncState === 'live'
+                        ? 'Live Sync'
+                        : syncState === 'unverified_email'
+                          ? 'Verify Email'
+                          : syncState === 'offline_cached'
+                            ? 'Offline'
+                            : 'Cloud'}
+                </span>
               </button>
               <button
                 type="button"
@@ -2115,6 +2366,87 @@ export default function App() {
           )}
         </div>
       </header>
+
+      {/* Local-Only Mode Warning Banner (explains why data stays on one device until Firebase login) */}
+      {!user && (
+        <div className="bg-[#FEF3C7] border-b-2 border-[#14121E] px-3 sm:px-4 py-2 text-xs font-bold text-[#14121E] flex flex-wrap items-center justify-between gap-2 no-print">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-[#B45309] shrink-0" />
+            <span>
+              <strong>Local Device Only:</strong> Clients &amp; data added here won&apos;t sync to your
+              other devices until you sign in with the same Google or Email account on both Mobile &amp; PC.
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleSignIn()}
+              className="rounded-lg border-2 border-[#14121E] bg-[#6D3BFF] px-2.5 py-1 text-[11px] font-extrabold text-white hover:brightness-110 transition whitespace-nowrap"
+            >
+              Connect Google Sync
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition whitespace-nowrap"
+            >
+              Email Login
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Email Verification Required Banner (for Email/Password accounts before Firebase sync activates) */}
+      {user && !user.emailVerified && (
+        <div className="bg-[#FFE4E6] border-b-2 border-[#14121E] px-3 sm:px-4 py-2 text-xs font-bold text-[#881337] flex flex-wrap items-center justify-between gap-2 no-print">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-[#BE123C] shrink-0" />
+            <span>
+              <strong>Verify Email to Sync Across Devices:</strong> Open the verification link sent to{' '}
+              <strong className="underline">{user.email}</strong>, then tap &ldquo;I Verified — Sync Now&rdquo;.
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={checkingVerify}
+              onClick={() => void handleCheckEmailVerification()}
+              className="rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 transition whitespace-nowrap"
+            >
+              {checkingVerify ? 'Checking...' : 'I Verified — Sync Now'}
+            </button>
+            <button
+              type="button"
+              disabled={resendingVerify}
+              onClick={() => void handleResendVerification()}
+              className="rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#FFFBF4] transition whitespace-nowrap"
+            >
+              {resendingVerify ? 'Sending...' : 'Resend Link'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Unsynced Local Records Push Banner (visible immediately after signing in on a device with local clients) */}
+      {user && user.emailVerified && localPendingCount > 0 && isOwnWorkspace && (
+        <div className="bg-[#ECFDF5] border-b-2 border-[#14121E] px-3 sm:px-4 py-2 text-xs font-bold text-[#065F46] flex flex-wrap items-center justify-between gap-2 no-print">
+          <div className="flex items-center gap-2 min-w-0">
+            <Database className="w-4 h-4 text-[#059669] shrink-0" />
+            <span>
+              <strong>{localPendingCount} unsynced local record{localPendingCount === 1 ? '' : 's'}</strong>{' '}
+              found on this device from Local Mode. Push them to Firebase so they appear on all your devices.
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={syncingLocal}
+            onClick={() => void handleSyncLocalToCloud()}
+            className="rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 transition whitespace-nowrap"
+          >
+            {syncingLocal ? 'Pushing to Firebase...' : `Push ${localPendingCount} to Firebase Now`}
+          </button>
+        </div>
+      )}
 
       {/* Shared Team Workspace Banner */}
       {user && !isOwnWorkspace && activeMembership && (

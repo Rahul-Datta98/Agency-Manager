@@ -5,12 +5,14 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
   writeBatch,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { createEmptyDataset, type ErpDataset } from '../data/demoSeed';
@@ -353,6 +355,105 @@ export async function loadWorkspaceFromFirestore(
       recurringExpenses,
       leadContacts,
     },
+  };
+}
+
+export interface SnapshotSyncMeta {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
+export interface RealtimeWorkspaceCallbacks {
+  onCollectionData: (
+    colName: CollectionKey,
+    items: Record<string, unknown>[],
+    meta: SnapshotSyncMeta,
+  ) => void;
+  onSettingsData: (settings: WorkspaceSettings, meta: SnapshotSyncMeta) => void;
+  onQuota: (delta: Partial<QuotaCounters>) => void;
+  onError: (path: string, error: unknown) => void;
+}
+
+/**
+ * Subscribes to live Firestore updates for all workspace collections + workspaceSettings
+ * so changes made on mobile immediately appear on desktop (and vice versa) without refresh.
+ */
+export function subscribeToWorkspaceRealtime(
+  workspaceOwnerId: string,
+  callbacks: RealtimeWorkspaceCallbacks,
+): () => void {
+  const unsubscribers: Unsubscribe[] = [];
+
+  for (const colName of ALL_COLLECTIONS) {
+    const q = query(
+      collection(db, colName),
+      where('ownerId', '==', workspaceOwnerId),
+      limit(MAX_DOCS_PER_COLLECTION),
+    );
+    const unsub = onSnapshot(
+      q,
+      { includeMetadataChanges: true },
+      (snap) => {
+        const items = snap.docs.map((docSnap) => {
+          const raw = docSnap.data();
+          const { createdAt: _c, updatedAt: _u, ...rest } = raw;
+          return { id: docSnap.id, ...rest };
+        });
+        if (!snap.metadata.fromCache) {
+          const changedCount = snap.docChanges().length;
+          if (changedCount > 0) {
+            callbacks.onQuota({ reads: changedCount });
+          }
+        }
+        callbacks.onCollectionData(colName, items, {
+          fromCache: snap.metadata.fromCache,
+          hasPendingWrites: snap.metadata.hasPendingWrites,
+        });
+      },
+      (error) => {
+        callbacks.onError(colName, error);
+      },
+    );
+    unsubscribers.push(unsub);
+  }
+
+  const settingsRef = doc(db, 'workspaceSettings', workspaceOwnerId);
+  const unsubSettings = onSnapshot(
+    settingsRef,
+    { includeMetadataChanges: true },
+    (snap) => {
+      if (!snap.exists()) return;
+      const s = snap.data();
+      callbacks.onSettingsData(
+        {
+          ownerId: workspaceOwnerId,
+          agencyName: String(s.agencyName ?? 'Desi Muchads'),
+          currency: (s.currency ?? 'INR') as UserProfile['currency'],
+          defaultTaxRate: Number(s.defaultTaxRate ?? 18),
+          targetUtilization: Number(s.targetUtilization ?? 78),
+          mrrGoal: Number(s.mrrGoal ?? 500000),
+          studioTheme: coerceTheme(s.studioTheme),
+        },
+        {
+          fromCache: snap.metadata.fromCache,
+          hasPendingWrites: snap.metadata.hasPendingWrites,
+        },
+      );
+    },
+    (error) => {
+      callbacks.onError(`workspaceSettings/${workspaceOwnerId}`, error);
+    },
+  );
+  unsubscribers.push(unsubSettings);
+
+  return () => {
+    for (const unsub of unsubscribers) {
+      try {
+        unsub();
+      } catch {
+        // ignore unsubscribe cleanup errors
+      }
+    }
   };
 }
 

@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CalendarDays,
   CheckCircle2,
+  ExternalLink,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -12,10 +13,12 @@ import {
   Mail,
   ShieldCheck,
   Sparkles,
+  Unlock,
   UserPlus,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 import { isValidEmailAddress } from '../utils/erpCalculations';
+import { FIREBASE_PROJECT_ID } from '../lib/firebase';
 
 export const DESI_MUCHADS_LOGO = '/assets/aistudio/logo_no_bg_46299b13.png';
 
@@ -41,6 +44,7 @@ interface LoginViewProps {
   onEmailRegister: (name: string, email: string, password: string) => Promise<void>;
   onPasswordReset: (email: string) => Promise<void>;
   onAdminAuthenticated: (session: AdminSessionInfo) => void;
+  onEnterUnlockedAdmin: (target?: 'admin' | 'home') => void;
 }
 
 export function LoginView({
@@ -50,9 +54,11 @@ export function LoginView({
   onEmailRegister,
   onPasswordReset,
   onAdminAuthenticated,
+  onEnterUnlockedAdmin,
 }: LoginViewProps) {
   const [activeTab, setActiveTab] = useState<'email' | 'admin'>('email');
   const [emailMode, setEmailMode] = useState<'signin' | 'signup' | 'reset'>('signin');
+  const [showPasswordVault, setShowPasswordVault] = useState(false);
 
   // Team / Client Email Auth state
   const [fullName, setFullName] = useState('');
@@ -61,6 +67,7 @@ export function LoginView({
   const [showPassword, setShowPassword] = useState(false);
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
+  const [emailProviderDisabled, setEmailProviderDisabled] = useState(false);
   const [emailSuccess, setEmailSuccess] = useState<string | null>(null);
 
   // Admin Panel Auth state
@@ -101,6 +108,7 @@ export function LoginView({
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setEmailError(null);
+    setEmailProviderDisabled(false);
     setEmailSuccess(null);
 
     if (!isValidEmailAddress(email)) {
@@ -138,7 +146,11 @@ export function LoginView({
         await onEmailSignIn(email, password);
       }
     } catch (err) {
-      setEmailError(formatFirebaseAuthError(err));
+      const msg = formatFirebaseAuthError(err);
+      if (msg.toLowerCase().includes('sign-in method') || msg.toLowerCase().includes('operation-not-allowed')) {
+        setEmailProviderDisabled(true);
+      }
+      setEmailError(msg);
     } finally {
       setEmailLoading(false);
     }
@@ -367,39 +379,79 @@ export function LoginView({
                     : 'text-[#14121E] hover:bg-white'
                 }`}
               >
-                <KeyRound className="w-3.5 h-3.5" />
-                Admin Panel
+                <Unlock className="w-3.5 h-3.5" />
+                Admin (Unlocked)
               </button>
             </div>
 
             {activeTab === 'email' ? (
               <div className="space-y-4">
-                {/* 1-Click Google Firebase Cloud Sign-In */}
-                <button
-                  type="button"
-                  disabled={emailLoading}
-                  onClick={() => void handleGoogleClick()}
-                  className="w-full flex items-center justify-center gap-2.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-4 py-3 text-sm font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E] hover:-translate-y-0.5 transition disabled:opacity-60"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  Continue with Google (Direct Firebase Sync)
-                </button>
-
-                <div className="relative flex items-center py-1">
-                  <div className="flex-grow border-t-2 border-[#14121E]/15" />
-                  <span className="mx-3 text-[11px] font-extrabold uppercase tracking-wider text-[#5B586B]">
-                    Or sign in with email
-                  </span>
-                  <div className="flex-grow border-t-2 border-[#14121E]/15" />
+                {/* Sign In vs Create Email Account Sub-Switcher */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex rounded-lg border border-[#14121E]/25 bg-[#F5F2EB] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmailMode('signin');
+                        setEmailError(null);
+                        setEmailProviderDisabled(false);
+                        setEmailSuccess(null);
+                      }}
+                      className={`rounded-md px-3 py-1 text-xs font-extrabold transition ${
+                        emailMode === 'signin'
+                          ? 'bg-[#14121E] text-white'
+                          : 'text-[#5B586B] hover:text-[#14121E]'
+                      }`}
+                    >
+                      Email Sign In
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmailMode('signup');
+                        setEmailError(null);
+                        setEmailProviderDisabled(false);
+                        setEmailSuccess(null);
+                      }}
+                      className={`rounded-md px-3 py-1 text-xs font-extrabold transition ${
+                        emailMode === 'signup'
+                          ? 'bg-[#14121E] text-white'
+                          : 'text-[#5B586B] hover:text-[#14121E]'
+                      }`}
+                    >
+                      Create Account
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onEnterUnlockedAdmin('home')}
+                    className="inline-flex items-center gap-1 text-xs font-extrabold text-[#0F766E] hover:underline"
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                    Enter Unlocked
+                  </button>
                 </div>
 
                 {emailError && (
                   <div
                     role="alert"
-                    className="rounded-xl border-2 border-[#E11D48] bg-[#FFE4E6] p-3 text-xs font-bold text-[#9F1239] flex items-start gap-2"
+                    className="rounded-xl border-2 border-[#E11D48] bg-[#FFE4E6] p-3 text-xs font-bold text-[#9F1239] space-y-2"
                   >
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{emailError}</span>
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{emailError}</span>
+                    </div>
+                    {emailProviderDisabled && (
+                      <a
+                        href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#14121E] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
+                      >
+                        Enable Email/Password in Firebase Console
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
                   </div>
                 )}
 
@@ -512,156 +564,171 @@ export function LoginView({
                   </button>
                 </form>
 
-                <div className="flex items-center justify-between pt-2 text-xs text-[#5B586B] border-t border-[#14121E]/10">
-                  {emailMode === 'signin' ? (
-                    <>
-                      <span>New team member?</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEmailMode('signup');
-                          setEmailError(null);
-                          setEmailSuccess(null);
-                        }}
-                        className="font-extrabold text-[#6D28D9] hover:underline"
-                      >
-                        Create Email Account
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <span>Already have an account?</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEmailMode('signin');
-                          setEmailError(null);
-                          setEmailSuccess(null);
-                        }}
-                        className="font-extrabold text-[#6D28D9] hover:underline"
-                      >
-                        Back to Sign In
-                      </button>
-                    </>
-                  )}
+                <div className="relative flex items-center py-0.5">
+                  <div className="flex-grow border-t-2 border-[#14121E]/15" />
+                  <span className="mx-3 text-[11px] font-extrabold uppercase tracking-wider text-[#5B586B]">
+                    Or instant Google sync
+                  </span>
+                  <div className="flex-grow border-t-2 border-[#14121E]/15" />
                 </div>
+
+                {/* 1-Click Google Firebase Cloud Sign-In */}
+                <button
+                  type="button"
+                  disabled={emailLoading}
+                  onClick={() => void handleGoogleClick()}
+                  className="w-full flex items-center justify-center gap-2.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-4 py-2.5 text-sm font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E] hover:-translate-y-0.5 transition disabled:opacity-60"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  Continue with Google (Direct Firebase Sync)
+                </button>
               </div>
             ) : (
-              <form onSubmit={handleAdminSubmit} className="space-y-4" noValidate>
-                <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-3.5">
+              <div className="space-y-4">
+                <div className="rounded-xl border-2 border-[#14121E] bg-[#ECFDF5] p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-display text-xs font-extrabold text-[#14121E] uppercase tracking-wider">
-                      {authStatus?.needsSetup
-                        ? 'First-Run Admin Security Setup'
-                        : 'Desi Muchads Admin Vault'}
+                    <span className="inline-flex items-center gap-1.5 font-display text-xs font-extrabold text-[#14121E] uppercase tracking-wider">
+                      <Unlock className="w-4 h-4 text-[#0F766E]" />
+                      Admin Access Unlocked
                     </span>
-                    <span className="text-[11px] font-bold text-[#0F766E]">
-                      {authStatus?.rateLimitMaxAttempts ?? 5}-Attempt Shield
+                    <span className="text-[11px] font-extrabold text-[#0F766E]">
+                      No Password Needed
                     </span>
                   </div>
-                  <p className="text-xs text-[#5B586B] mt-1">
-                    {authStatus?.needsSetup
-                      ? `Claim your one-time admin password for ${authStatus.adminUsername}. It is salted & hashed server-side with scrypt and locked permanently once set.`
-                      : 'Sign in with your Admin ID & password to manage user section permissions, rate-limit audit logs, and agency data.'}
+                  <p className="text-xs text-[#5B586B] leading-relaxed">
+                    Admin ID <span className="font-mono font-bold text-[#14121E]">{authStatus?.adminUsername || 'admin_muchads'}</span> is
+                    temporarily unlocked for direct access. Open the Admin Panel or full Desi Muchads workspace immediately below.
                   </p>
                 </div>
 
-                {adminError && (
-                  <div
-                    role="alert"
-                    className="rounded-xl border-2 border-[#E11D48] bg-[#FFE4E6] p-3 text-xs font-bold text-[#9F1239] flex items-start gap-2"
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onEnterUnlockedAdmin('admin')}
+                    className="studio-btn-primary w-full justify-center py-3 text-xs sm:text-sm"
                   >
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <div>
-                      <p>{adminError}</p>
-                      {lockoutSeconds > 0 && (
-                        <p className="font-mono mt-1">
-                          Retry available in {Math.floor(lockoutSeconds / 60)}m{' '}
-                          {lockoutSeconds % 60}s
-                        </p>
+                    <Unlock className="w-4 h-4" />
+                    Open Admin Panel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onEnterUnlockedAdmin('home')}
+                    className="studio-btn-pop w-full justify-center py-3 text-xs sm:text-sm"
+                  >
+                    <ArrowRight className="w-4 h-4" />
+                    Open Full Workspace
+                  </button>
+                </div>
+
+                <div className="pt-2 border-t border-[#14121E]/15">
+                  <button
+                    type="button"
+                    onClick={() => setShowPasswordVault((v) => !v)}
+                    className="w-full flex items-center justify-between text-xs font-bold text-[#5B586B] hover:text-[#14121E] py-1"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5" />
+                      Optional: Sign in with Server Admin Password (Audit Logs)
+                    </span>
+                    <span>{showPasswordVault ? 'Hide' : 'Show'}</span>
+                  </button>
+
+                  {showPasswordVault && (
+                    <form onSubmit={handleAdminSubmit} className="space-y-3 mt-3" noValidate>
+                      {adminError && (
+                        <div
+                          role="alert"
+                          className="rounded-xl border-2 border-[#E11D48] bg-[#FFE4E6] p-3 text-xs font-bold text-[#9F1239] flex items-start gap-2"
+                        >
+                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                          <div>
+                            <p>{adminError}</p>
+                            {lockoutSeconds > 0 && (
+                              <p className="font-mono mt-1">
+                                Retry available in {Math.floor(lockoutSeconds / 60)}m{' '}
+                                {lockoutSeconds % 60}s
+                              </p>
+                            )}
+                          </div>
+                        </div>
                       )}
-                    </div>
-                  </div>
-                )}
 
-                <div>
-                  <label htmlFor="admin-id" className="block text-xs font-bold text-[#14121E] mb-1">
-                    Admin ID
-                  </label>
-                  <input
-                    id="admin-id"
-                    type="text"
-                    autoComplete="username"
-                    value={adminUsername}
-                    onChange={(e) => setAdminUsername(e.target.value)}
-                    placeholder="admin_muchads"
-                    className="studio-input font-mono"
-                  />
+                      <div>
+                        <label htmlFor="admin-id" className="block text-xs font-bold text-[#14121E] mb-1">
+                          Admin ID
+                        </label>
+                        <input
+                          id="admin-id"
+                          type="text"
+                          autoComplete="username"
+                          value={adminUsername}
+                          onChange={(e) => setAdminUsername(e.target.value)}
+                          placeholder="admin_muchads"
+                          className="studio-input font-mono"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="admin-pass" className="block text-xs font-bold text-[#14121E] mb-1">
+                          {authStatus?.needsSetup ? 'Set Admin Password (min 8 chars)' : 'Admin Password'}
+                        </label>
+                        <div className="relative">
+                          <input
+                            id="admin-pass"
+                            type={showAdminPassword ? 'text' : 'password'}
+                            autoComplete={authStatus?.needsSetup ? 'new-password' : 'current-password'}
+                            value={adminPassword}
+                            onChange={(e) => setAdminPassword(e.target.value)}
+                            placeholder="Enter admin password"
+                            className="studio-input pr-11"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowAdminPassword((v) => !v)}
+                            aria-label={showAdminPassword ? 'Hide admin password' : 'Show admin password'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#5B586B] hover:text-[#14121E]"
+                          >
+                            {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      {authStatus?.needsSetup && (
+                        <div>
+                          <label
+                            htmlFor="admin-pass-confirm"
+                            className="block text-xs font-bold text-[#14121E] mb-1"
+                          >
+                            Confirm Admin Password
+                          </label>
+                          <input
+                            id="admin-pass-confirm"
+                            type={showAdminPassword ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            value={adminConfirmPassword}
+                            onChange={(e) => setAdminConfirmPassword(e.target.value)}
+                            placeholder="Re-enter admin password"
+                            className="studio-input"
+                          />
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={adminLoading || lockoutSeconds > 0}
+                        className="studio-btn-outline w-full justify-center py-2.5 text-xs disabled:opacity-60"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        {adminLoading
+                          ? 'Verifying...'
+                          : authStatus?.needsSetup
+                            ? 'Initialize & Verify Vault'
+                            : 'Verify Server Admin Session'}
+                      </button>
+                    </form>
+                  )}
                 </div>
-
-                <div>
-                  <label htmlFor="admin-pass" className="block text-xs font-bold text-[#14121E] mb-1">
-                    {authStatus?.needsSetup ? 'Set Admin Password (min 8 chars)' : 'Admin Password'}
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="admin-pass"
-                      type={showAdminPassword ? 'text' : 'password'}
-                      autoComplete={authStatus?.needsSetup ? 'new-password' : 'current-password'}
-                      value={adminPassword}
-                      onChange={(e) => setAdminPassword(e.target.value)}
-                      placeholder="Enter admin password"
-                      className="studio-input pr-11"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowAdminPassword((v) => !v)}
-                      aria-label={showAdminPassword ? 'Hide admin password' : 'Show admin password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#5B586B] hover:text-[#14121E]"
-                    >
-                      {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                {authStatus?.needsSetup && (
-                  <div>
-                    <label
-                      htmlFor="admin-pass-confirm"
-                      className="block text-xs font-bold text-[#14121E] mb-1"
-                    >
-                      Confirm Admin Password
-                    </label>
-                    <input
-                      id="admin-pass-confirm"
-                      type={showAdminPassword ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      value={adminConfirmPassword}
-                      onChange={(e) => setAdminConfirmPassword(e.target.value)}
-                      placeholder="Re-enter admin password"
-                      className="studio-input"
-                    />
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={adminLoading || lockoutSeconds > 0}
-                  className="studio-btn-primary w-full justify-center py-3 text-sm disabled:opacity-60"
-                >
-                  <Lock className="w-4 h-4" />
-                  {adminLoading
-                    ? 'Verifying...'
-                    : authStatus?.needsSetup
-                      ? 'Initialize & Open Admin Panel'
-                      : 'Unlock Desi Muchads Admin Panel'}
-                </button>
-
-                <p className="text-[11px] text-[#5B586B] text-center">
-                  Protected by server-side scrypt verification, HMAC-SHA256 in-memory tokens, and{' '}
-                  {authStatus?.rateLimitMaxAttempts ?? 5}-attempt lockout protection.
-                </p>
-              </form>
+              </div>
             )}
           </div>
         </div>
