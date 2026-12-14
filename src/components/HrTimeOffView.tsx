@@ -1,0 +1,1041 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Briefcase,
+  CalendarOff,
+  Check,
+  Pencil,
+  Plus,
+  Shield,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import type {
+  Client,
+  CurrencyCode,
+  Department,
+  LeaveRequest,
+  LeaveStatus,
+  LeaveType,
+  TeamMember,
+  TeamMemberStatus,
+  WorkspaceRole,
+  WorkspaceRoleType,
+} from '../types/erp';
+import { DEPARTMENTS, LEAVE_TYPES, WORKSPACE_ROLES } from '../types/erp';
+import { computeAvailableTeamCapacity, formatCurrency } from '../utils/erpCalculations';
+import { Modal } from './Modal';
+
+interface HrTimeOffViewProps {
+  teamMembers: TeamMember[];
+  leaveRequests: LeaveRequest[];
+  clients: Client[];
+  workspaceRoles: WorkspaceRole[];
+  activeRole: WorkspaceRoleType;
+  currency: CurrencyCode;
+  onChangeActiveRole: (role: WorkspaceRoleType) => void;
+  onAddTeamMember: (input: Omit<TeamMember, 'id' | 'ownerId'>) => void;
+  onUpdateTeamMember?: (
+    id: string,
+    patch: Partial<Omit<TeamMember, 'id' | 'ownerId'>>,
+  ) => void;
+  onAddLeaveRequest: (input: Omit<LeaveRequest, 'id' | 'ownerId'>) => void;
+  onUpdateLeaveStatus: (id: string, status: LeaveStatus) => void;
+  onDeleteLeaveRequest: (id: string) => void;
+  onCreateWorkspaceRole: (input: Omit<WorkspaceRole, 'id' | 'ownerId'>) => void;
+  onUpdateWorkspaceRole: (id: string, patch: Partial<WorkspaceRole>) => void;
+  onDeleteWorkspaceRole: (id: string) => void;
+}
+
+const LEAVE_BADGE: Record<LeaveStatus, string> = {
+  pending: 'bg-[#FEF3C7] text-[#92400E] border-[#14121E]',
+  approved: 'bg-[#CCFBF1] text-[#0F766E] border-[#14121E]',
+  refused: 'bg-[#FFE4E6] text-[#9F1239] border-[#14121E]',
+};
+
+const MEMBER_STATUS_BADGE: Record<TeamMemberStatus, string> = {
+  active: 'bg-[#CCFBF1] text-[#0F766E] border-[#14121E]',
+  contractor: 'bg-[#E0E7FF] text-[#3730A3] border-[#14121E]',
+  away: 'bg-[#FEF3C7] text-[#92400E] border-[#14121E]',
+};
+
+export function HrTimeOffView({
+  teamMembers,
+  leaveRequests,
+  clients,
+  workspaceRoles,
+  activeRole,
+  currency,
+  onChangeActiveRole,
+  onAddTeamMember,
+  onUpdateTeamMember,
+  onAddLeaveRequest,
+  onUpdateLeaveStatus,
+  onDeleteLeaveRequest,
+  onCreateWorkspaceRole,
+  onUpdateWorkspaceRole,
+  onDeleteWorkspaceRole,
+}: HrTimeOffViewProps) {
+  const [tab, setTab] = useState<'directory' | 'timeoff' | 'rbac'>('directory');
+  const [deptFilter, setDeptFilter] = useState<string>('ALL');
+  const [leaveStatusFilter, setLeaveStatusFilter] = useState<'ALL' | LeaveStatus>('ALL');
+
+  const [memberModalOpen, setMemberModalOpen] = useState(false);
+  const [editingMember, setEditingMember] = useState<TeamMember | null>(null);
+  const [leaveModalOpen, setLeaveModalOpen] = useState(false);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+
+  const [invName, setInvName] = useState('');
+  const [invEmail, setInvEmail] = useState('');
+  const [invRole, setInvRole] = useState<WorkspaceRoleType>('account_manager');
+  const [invClientIds, setInvClientIds] = useState<string[]>([]);
+  const hideFinancials = activeRole === 'creative_media';
+
+  const [mName, setMName] = useState('');
+  const [mRole, setMRole] = useState('');
+  const [mDept, setMDept] = useState<Department>('Creative');
+  const [mWeekly, setMWeekly] = useState(40);
+  const [mCost, setMCost] = useState(65);
+  const [mBill, setMBill] = useState(185);
+  const [mTarget, setMTarget] = useState(80);
+  const [mStatus, setMStatus] = useState<TeamMemberStatus>('active');
+
+  const [lMemberId, setLMemberId] = useState(teamMembers[0]?.id ?? '');
+  const [lType, setLType] = useState<LeaveType>('Paid Time Off');
+  const [lStart, setLStart] = useState('2026-12-22');
+  const [lEnd, setLEnd] = useState('2026-12-24');
+  const [lDays, setLDays] = useState(3);
+  const [lNotes, setLNotes] = useState('');
+
+  const capacity = useMemo(
+    () => computeAvailableTeamCapacity(teamMembers, leaveRequests),
+    [teamMembers, leaveRequests],
+  );
+
+  const departmentBreakdown = useMemo(() => {
+    return DEPARTMENTS.map((dept) => {
+      const members = teamMembers.filter((m) => m.department === dept);
+      const weeklyHrs = members.reduce((s, m) => s + m.weeklyCapacityHours, 0);
+      const avgMargin =
+        members.length > 0
+          ? Math.round(
+              members.reduce(
+                (s, m) =>
+                  s +
+                  (m.billableRate > 0
+                    ? ((m.billableRate - m.hourlyCostRate) / m.billableRate) * 100
+                    : 0),
+                0,
+              ) / members.length,
+            )
+          : 0;
+      return { dept, count: members.length, weeklyHrs, avgMargin };
+    }).filter((d) => d.count > 0);
+  }, [teamMembers]);
+
+  const visibleMembers = useMemo(
+    () =>
+      deptFilter === 'ALL'
+        ? teamMembers
+        : teamMembers.filter((m) => m.department === deptFilter),
+    [teamMembers, deptFilter],
+  );
+
+  const visibleLeaves = useMemo(
+    () =>
+      leaveStatusFilter === 'ALL'
+        ? leaveRequests
+        : leaveRequests.filter((l) => l.status === leaveStatusFilter),
+    [leaveRequests, leaveStatusFilter],
+  );
+
+  const openCreateMember = () => {
+    setEditingMember(null);
+    setMName('');
+    setMRole('');
+    setMDept('Creative');
+    setMWeekly(40);
+    setMCost(65);
+    setMBill(185);
+    setMTarget(80);
+    setMStatus('active');
+    setMemberModalOpen(true);
+  };
+
+  const openEditMember = (member: TeamMember) => {
+    setEditingMember(member);
+    setMName(member.name);
+    setMRole(member.role);
+    setMDept(member.department);
+    setMWeekly(member.weeklyCapacityHours);
+    setMCost(member.hourlyCostRate);
+    setMBill(member.billableRate);
+    setMTarget(member.targetUtilization);
+    setMStatus(member.status);
+    setMemberModalOpen(true);
+  };
+
+  const handleSaveMember = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mName.trim() || !mRole.trim()) return;
+    const payload: Omit<TeamMember, 'id' | 'ownerId'> = {
+      name: mName.trim(),
+      role: mRole.trim(),
+      department: mDept,
+      weeklyCapacityHours: Math.max(0, Number(mWeekly) || 0),
+      hourlyCostRate: Math.max(0, Number(mCost) || 0),
+      billableRate: Math.max(0, Number(mBill) || 0),
+      targetUtilization: Math.max(0, Math.min(100, Number(mTarget) || 75)),
+      status: mStatus,
+    };
+
+    if (editingMember && onUpdateTeamMember) {
+      onUpdateTeamMember(editingMember.id, payload);
+    } else {
+      onAddTeamMember(payload);
+    }
+    setMemberModalOpen(false);
+  };
+
+  const handleCreateLeave = (e: React.FormEvent) => {
+    e.preventDefault();
+    const member = teamMembers.find((m) => m.id === lMemberId) ?? teamMembers[0];
+    if (!member) return;
+    onAddLeaveRequest({
+      memberId: member.id,
+      memberName: member.name,
+      leaveType: lType,
+      startDate: lStart,
+      endDate: lEnd,
+      days: Math.max(0.5, Number(lDays) || 1),
+      status: 'pending',
+      notes: lNotes.trim(),
+    });
+    setLeaveModalOpen(false);
+    setLNotes('');
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="studio-card p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#EC4899]">
+            <Users className="w-3.5 h-3.5" />
+            <span>Talent Roster &amp; Leave Allocation</span>
+          </div>
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#14121E] mt-0.5">
+            Employees &amp; Time Off
+          </h1>
+          <p className="text-xs sm:text-sm text-[#5B586B] mt-1">
+            Agency directory, editable billable rate cards, department capacity, and PTO approvals.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex flex-wrap rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-1 gap-0.5">
+            <button
+              type="button"
+              onClick={() => setTab('directory')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                tab === 'directory'
+                  ? 'bg-[#14121E] text-[#D7FF40]'
+                  : 'text-[#5B586B] hover:text-[#14121E]'
+              }`}
+            >
+              Directory ({teamMembers.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('timeoff')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                tab === 'timeoff'
+                  ? 'bg-[#14121E] text-[#D7FF40]'
+                  : 'text-[#5B586B] hover:text-[#14121E]'
+              }`}
+            >
+              Time Off ({capacity.pendingLeaveCount} pending)
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('rbac')}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                tab === 'rbac'
+                  ? 'bg-[#14121E] text-[#D7FF40]'
+                  : 'text-[#5B586B] hover:text-[#14121E]'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5" />
+              Roles &amp; Access ({workspaceRoles.length})
+            </button>
+          </div>
+
+          {tab === 'rbac' ? (
+            <button
+              type="button"
+              onClick={() => setInviteModalOpen(true)}
+              className="studio-btn-primary px-4 py-2 text-xs"
+            >
+              <UserPlus className="w-4 h-4" />
+              Invite User / Client
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setLMemberId(teamMembers[0]?.id ?? '');
+                  setLeaveModalOpen(true);
+                }}
+                className="studio-btn-outline px-3.5 py-2 text-xs"
+              >
+                <CalendarOff className="w-3.5 h-3.5" />
+                Request Leave
+              </button>
+
+              <button
+                type="button"
+                onClick={openCreateMember}
+                className="studio-btn-primary px-4 py-2 text-xs"
+              >
+                <UserPlus className="w-4 h-4" />
+                Add Employee
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Capacity KPI Matrix */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="studio-card-sm p-4">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B]">
+            Team Headcount
+          </div>
+          <div className="font-display text-2xl font-extrabold text-[#14121E] mt-1 tabular-nums">
+            {teamMembers.length}
+          </div>
+          <div className="text-xs text-[#5B586B] mt-0.5">
+            {teamMembers.filter((m) => m.status === 'active').length} full-time ·{' '}
+            {teamMembers.filter((m) => m.status === 'contractor').length} contractors
+          </div>
+        </div>
+
+        <div className="studio-card-sm p-4">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B]">
+            Gross Monthly Hours
+          </div>
+          <div className="font-display text-2xl font-extrabold text-[#14121E] mt-1 tabular-nums">
+            {capacity.grossMonthlyHours}h
+          </div>
+          <div className="text-xs text-[#5B586B] mt-0.5">4-week agency baseline</div>
+        </div>
+
+        <div className="studio-card-sm p-4 bg-[#D7FF40]">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#14121E]">
+            Net Available Hours
+          </div>
+          <div className="font-display text-2xl font-extrabold text-[#14121E] mt-1 tabular-nums">
+            {capacity.netAvailableHours}h
+          </div>
+          <div className="text-xs font-bold text-[#14121E]/80 mt-0.5 tabular-nums">
+            -{capacity.approvedLeaveHours}h approved PTO
+          </div>
+        </div>
+
+        <div className="studio-card-sm p-4">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B]">
+            Pending Approvals
+          </div>
+          <div className="font-display text-2xl font-extrabold text-[#FF5C35] mt-1 tabular-nums">
+            {capacity.pendingLeaveCount}
+          </div>
+          <div className="text-xs text-[#5B586B] mt-0.5 tabular-nums">
+            {capacity.approvedLeaveDays} leave days approved
+          </div>
+        </div>
+      </div>
+
+      {/* Department Capacity Strip */}
+      {departmentBreakdown.length > 0 && (
+        <div className="studio-card-sm p-4">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B] mb-2.5">
+            {activeRole === 'creative_media'
+              ? 'Department Weekly Capacity'
+              : 'Department Weekly Capacity & Avg Rate Margin'}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {departmentBreakdown.map((d) => (
+              <button
+                key={d.dept}
+                type="button"
+                onClick={() => setDeptFilter(deptFilter === d.dept ? 'ALL' : d.dept)}
+                className={`rounded-xl border-2 border-[#14121E] p-2.5 text-left transition ${
+                  deptFilter === d.dept
+                    ? 'bg-[#14121E] text-white'
+                    : 'bg-[#FFFBF4] text-[#14121E] hover:bg-[#F5F2EB]'
+                }`}
+              >
+                <div className="font-display text-xs font-extrabold truncate">{d.dept}</div>
+                <div
+                  className={`font-mono text-[11px] mt-1 tabular-nums ${
+                    deptFilter === d.dept ? 'text-[#D7FF40]' : 'text-[#7C3AED] font-bold'
+                  }`}
+                >
+                  {activeRole === 'creative_media'
+                    ? `${d.weeklyHrs}h/wk`
+                    : `${d.weeklyHrs}h/wk · ${d.avgMargin}% mgn`}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'directory' ? (
+        <div className="space-y-4">
+          {/* Department Filter Bar */}
+          <div className="flex flex-wrap items-center gap-2">
+            {['ALL', ...DEPARTMENTS].map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setDeptFilter(d)}
+                className={`px-3 py-1.5 rounded-xl border-2 border-[#14121E] text-xs font-bold transition whitespace-nowrap ${
+                  deptFilter === d
+                    ? 'bg-[#14121E] text-[#D7FF40]'
+                    : 'bg-white text-[#14121E] hover:bg-[#F5F2EB]'
+                }`}
+              >
+                {d === 'ALL' ? 'All Departments' : d}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {visibleMembers.map((m) => {
+              const marginPct =
+                m.billableRate > 0
+                  ? Math.round(((m.billableRate - m.hourlyCostRate) / m.billableRate) * 100)
+                  : 0;
+              return (
+                <div key={m.id} className="studio-card p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-11 rounded-xl border-2 border-[#14121E] bg-[#7C3AED] text-white font-display font-extrabold text-sm flex items-center justify-center shrink-0">
+                        {m.name
+                          .split(' ')
+                          .map((w) => w[0])
+                          .join('')
+                          .slice(0, 2)
+                          .toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-display text-base font-extrabold text-[#14121E] truncate">
+                          {m.name}
+                        </div>
+                        <div className="text-xs text-[#5B586B] truncate">{m.role}</div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span
+                        className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${MEMBER_STATUS_BADGE[m.status]}`}
+                      >
+                        {m.status}
+                      </span>
+                      {onUpdateTeamMember && (
+                        <button
+                          type="button"
+                          onClick={() => openEditMember(m)}
+                          aria-label={`Edit ${m.name}`}
+                          className="p-1 text-[#5B586B] hover:text-[#14121E]"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs pt-2 border-t-2 border-[#14121E]/10">
+                    <span className="inline-flex items-center gap-1 font-bold text-[#14121E]">
+                      <Briefcase className="w-3.5 h-3.5 text-[#7C3AED]" />
+                      {m.department}
+                    </span>
+                    <span className="font-mono text-[#5B586B] tabular-nums">
+                      {m.weeklyCapacityHours}h/wk · Target {m.targetUtilization}%
+                    </span>
+                  </div>
+
+                  {hideFinancials ? (
+                    <div className="rounded-xl border-2 border-[#14121E]/15 bg-[#F5F2EB] p-2.5 text-center text-xs font-bold text-[#5B586B]">
+                      Cost &amp; margin rates restricted for Creative &amp; Media role
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-3 gap-2 rounded-xl border-2 border-[#14121E]/15 bg-[#F5F2EB] p-2.5 text-center tabular-nums">
+                      <div>
+                        <div className="text-[10px] font-bold uppercase text-[#5B586B]">Cost</div>
+                        <div className="font-mono text-xs font-extrabold text-[#14121E]">
+                          {formatCurrency(m.hourlyCostRate, currency)}/h
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-bold uppercase text-[#5B586B]">Billable</div>
+                        <div className="font-mono text-xs font-extrabold text-[#7C3AED]">
+                          {formatCurrency(m.billableRate, currency)}/h
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-bold uppercase text-[#5B586B]">Margin</div>
+                        <div className="font-mono text-xs font-extrabold text-[#0D9488]">
+                          {marginPct}%
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : tab === 'rbac' ? (
+        /* ROLES & ACCESS CONTROL TAB */
+        <div className="space-y-4">
+          <div className="studio-card p-5 bg-[#14121E] text-white flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#D7FF40]">
+                Live Role Preview Mode
+              </div>
+              <h2 className="font-display text-lg font-extrabold text-white mt-0.5">
+                Preview Permissions as Any Agency or Client Role
+              </h2>
+              <p className="text-xs text-white/75 mt-1">
+                Switch active workspace role to verify hidden payroll margins for Creative pods or
+                read-only Client Portal scoping.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {WORKSPACE_ROLES.map((r) => (
+                <button
+                  key={r.value}
+                  type="button"
+                  onClick={() => onChangeActiveRole(r.value)}
+                  className={`rounded-xl border-2 px-3 py-1.5 text-xs font-bold transition ${
+                    activeRole === r.value
+                      ? 'border-[#D7FF40] bg-[#D7FF40] text-[#14121E]'
+                      : 'border-white/25 bg-white/10 text-white hover:border-[#D7FF40]'
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="studio-card overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b-2 border-[#14121E] text-[11px] font-bold uppercase tracking-wider text-[#14121E] bg-[#F5F2EB]">
+                    <th className="py-3 px-4">User / Email</th>
+                    <th className="py-3 px-4">Workspace Role</th>
+                    <th className="py-3 px-4">Assigned Clients</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y-2 divide-[#14121E]/10 text-sm">
+                  {workspaceRoles.map((wr) => (
+                    <tr key={wr.id} className="hover:bg-[#FFFBF4]">
+                      <td className="py-3 px-4">
+                        <div className="font-display font-bold text-[#14121E]">{wr.name}</div>
+                        <div className="text-xs font-mono text-[#5B586B]">{wr.email}</div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <select
+                          aria-label={`Change role for ${wr.name}`}
+                          value={wr.role}
+                          onChange={(e) =>
+                            onUpdateWorkspaceRole(wr.id, {
+                              role: e.target.value as WorkspaceRoleType,
+                            })
+                          }
+                          className="studio-input w-auto px-2.5 py-1 text-xs font-bold"
+                        >
+                          {WORKSPACE_ROLES.map((r) => (
+                            <option key={r.value} value={r.value}>
+                              {r.label}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="py-3 px-4 text-xs text-[#5B586B]">
+                        {wr.assignedClientIds.length === 0
+                          ? 'All Agency Accounts'
+                          : wr.assignedClientIds
+                              .map((cid) => clients.find((c) => c.id === cid)?.name ?? cid)
+                              .join(', ')}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md border capitalize ${
+                            wr.status === 'active'
+                              ? 'bg-[#CCFBF1] text-[#0F766E] border-[#14121E]'
+                              : wr.status === 'invited'
+                                ? 'bg-[#FEF3C7] text-[#92400E] border-[#14121E]'
+                                : 'bg-[#FFE4E6] text-[#9F1239] border-[#14121E]'
+                          }`}
+                        >
+                          {wr.status}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onChangeActiveRole(wr.role)}
+                            className="studio-btn-outline px-2.5 py-1 text-[11px]"
+                          >
+                            Preview Role
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteWorkspaceRole(wr.id)}
+                            aria-label={`Remove ${wr.name}`}
+                            className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* TIME OFF TAB */
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            {(['ALL', 'pending', 'approved', 'refused'] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setLeaveStatusFilter(st)}
+                className={`px-3 py-1.5 rounded-xl border-2 border-[#14121E] text-xs font-bold capitalize transition ${
+                  leaveStatusFilter === st
+                    ? 'bg-[#14121E] text-[#D7FF40]'
+                    : 'bg-white text-[#14121E] hover:bg-[#F5F2EB]'
+                }`}
+              >
+                {st === 'ALL' ? 'All Requests' : st}
+              </button>
+            ))}
+          </div>
+
+          <div className="studio-card overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b-2 border-[#14121E] text-[11px] font-bold uppercase tracking-wider text-[#14121E] bg-[#F5F2EB]">
+                    <th className="py-3 px-4">Employee</th>
+                    <th className="py-3 px-4">Leave Type</th>
+                    <th className="py-3 px-4">Dates</th>
+                    <th className="py-3 px-4 text-right">Days</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y-2 divide-[#14121E]/10 text-sm">
+                  {visibleLeaves.map((lv) => (
+                    <tr key={lv.id} className="hover:bg-[#FFFBF4] transition">
+                      <td className="py-3.5 px-4">
+                        <div className="font-display font-bold text-[#14121E]">{lv.memberName}</div>
+                        {lv.notes && <div className="text-xs text-[#5B586B]">{lv.notes}</div>}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs font-bold text-[#14121E]">
+                        {lv.leaveType}
+                      </td>
+                      <td className="py-3.5 px-4 font-mono text-xs text-[#5B586B] whitespace-nowrap">
+                        {lv.startDate} → {lv.endDate}
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono font-bold text-[#14121E] tabular-nums">
+                        {lv.days}d
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md border capitalize ${LEAVE_BADGE[lv.status]}`}
+                        >
+                          {lv.status}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {lv.status === 'pending' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onUpdateLeaveStatus(lv.id, 'approved')}
+                                className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#0D9488] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#0f766e]"
+                              >
+                                <Check className="w-3 h-3" />
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onUpdateLeaveStatus(lv.id, 'refused')}
+                                className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#FFE4E6] px-2.5 py-1 text-[11px] font-bold text-[#9F1239]"
+                              >
+                                <X className="w-3 h-3" />
+                                Refuse
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onDeleteLeaveRequest(lv.id)}
+                            aria-label={`Delete leave request for ${lv.memberName}`}
+                            className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {visibleLeaves.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-sm text-[#5B586B]">
+                        No time off requests match this filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Edit Employee Modal */}
+      <Modal
+        open={memberModalOpen}
+        onClose={() => setMemberModalOpen(false)}
+        title={editingMember ? `Edit Rate Card · ${editingMember.name}` : 'Add Agency Employee'}
+      >
+        <form onSubmit={handleSaveMember} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Full Name *</label>
+              <input
+                type="text"
+                required
+                value={mName}
+                onChange={(e) => setMName(e.target.value)}
+                className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Role Title *</label>
+              <input
+                type="text"
+                required
+                value={mRole}
+                onChange={(e) => setMRole(e.target.value)}
+                className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Department</label>
+              <select
+                value={mDept}
+                onChange={(e) => setMDept(e.target.value as Department)}
+                className="studio-input w-full px-3 py-2 text-sm"
+              >
+                {DEPARTMENTS.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Status</label>
+              <select
+                value={mStatus}
+                onChange={(e) => setMStatus(e.target.value as TeamMemberStatus)}
+                className="studio-input w-full px-3 py-2 text-sm"
+              >
+                <option value="active">Active (Full-time)</option>
+                <option value="contractor">Contractor</option>
+                <option value="away">Away / On Leave</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">
+                Weekly Capacity (h)
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="80"
+                value={mWeekly}
+                onChange={(e) => setMWeekly(Number(e.target.value))}
+                className="studio-input w-full px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">
+                Target Utilization (%)
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                value={mTarget}
+                onChange={(e) => setMTarget(Number(e.target.value))}
+                className="studio-input w-full px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">
+                Internal Cost ({currency}/h)
+              </label>
+              <input
+                type="number"
+                min="0"
+                value={mCost}
+                onChange={(e) => setMCost(Number(e.target.value))}
+                className="studio-input w-full px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">
+                Billable Rate ({currency}/h)
+              </label>
+              <input
+                type="number"
+                min="0"
+                value={mBill}
+                onChange={(e) => setMBill(Number(e.target.value))}
+                className="studio-input w-full px-3 py-2 text-sm font-mono"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setMemberModalOpen(false)}
+              className="studio-btn-outline px-4 py-2 text-xs"
+            >
+              Cancel
+            </button>
+            <button type="submit" className="studio-btn-primary px-5 py-2 text-xs">
+              {editingMember ? 'Save Changes' : 'Add Employee'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Request Leave Modal */}
+      <Modal
+        open={leaveModalOpen}
+        onClose={() => setLeaveModalOpen(false)}
+        title="Submit Time Off Request"
+      >
+        <form onSubmit={handleCreateLeave} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Employee</label>
+              <select
+                value={lMemberId}
+                onChange={(e) => setLMemberId(e.target.value)}
+                className="studio-input w-full px-3 py-2 text-sm"
+              >
+                {teamMembers.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Leave Type</label>
+              <select
+                value={lType}
+                onChange={(e) => setLType(e.target.value as LeaveType)}
+                className="studio-input w-full px-3 py-2 text-sm"
+              >
+                {LEAVE_TYPES.map((lt) => (
+                  <option key={lt} value={lt}>
+                    {lt}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Start Date</label>
+              <input
+                type="date"
+                value={lStart}
+                onChange={(e) => setLStart(e.target.value)}
+                className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">End Date</label>
+              <input
+                type="date"
+                value={lEnd}
+                onChange={(e) => setLEnd(e.target.value)}
+                className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Total Days</label>
+              <input
+                type="number"
+                min="0.5"
+                step="0.5"
+                value={lDays}
+                onChange={(e) => setLDays(Number(e.target.value))}
+                className="studio-input w-full px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Coverage Notes</label>
+              <textarea
+                rows={2}
+                value={lNotes}
+                onChange={(e) => setLNotes(e.target.value)}
+                placeholder="Who is covering client accounts during this leave?"
+                className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setLeaveModalOpen(false)}
+              className="studio-btn-outline px-4 py-2 text-xs"
+            >
+              Cancel
+            </button>
+            <button type="submit" className="studio-btn-primary px-5 py-2 text-xs">
+              <Plus className="w-3.5 h-3.5" />
+              Submit Request
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Invite Workspace User / Client Modal */}
+      <Modal
+        open={inviteModalOpen}
+        onClose={() => setInviteModalOpen(false)}
+        title="Invite Team Member or Client Viewer"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!invName.trim() || !invEmail.trim()) return;
+            onCreateWorkspaceRole({
+              name: invName.trim().slice(0, 120),
+              email: invEmail.trim().slice(0, 160),
+              role: invRole,
+              assignedClientIds: invClientIds,
+              status: 'invited',
+            });
+            setInvName('');
+            setInvEmail('');
+            setInvClientIds([]);
+            setInviteModalOpen(false);
+          }}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Full Name *</label>
+              <input
+                type="text"
+                required
+                value={invName}
+                onChange={(e) => setInvName(e.target.value)}
+                placeholder="Jordan Brooks"
+                className="studio-input text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Work Email *</label>
+              <input
+                type="email"
+                required
+                value={invEmail}
+                onChange={(e) => setInvEmail(e.target.value)}
+                placeholder="jordan@verveathletics.com"
+                className="studio-input text-sm"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Access Role</label>
+              <select
+                value={invRole}
+                onChange={(e) => setInvRole(e.target.value as WorkspaceRoleType)}
+                className="studio-input text-sm"
+              >
+                {WORKSPACE_ROLES.map((r) => (
+                  <option key={r.value} value={r.value}>
+                    {r.label} — {r.desc}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold text-[#14121E] mb-1">
+                Assigned Client Accounts (Leave empty for all agency clients)
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {clients.map((c) => {
+                  const selected = invClientIds.includes(c.id);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() =>
+                        setInvClientIds((prev) =>
+                          prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id],
+                        )
+                      }
+                      className={`rounded-lg border-2 px-2.5 py-1 text-xs font-bold ${
+                        selected
+                          ? 'border-[#14121E] bg-[#6D3BFF] text-white'
+                          : 'border-[#14121E]/25 bg-[#F5F2EB] text-[#14121E]'
+                      }`}
+                    >
+                      {c.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setInviteModalOpen(false)}
+              className="studio-btn-outline px-4 py-2 text-xs"
+            >
+              Cancel
+            </button>
+            <button type="submit" className="studio-btn-primary px-5 py-2 text-xs">
+              Send Workspace Invite
+            </button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+}

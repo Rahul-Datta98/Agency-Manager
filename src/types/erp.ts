@@ -1,0 +1,574 @@
+export type CurrencyCode = 'USD' | 'EUR' | 'GBP' | 'CAD' | 'AUD';
+
+export type ClientStatus = 'active' | 'onboarding' | 'paused' | 'churned';
+export type ClientHealth = 'healthy' | 'at_risk' | 'expansion';
+export type BillingCycle = 'monthly' | 'quarterly' | 'project';
+
+export type DealStage = 'lead' | 'discovery' | 'proposal' | 'negotiation' | 'won' | 'lost';
+
+export type QuotationStatus = 'draft' | 'sent' | 'confirmed' | 'invoiced' | 'cancelled';
+
+export type CampaignChannel =
+  | 'Meta Ads'
+  | 'Google Ads'
+  | 'TikTok Ads'
+  | 'LinkedIn Ads'
+  | 'SEO & Content'
+  | 'Email & CRM'
+  | 'Programmatic'
+  | 'Brand & PR';
+
+export type CampaignStatus = 'draft' | 'active' | 'paused' | 'completed';
+
+export type AutomationChannel = 'Email' | 'Slack / Discuss' | 'CRM Pipeline' | 'Billing';
+export type AutomationStatus = 'active' | 'paused' | 'draft';
+
+export type DeliverableType =
+  | 'Ad Creative'
+  | 'Landing Page'
+  | 'Strategy Deck'
+  | 'Video Asset'
+  | 'SEO Content'
+  | 'Media Plan'
+  | 'Social Calendar'
+  | 'Analytics Report';
+
+export type TaskStatus = 'briefing' | 'in_production' | 'client_review' | 'approved' | 'live';
+export type TaskPriority = 'low' | 'medium' | 'high' | 'urgent';
+
+export type Department =
+  | 'Strategy'
+  | 'Creative'
+  | 'Paid Media'
+  | 'Account Mgmt'
+  | 'Analytics'
+  | 'Development';
+
+export type TeamMemberStatus = 'active' | 'contractor' | 'away';
+
+export type LeaveType =
+  | 'Paid Time Off'
+  | 'Sick Leave'
+  | 'Remote Work'
+  | 'Conference / Training';
+
+export type LeaveStatus = 'pending' | 'approved' | 'refused';
+
+export type InvoiceStatus = 'draft' | 'sent' | 'paid' | 'overdue' | 'void';
+
+export type ExpenseCategory =
+  | 'MarTech SaaS'
+  | 'Freelancer'
+  | 'Production'
+  | 'Media Tooling'
+  | 'Overhead';
+
+export type ExpenseStatus = 'pending' | 'approved' | 'paid';
+
+export type TicketCategory =
+  | 'Creative Revision'
+  | 'Tracking & Analytics'
+  | 'Media Urgent'
+  | 'Billing'
+  | 'General Support';
+
+export type TicketStage = 'new' | 'in_progress' | 'waiting_client' | 'solved';
+
+export type KnowledgeCategory =
+  | 'SOP'
+  | 'Onboarding'
+  | 'Media Buying'
+  | 'Creative Brief'
+  | 'Sales Playbook';
+
+export type ChatterChannel =
+  | 'general'
+  | 'creative-reviews'
+  | 'media-buying'
+  | 'sales-wins'
+  | 'record-note';
+
+export type ChatterLogType = 'note' | 'message' | 'activity';
+
+export type WorkspaceRoleType =
+  | 'owner'
+  | 'account_manager'
+  | 'creative_media'
+  | 'client_viewer';
+
+export type WorkspaceInviteStatus = 'active' | 'invited' | 'revoked';
+
+export type CreativeStatus = 'testing' | 'winner' | 'fatigued' | 'paused';
+
+export type CreativeFormat = '9:16 Video' | '1:1 Static' | '4:5 Carousel' | 'Search RSA' | 'Landing Page';
+
+export type NavSection =
+  | 'home'
+  | 'copilot'
+  | 'overview'
+  | 'discuss'
+  | 'crm'
+  | 'sales'
+  | 'campaigns'
+  | 'deliverables'
+  | 'time'
+  | 'finance'
+  | 'hr'
+  | 'helpdesk'
+  | 'knowledge'
+  | 'portal'
+  | 'settings';
+
+export interface UserProfile {
+  id: string;
+  displayName: string;
+  email: string;
+  agencyName: string;
+  currency: CurrencyCode;
+  defaultTaxRate: number;
+  targetUtilization: number;
+  seededDemo: boolean;
+}
+
+export interface Client {
+  id: string;
+  ownerId: string;
+  name: string;
+  industry: string;
+  contactName: string;
+  contactEmail: string;
+  status: ClientStatus;
+  health: ClientHealth;
+  monthlyRetainer: number;
+  retainerHours: number;
+  billingCycle: BillingCycle;
+  accountManager: string;
+  renewalDate: string;
+  notes: string;
+}
+
+export interface Deal {
+  id: string;
+  ownerId: string;
+  title: string;
+  companyName: string;
+  contactName: string;
+  contactEmail: string;
+  stage: DealStage;
+  value: number;
+  probability: number;
+  expectedCloseDate: string;
+  serviceLines: string[];
+  notes: string;
+}
+
+export interface Quotation {
+  id: string;
+  ownerId: string;
+  quoteNumber: string;
+  clientId: string;
+  clientName: string;
+  title: string;
+  status: QuotationStatus;
+  validUntil: string;
+  retainerAmount: number;
+  setupFee: number;
+  discountPct: number;
+  taxRate: number;
+  totalAmount: number;
+  lineItems: string[];
+  notes: string;
+}
+
+export interface Campaign {
+  id: string;
+  ownerId: string;
+  clientId: string;
+  clientName: string;
+  name: string;
+  channel: CampaignChannel;
+  status: CampaignStatus;
+  budget: number;
+  spent: number;
+  impressions: number;
+  clicks: number;
+  conversions: number;
+  revenueAttributed: number;
+  startDate: string;
+  endDate: string;
+}
+
+export interface AutomationFlow {
+  id: string;
+  ownerId: string;
+  name: string;
+  trigger: string;
+  actionSummary: string;
+  channel: AutomationChannel;
+  status: AutomationStatus;
+  enrolledCount: number;
+  conversionRate: number;
+}
+
+export interface DeliverableTask {
+  id: string;
+  ownerId: string;
+  clientId: string;
+  clientName: string;
+  campaignId: string;
+  title: string;
+  deliverableType: DeliverableType;
+  status: TaskStatus;
+  priority: TaskPriority;
+  assignee: string;
+  dueDate: string;
+  estimatedHours: number;
+  assetUrl: string;
+  notes: string;
+}
+
+export interface TeamMember {
+  id: string;
+  ownerId: string;
+  name: string;
+  role: string;
+  department: Department;
+  weeklyCapacityHours: number;
+  hourlyCostRate: number;
+  billableRate: number;
+  targetUtilization: number;
+  status: TeamMemberStatus;
+}
+
+export interface LeaveRequest {
+  id: string;
+  ownerId: string;
+  memberId: string;
+  memberName: string;
+  leaveType: LeaveType;
+  startDate: string;
+  endDate: string;
+  days: number;
+  status: LeaveStatus;
+  notes: string;
+}
+
+export interface TimeEntry {
+  id: string;
+  ownerId: string;
+  clientId: string;
+  clientName: string;
+  memberId: string;
+  memberName: string;
+  taskTitle: string;
+  date: string;
+  hours: number;
+  billable: boolean;
+  hourlyRate: number;
+  costRate: number;
+  notes: string;
+}
+
+export interface Invoice {
+  id: string;
+  ownerId: string;
+  clientId: string;
+  clientName: string;
+  invoiceNumber: string;
+  issueDate: string;
+  dueDate: string;
+  status: InvoiceStatus;
+  retainerFee: number;
+  projectFee: number;
+  mediaPassThrough: number;
+  taxRate: number;
+  totalAmount: number;
+  lineSummary: string[];
+  notes: string;
+}
+
+export interface Expense {
+  id: string;
+  ownerId: string;
+  clientId: string;
+  clientName: string;
+  vendor: string;
+  category: ExpenseCategory;
+  amount: number;
+  date: string;
+  billableToClient: boolean;
+  status: ExpenseStatus;
+  notes: string;
+}
+
+export interface HelpdeskTicket {
+  id: string;
+  ownerId: string;
+  ticketNumber: string;
+  clientId: string;
+  clientName: string;
+  subject: string;
+  category: TicketCategory;
+  priority: TaskPriority;
+  stage: TicketStage;
+  assignee: string;
+  dueDate: string;
+  notes: string;
+}
+
+export interface KnowledgeDoc {
+  id: string;
+  ownerId: string;
+  title: string;
+  category: KnowledgeCategory;
+  author: string;
+  summary: string;
+  content: string;
+  pinned: boolean;
+}
+
+export interface ChatterLog {
+  id: string;
+  ownerId: string;
+  channel: ChatterChannel;
+  recordType: string;
+  recordId: string;
+  recordTitle: string;
+  author: string;
+  message: string;
+  logType: ChatterLogType;
+  activityDueDate: string;
+  done: boolean;
+}
+
+export interface QuotaCounters {
+  reads: number;
+  writes: number;
+  deletes: number;
+}
+
+export const CAMPAIGN_CHANNELS: CampaignChannel[] = [
+  'Meta Ads',
+  'Google Ads',
+  'TikTok Ads',
+  'LinkedIn Ads',
+  'SEO & Content',
+  'Email & CRM',
+  'Programmatic',
+  'Brand & PR',
+];
+
+export const AUTOMATION_CHANNELS: AutomationChannel[] = [
+  'Email',
+  'Slack / Discuss',
+  'CRM Pipeline',
+  'Billing',
+];
+
+export const DELIVERABLE_TYPES: DeliverableType[] = [
+  'Ad Creative',
+  'Landing Page',
+  'Strategy Deck',
+  'Video Asset',
+  'SEO Content',
+  'Media Plan',
+  'Social Calendar',
+  'Analytics Report',
+];
+
+export const TASK_STATUSES: { value: TaskStatus; label: string }[] = [
+  { value: 'briefing', label: 'Briefing' },
+  { value: 'in_production', label: 'In Production' },
+  { value: 'client_review', label: 'Client Review' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'live', label: 'Live' },
+];
+
+export const DEAL_STAGES: { value: DealStage; label: string; defaultProb: number }[] = [
+  { value: 'lead', label: 'New', defaultProb: 15 },
+  { value: 'discovery', label: 'Qualified', defaultProb: 30 },
+  { value: 'proposal', label: 'Proposition', defaultProb: 55 },
+  { value: 'negotiation', label: 'Negotiation', defaultProb: 80 },
+  { value: 'won', label: 'Won', defaultProb: 100 },
+  { value: 'lost', label: 'Lost', defaultProb: 0 },
+];
+
+export const QUOTATION_STATUSES: { value: QuotationStatus; label: string }[] = [
+  { value: 'draft', label: 'Quotation' },
+  { value: 'sent', label: 'Quotation Sent' },
+  { value: 'confirmed', label: 'Sales Order' },
+  { value: 'invoiced', label: 'Invoiced' },
+  { value: 'cancelled', label: 'Cancelled' },
+];
+
+export const TICKET_STAGES: { value: TicketStage; label: string }[] = [
+  { value: 'new', label: 'New' },
+  { value: 'in_progress', label: 'In Progress' },
+  { value: 'waiting_client', label: 'Waiting Client' },
+  { value: 'solved', label: 'Solved' },
+];
+
+export const TICKET_CATEGORIES: TicketCategory[] = [
+  'Creative Revision',
+  'Tracking & Analytics',
+  'Media Urgent',
+  'Billing',
+  'General Support',
+];
+
+export const LEAVE_TYPES: LeaveType[] = [
+  'Paid Time Off',
+  'Sick Leave',
+  'Remote Work',
+  'Conference / Training',
+];
+
+export const KNOWLEDGE_CATEGORIES: KnowledgeCategory[] = [
+  'SOP',
+  'Onboarding',
+  'Media Buying',
+  'Creative Brief',
+  'Sales Playbook',
+];
+
+export const CHATTER_CHANNELS: { value: Exclude<ChatterChannel, 'record-note'>; label: string; desc: string }[] = [
+  { value: 'general', label: '#general', desc: 'Agency-wide announcements & standups' },
+  { value: 'creative-reviews', label: '#creative-reviews', desc: 'Video cuts, ad creative & copy approvals' },
+  { value: 'media-buying', label: '#media-buying', desc: 'ROAS alerts, pacing shifts & bid strategies' },
+  { value: 'sales-wins', label: '#sales-wins', desc: 'Closed retainers, proposals & expansion wins' },
+];
+
+export const DEPARTMENTS: Department[] = [
+  'Strategy',
+  'Creative',
+  'Paid Media',
+  'Account Mgmt',
+  'Analytics',
+  'Development',
+];
+
+export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
+  'MarTech SaaS',
+  'Freelancer',
+  'Production',
+  'Media Tooling',
+  'Overhead',
+];
+
+export const SERVICE_LINE_OPTIONS: string[] = [
+  'Paid Social',
+  'Paid Search',
+  'SEO & Content',
+  'Creative Studio',
+  'CRO & Web',
+  'Lifecycle & Email',
+  'Brand Strategy',
+  'Analytics & Attribution',
+];
+
+export interface WorkspaceRole {
+  id: string;
+  ownerId: string;
+  name: string;
+  email: string;
+  role: WorkspaceRoleType;
+  assignedClientIds: string[];
+  status: WorkspaceInviteStatus;
+}
+
+export interface UtmLink {
+  id: string;
+  ownerId: string;
+  clientId: string;
+  clientName: string;
+  label: string;
+  baseUrl: string;
+  source: string;
+  medium: string;
+  campaign: string;
+  content: string;
+  term: string;
+  fullUrl: string;
+}
+
+export interface CreativeAsset {
+  id: string;
+  ownerId: string;
+  clientId: string;
+  clientName: string;
+  campaignName: string;
+  title: string;
+  channel: CampaignChannel;
+  format: CreativeFormat;
+  status: CreativeStatus;
+  hookLine: string;
+  ctr: number;
+  roas: number;
+  spend: number;
+  assetUrl: string;
+}
+
+export interface MediaPlanRow {
+  id: string;
+  ownerId: string;
+  clientId: string;
+  clientName: string;
+  quarter: string;
+  channel: CampaignChannel;
+  month1Budget: number;
+  month2Budget: number;
+  month3Budget: number;
+  actualSpend: number;
+  targetRoas: number;
+  notes: string;
+}
+
+export const WORKSPACE_ROLES: { value: WorkspaceRoleType; label: string; desc: string }[] = [
+  {
+    value: 'owner',
+    label: 'Owner / Executive',
+    desc: 'Full ERP access including agency margins, payroll costs, RBAC, and billing.',
+  },
+  {
+    value: 'account_manager',
+    label: 'Account Manager',
+    desc: 'Client accounts, CRM, Sales Quotes, Campaigns, Projects, and Client Portal.',
+  },
+  {
+    value: 'creative_media',
+    label: 'Creative & Media Pod',
+    desc: 'Campaigns, Ad Library, Deliverables, Timesheets & AI Briefs (agency margins hidden).',
+  },
+  {
+    value: 'client_viewer',
+    label: 'Client Portal Viewer',
+    desc: 'Read-only branded Client Portal scoped to assigned client account.',
+  },
+];
+
+export const CREATIVE_STATUSES: { value: CreativeStatus; label: string }[] = [
+  { value: 'testing', label: 'Testing' },
+  { value: 'winner', label: 'Winner' },
+  { value: 'fatigued', label: 'Fatigued' },
+  { value: 'paused', label: 'Paused' },
+];
+
+export const CREATIVE_FORMATS: CreativeFormat[] = [
+  '9:16 Video',
+  '1:1 Static',
+  '4:5 Carousel',
+  'Search RSA',
+  'Landing Page',
+];
+
+export const BLUEPRINT_LIMITS = {
+  idPattern: /^[a-zA-Z0-9_-]+$/,
+  idMax: 128,
+  nameMax: 120,
+  titleMax: 160,
+  emailMax: 160,
+  notesMax: 1000,
+  assetUrlMax: 300,
+  serviceLinesMax: 8,
+  lineSummaryMax: 10,
+} as const;

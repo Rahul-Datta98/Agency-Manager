@@ -1,0 +1,1058 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'ddatt280@gmail.com'
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isStringBounds(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNonNegNumber(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 160));
+    }
+
+    function isOwnedByCaller(data) {
+      return data.ownerId is string && data.ownerId == request.auth.uid;
+    }
+
+    function clientExistsForOwner(clientId) {
+      return (
+        exists(/databases/$(database)/documents/clients/$(clientId)) &&
+        get(/databases/$(database)/documents/clients/$(clientId)).data.ownerId == request.auth.uid
+      ) || (
+        existsAfter(/databases/$(database)/documents/clients/$(clientId)) &&
+        getAfter(/databases/$(database)/documents/clients/$(clientId)).data.ownerId == request.auth.uid
+      );
+    }
+
+    function memberExistsForOwner(memberId) {
+      return (
+        exists(/databases/$(database)/documents/teamMembers/$(memberId)) &&
+        get(/databases/$(database)/documents/teamMembers/$(memberId)).data.ownerId == request.auth.uid
+      ) || (
+        existsAfter(/databases/$(database)/documents/teamMembers/$(memberId)) &&
+        getAfter(/databases/$(database)/documents/teamMembers/$(memberId)).data.ownerId == request.auth.uid
+      );
+    }
+
+    // 1. Users (Strict PII Isolation)
+    match /users/{userId} {
+      function isValidUserProfile(data) {
+        return data.keys().hasAll([
+            'displayName', 'email', 'agencyName', 'currency',
+            'defaultTaxRate', 'targetUtilization', 'seededDemo',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'displayName', 'email', 'agencyName', 'currency',
+            'defaultTaxRate', 'targetUtilization', 'seededDemo',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isStringBounds(data.displayName, 1, 100) &&
+          isStringBounds(data.email, 3, 160) &&
+          isStringBounds(data.agencyName, 1, 120) &&
+          data.currency in ['USD', 'EUR', 'GBP', 'CAD', 'AUD'] &&
+          isNonNegNumber(data.defaultTaxRate) && data.defaultTaxRate <= 50 &&
+          isNonNegNumber(data.targetUtilization) && data.targetUtilization <= 100 &&
+          data.seededDemo is bool &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(userId) && request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isValidUserProfile(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            request.auth.uid == userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'agencyName', 'currency', 'defaultTaxRate',
+              'targetUtilization', 'seededDemo', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // 2. Clients
+    match /clients/{clientId} {
+      function isValidClient(data) {
+        return data.keys().hasAll([
+            'ownerId', 'name', 'industry', 'contactName', 'contactEmail',
+            'status', 'health', 'monthlyRetainer', 'retainerHours',
+            'billingCycle', 'accountManager', 'renewalDate', 'notes',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'name', 'industry', 'contactName', 'contactEmail',
+            'status', 'health', 'monthlyRetainer', 'retainerHours',
+            'billingCycle', 'accountManager', 'renewalDate', 'notes',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.name, 1, 120) &&
+          isStringBounds(data.industry, 1, 80) &&
+          isStringBounds(data.contactName, 1, 100) &&
+          isStringBounds(data.contactEmail, 0, 160) &&
+          data.status in ['active', 'onboarding', 'paused', 'churned'] &&
+          data.health in ['healthy', 'at_risk', 'expansion'] &&
+          isNonNegNumber(data.monthlyRetainer) && data.monthlyRetainer <= 10000000 &&
+          isNonNegNumber(data.retainerHours) && data.retainerHours <= 5000 &&
+          data.billingCycle in ['monthly', 'quarterly', 'project'] &&
+          isStringBounds(data.accountManager, 1, 100) &&
+          isStringBounds(data.renewalDate, 0, 20) &&
+          isStringBounds(data.notes, 0, 1000) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(clientId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(clientId) &&
+        isValidClient(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(clientId) && isValidClient(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'industry', 'contactName', 'contactEmail', 'status',
+              'health', 'monthlyRetainer', 'retainerHours', 'billingCycle',
+              'accountManager', 'renewalDate', 'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(clientId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 3. Deals
+    match /deals/{dealId} {
+      function isValidDeal(data) {
+        return data.keys().hasAll([
+            'ownerId', 'title', 'companyName', 'contactName', 'contactEmail',
+            'stage', 'value', 'probability', 'expectedCloseDate',
+            'serviceLines', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'title', 'companyName', 'contactName', 'contactEmail',
+            'stage', 'value', 'probability', 'expectedCloseDate',
+            'serviceLines', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.title, 1, 140) &&
+          isStringBounds(data.companyName, 1, 120) &&
+          isStringBounds(data.contactName, 1, 100) &&
+          isStringBounds(data.contactEmail, 0, 160) &&
+          data.stage in ['lead', 'discovery', 'proposal', 'negotiation', 'won', 'lost'] &&
+          isNonNegNumber(data.value) && data.value <= 25000000 &&
+          isNonNegNumber(data.probability) && data.probability <= 100 &&
+          isStringBounds(data.expectedCloseDate, 0, 20) &&
+          isBoundedStringList(data.serviceLines, 8) &&
+          isStringBounds(data.notes, 0, 1000) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(dealId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(dealId) &&
+        isValidDeal(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(dealId) && isValidDeal(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['stage', 'probability', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'companyName', 'contactName', 'contactEmail', 'stage',
+                'value', 'probability', 'expectedCloseDate', 'serviceLines', 'notes', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(dealId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 4. Quotations (Sales Orders)
+    match /quotations/{quoteId} {
+      function isValidQuotation(data) {
+        return data.keys().hasAll([
+            'ownerId', 'quoteNumber', 'clientId', 'clientName', 'title',
+            'status', 'validUntil', 'retainerAmount', 'setupFee',
+            'discountPct', 'taxRate', 'totalAmount', 'lineItems', 'notes',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'quoteNumber', 'clientId', 'clientName', 'title',
+            'status', 'validUntil', 'retainerAmount', 'setupFee',
+            'discountPct', 'taxRate', 'totalAmount', 'lineItems', 'notes',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.quoteNumber, 1, 40) &&
+          isStringBounds(data.clientId, 0, 128) &&
+          isStringBounds(data.clientName, 1, 120) &&
+          isStringBounds(data.title, 1, 140) &&
+          data.status in ['draft', 'sent', 'confirmed', 'invoiced', 'cancelled'] &&
+          isStringBounds(data.validUntil, 0, 20) &&
+          isNonNegNumber(data.retainerAmount) && data.retainerAmount <= 10000000 &&
+          isNonNegNumber(data.setupFee) && data.setupFee <= 10000000 &&
+          isNonNegNumber(data.discountPct) && data.discountPct <= 100 &&
+          isNonNegNumber(data.taxRate) && data.taxRate <= 50 &&
+          isNonNegNumber(data.totalAmount) &&
+          isBoundedStringList(data.lineItems, 10) &&
+          isStringBounds(data.notes, 0, 1000) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(quoteId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(quoteId) &&
+        isValidQuotation(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().clientId == '' || clientExistsForOwner(incoming().clientId));
+      allow update: if isVerified() && isValidId(quoteId) && isValidQuotation(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (incoming().clientId == '' || clientExistsForOwner(incoming().clientId)) && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'quoteNumber', 'clientId', 'clientName', 'title', 'status',
+                'validUntil', 'retainerAmount', 'setupFee', 'discountPct',
+                'taxRate', 'totalAmount', 'lineItems', 'notes', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(quoteId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 5. Campaigns
+    match /campaigns/{campaignId} {
+      function isValidCampaign(data) {
+        return data.keys().hasAll([
+            'ownerId', 'clientId', 'clientName', 'name', 'channel',
+            'status', 'budget', 'spent', 'impressions', 'clicks',
+            'conversions', 'revenueAttributed', 'startDate', 'endDate',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'clientId', 'clientName', 'name', 'channel',
+            'status', 'budget', 'spent', 'impressions', 'clicks',
+            'conversions', 'revenueAttributed', 'startDate', 'endDate',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isValidId(data.clientId) &&
+          isStringBounds(data.clientName, 1, 120) &&
+          isStringBounds(data.name, 1, 140) &&
+          data.channel in ['Meta Ads', 'Google Ads', 'TikTok Ads', 'LinkedIn Ads', 'SEO & Content', 'Email & CRM', 'Programmatic', 'Brand & PR'] &&
+          data.status in ['draft', 'active', 'paused', 'completed'] &&
+          isNonNegNumber(data.budget) && data.budget <= 50000000 &&
+          isNonNegNumber(data.spent) && data.spent <= 50000000 &&
+          isNonNegNumber(data.impressions) &&
+          isNonNegNumber(data.clicks) &&
+          isNonNegNumber(data.conversions) &&
+          isNonNegNumber(data.revenueAttributed) &&
+          isStringBounds(data.startDate, 0, 20) &&
+          isStringBounds(data.endDate, 0, 20) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(campaignId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(campaignId) &&
+        isValidCampaign(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        clientExistsForOwner(incoming().clientId);
+      allow update: if isVerified() && isValidId(campaignId) && isValidCampaign(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().clientId == existing().clientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'spent', 'impressions', 'clicks', 'conversions', 'revenueAttributed', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'clientName', 'name', 'channel', 'status', 'budget', 'spent',
+                'impressions', 'clicks', 'conversions', 'revenueAttributed',
+                'startDate', 'endDate', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(campaignId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 6. Marketing Automations
+    match /automations/{flowId} {
+      function isValidAutomationFlow(data) {
+        return data.keys().hasAll([
+            'ownerId', 'name', 'trigger', 'actionSummary', 'channel',
+            'status', 'enrolledCount', 'conversionRate', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'name', 'trigger', 'actionSummary', 'channel',
+            'status', 'enrolledCount', 'conversionRate', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.name, 1, 140) &&
+          isStringBounds(data.trigger, 1, 120) &&
+          isStringBounds(data.actionSummary, 1, 240) &&
+          data.channel in ['Email', 'Slack / Discuss', 'CRM Pipeline', 'Billing'] &&
+          data.status in ['active', 'paused', 'draft'] &&
+          isNonNegNumber(data.enrolledCount) &&
+          isNonNegNumber(data.conversionRate) && data.conversionRate <= 100 &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(flowId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(flowId) &&
+        isValidAutomationFlow(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(flowId) && isValidAutomationFlow(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'trigger', 'actionSummary', 'channel', 'status',
+                'enrolledCount', 'conversionRate', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(flowId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 7. Deliverable Tasks
+    match /tasks/{taskId} {
+      function isValidDeliverableTask(data) {
+        return data.keys().hasAll([
+            'ownerId', 'clientId', 'clientName', 'campaignId', 'title',
+            'deliverableType', 'status', 'priority', 'assignee', 'dueDate',
+            'estimatedHours', 'assetUrl', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'clientId', 'clientName', 'campaignId', 'title',
+            'deliverableType', 'status', 'priority', 'assignee', 'dueDate',
+            'estimatedHours', 'assetUrl', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isValidId(data.clientId) &&
+          isStringBounds(data.clientName, 1, 120) &&
+          isStringBounds(data.campaignId, 0, 128) &&
+          isStringBounds(data.title, 1, 160) &&
+          data.deliverableType in ['Ad Creative', 'Landing Page', 'Strategy Deck', 'Video Asset', 'SEO Content', 'Media Plan', 'Social Calendar', 'Analytics Report'] &&
+          data.status in ['briefing', 'in_production', 'client_review', 'approved', 'live'] &&
+          data.priority in ['low', 'medium', 'high', 'urgent'] &&
+          isStringBounds(data.assignee, 1, 100) &&
+          isStringBounds(data.dueDate, 0, 20) &&
+          isNonNegNumber(data.estimatedHours) && data.estimatedHours <= 2000 &&
+          isStringBounds(data.assetUrl, 0, 300) &&
+          isStringBounds(data.notes, 0, 1000) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(taskId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(taskId) &&
+        isValidDeliverableTask(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        clientExistsForOwner(incoming().clientId);
+      allow update: if isVerified() && isValidId(taskId) && isValidDeliverableTask(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().clientId == existing().clientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'clientName', 'campaignId', 'title', 'deliverableType', 'status',
+                'priority', 'assignee', 'dueDate', 'estimatedHours', 'assetUrl',
+                'notes', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(taskId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 8. Team Members
+    match /teamMembers/{memberId} {
+      function isValidTeamMember(data) {
+        return data.keys().hasAll([
+            'ownerId', 'name', 'role', 'department', 'weeklyCapacityHours',
+            'hourlyCostRate', 'billableRate', 'targetUtilization', 'status',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'name', 'role', 'department', 'weeklyCapacityHours',
+            'hourlyCostRate', 'billableRate', 'targetUtilization', 'status',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.name, 1, 100) &&
+          isStringBounds(data.role, 1, 100) &&
+          data.department in ['Strategy', 'Creative', 'Paid Media', 'Account Mgmt', 'Analytics', 'Development'] &&
+          isNonNegNumber(data.weeklyCapacityHours) && data.weeklyCapacityHours <= 80 &&
+          isNonNegNumber(data.hourlyCostRate) && data.hourlyCostRate <= 2000 &&
+          isNonNegNumber(data.billableRate) && data.billableRate <= 5000 &&
+          isNonNegNumber(data.targetUtilization) && data.targetUtilization <= 100 &&
+          data.status in ['active', 'contractor', 'away'] &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(memberId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(memberId) &&
+        isValidTeamMember(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(memberId) && isValidTeamMember(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'role', 'department', 'weeklyCapacityHours',
+              'hourlyCostRate', 'billableRate', 'targetUtilization', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(memberId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 9. HR Leave Requests (Time Off)
+    match /leaveRequests/{leaveId} {
+      function isValidLeaveRequest(data) {
+        return data.keys().hasAll([
+            'ownerId', 'memberId', 'memberName', 'leaveType', 'startDate',
+            'endDate', 'days', 'status', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'memberId', 'memberName', 'leaveType', 'startDate',
+            'endDate', 'days', 'status', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isValidId(data.memberId) &&
+          isStringBounds(data.memberName, 1, 100) &&
+          data.leaveType in ['Paid Time Off', 'Sick Leave', 'Remote Work', 'Conference / Training'] &&
+          isStringBounds(data.startDate, 0, 20) &&
+          isStringBounds(data.endDate, 0, 20) &&
+          isNonNegNumber(data.days) && data.days > 0 && data.days <= 90 &&
+          data.status in ['pending', 'approved', 'refused'] &&
+          isStringBounds(data.notes, 0, 500) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(leaveId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(leaveId) &&
+        isValidLeaveRequest(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        memberExistsForOwner(incoming().memberId);
+      allow update: if isVerified() && isValidId(leaveId) && isValidLeaveRequest(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().memberId == existing().memberId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(leaveId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 10. Time Entries
+    match /timeEntries/{entryId} {
+      function isValidTimeEntry(data) {
+        return data.keys().hasAll([
+            'ownerId', 'clientId', 'clientName', 'memberId', 'memberName',
+            'taskTitle', 'date', 'hours', 'billable', 'hourlyRate',
+            'costRate', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'clientId', 'clientName', 'memberId', 'memberName',
+            'taskTitle', 'date', 'hours', 'billable', 'hourlyRate',
+            'costRate', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isValidId(data.clientId) &&
+          isStringBounds(data.clientName, 1, 120) &&
+          isValidId(data.memberId) &&
+          isStringBounds(data.memberName, 1, 100) &&
+          isStringBounds(data.taskTitle, 1, 160) &&
+          isStringBounds(data.date, 0, 20) &&
+          isNonNegNumber(data.hours) && data.hours > 0 && data.hours <= 24 &&
+          data.billable is bool &&
+          isNonNegNumber(data.hourlyRate) && data.hourlyRate <= 5000 &&
+          isNonNegNumber(data.costRate) && data.costRate <= 2000 &&
+          isStringBounds(data.notes, 0, 500) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(entryId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(entryId) &&
+        isValidTimeEntry(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        clientExistsForOwner(incoming().clientId) &&
+        memberExistsForOwner(incoming().memberId);
+      allow update: if isVerified() && isValidId(entryId) && isValidTimeEntry(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().clientId == existing().clientId &&
+        incoming().memberId == existing().memberId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'taskTitle', 'date', 'hours', 'billable', 'hourlyRate', 'costRate', 'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(entryId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 11. Invoices (Terminal State Locking on paid/void)
+    match /invoices/{invoiceId} {
+      function isValidInvoice(data) {
+        return data.keys().hasAll([
+            'ownerId', 'clientId', 'clientName', 'invoiceNumber', 'issueDate',
+            'dueDate', 'status', 'retainerFee', 'projectFee', 'mediaPassThrough',
+            'taxRate', 'totalAmount', 'lineSummary', 'notes',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'clientId', 'clientName', 'invoiceNumber', 'issueDate',
+            'dueDate', 'status', 'retainerFee', 'projectFee', 'mediaPassThrough',
+            'taxRate', 'totalAmount', 'lineSummary', 'notes',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isValidId(data.clientId) &&
+          isStringBounds(data.clientName, 1, 120) &&
+          isStringBounds(data.invoiceNumber, 1, 40) &&
+          isStringBounds(data.issueDate, 0, 20) &&
+          isStringBounds(data.dueDate, 0, 20) &&
+          data.status in ['draft', 'sent', 'paid', 'overdue', 'void'] &&
+          isNonNegNumber(data.retainerFee) &&
+          isNonNegNumber(data.projectFee) &&
+          isNonNegNumber(data.mediaPassThrough) &&
+          isNonNegNumber(data.taxRate) && data.taxRate <= 50 &&
+          isNonNegNumber(data.totalAmount) &&
+          isBoundedStringList(data.lineSummary, 10) &&
+          isStringBounds(data.notes, 0, 800) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(invoiceId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(invoiceId) &&
+        isValidInvoice(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        clientExistsForOwner(incoming().clientId);
+      allow update: if isVerified() && isValidId(invoiceId) && isValidInvoice(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().clientId == existing().clientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid &&
+            !(existing().status in ['paid', 'void']) && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'clientName', 'invoiceNumber', 'issueDate', 'dueDate', 'status',
+                'retainerFee', 'projectFee', 'mediaPassThrough', 'taxRate',
+                'totalAmount', 'lineSummary', 'notes', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(invoiceId) && (
+        isAdmin() || (existing().ownerId == request.auth.uid && existing().status == 'draft')
+      );
+    }
+
+    // 12. Expenses
+    match /expenses/{expenseId} {
+      function isValidExpense(data) {
+        return data.keys().hasAll([
+            'ownerId', 'clientId', 'clientName', 'vendor', 'category',
+            'amount', 'date', 'billableToClient', 'status', 'notes',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'clientId', 'clientName', 'vendor', 'category',
+            'amount', 'date', 'billableToClient', 'status', 'notes',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.clientId, 0, 128) &&
+          isStringBounds(data.clientName, 0, 120) &&
+          isStringBounds(data.vendor, 1, 120) &&
+          data.category in ['MarTech SaaS', 'Freelancer', 'Production', 'Media Tooling', 'Overhead'] &&
+          isNonNegNumber(data.amount) && data.amount <= 10000000 &&
+          isStringBounds(data.date, 0, 20) &&
+          data.billableToClient is bool &&
+          data.status in ['pending', 'approved', 'paid'] &&
+          isStringBounds(data.notes, 0, 600) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(expenseId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(expenseId) &&
+        isValidExpense(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().clientId == '' || clientExistsForOwner(incoming().clientId));
+      allow update: if isVerified() && isValidId(expenseId) && isValidExpense(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (incoming().clientId == '' || clientExistsForOwner(incoming().clientId)) && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'clientId', 'clientName', 'vendor', 'category', 'amount',
+                'date', 'billableToClient', 'status', 'notes', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(expenseId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 13. Helpdesk Tickets
+    match /tickets/{ticketId} {
+      function isValidHelpdeskTicket(data) {
+        return data.keys().hasAll([
+            'ownerId', 'ticketNumber', 'clientId', 'clientName', 'subject',
+            'category', 'priority', 'stage', 'assignee', 'dueDate', 'notes',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'ticketNumber', 'clientId', 'clientName', 'subject',
+            'category', 'priority', 'stage', 'assignee', 'dueDate', 'notes',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.ticketNumber, 1, 40) &&
+          isValidId(data.clientId) &&
+          isStringBounds(data.clientName, 1, 120) &&
+          isStringBounds(data.subject, 1, 160) &&
+          data.category in ['Creative Revision', 'Tracking & Analytics', 'Media Urgent', 'Billing', 'General Support'] &&
+          data.priority in ['low', 'medium', 'high', 'urgent'] &&
+          data.stage in ['new', 'in_progress', 'waiting_client', 'solved'] &&
+          isStringBounds(data.assignee, 1, 100) &&
+          isStringBounds(data.dueDate, 0, 20) &&
+          isStringBounds(data.notes, 0, 1000) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(ticketId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(ticketId) &&
+        isValidHelpdeskTicket(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        clientExistsForOwner(incoming().clientId);
+      allow update: if isVerified() && isValidId(ticketId) && isValidHelpdeskTicket(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().clientId == existing().clientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['stage', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'subject', 'category', 'priority', 'stage', 'assignee', 'dueDate', 'notes', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(ticketId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 14. Knowledge Wiki Docs
+    match /knowledgeDocs/{docId} {
+      function isValidKnowledgeDoc(data) {
+        return data.keys().hasAll([
+            'ownerId', 'title', 'category', 'author', 'summary',
+            'content', 'pinned', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'title', 'category', 'author', 'summary',
+            'content', 'pinned', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.title, 1, 160) &&
+          data.category in ['SOP', 'Onboarding', 'Media Buying', 'Creative Brief', 'Sales Playbook'] &&
+          isStringBounds(data.author, 1, 100) &&
+          isStringBounds(data.summary, 0, 300) &&
+          isStringBounds(data.content, 0, 6000) &&
+          data.pinned is bool &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(docId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(docId) &&
+        isValidKnowledgeDoc(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(docId) && isValidKnowledgeDoc(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'category', 'author', 'summary', 'content', 'pinned', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(docId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 15. Discuss & Chatter Logs
+    match /chatterLogs/{logId} {
+      function isValidChatterLog(data) {
+        return data.keys().hasAll([
+            'ownerId', 'channel', 'recordType', 'recordId', 'recordTitle',
+            'author', 'message', 'logType', 'activityDueDate', 'done',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'channel', 'recordType', 'recordId', 'recordTitle',
+            'author', 'message', 'logType', 'activityDueDate', 'done',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          data.channel in ['general', 'creative-reviews', 'media-buying', 'sales-wins', 'record-note'] &&
+          isStringBounds(data.recordType, 0, 40) &&
+          isStringBounds(data.recordId, 0, 128) &&
+          isStringBounds(data.recordTitle, 0, 160) &&
+          isStringBounds(data.author, 1, 100) &&
+          isStringBounds(data.message, 1, 1000) &&
+          data.logType in ['note', 'message', 'activity'] &&
+          isStringBounds(data.activityDueDate, 0, 20) &&
+          data.done is bool &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(logId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(logId) &&
+        isValidChatterLog(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(logId) && isValidChatterLog(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['done', 'message', 'activityDueDate', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(logId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 16. Workspace Roles & RBAC Invites
+    match /workspaceRoles/{roleId} {
+      function isValidWorkspaceRole(data) {
+        return data.keys().hasAll([
+            'ownerId', 'name', 'email', 'role', 'assignedClientIds', 'status',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'name', 'email', 'role', 'assignedClientIds', 'status',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.name, 1, 120) &&
+          isStringBounds(data.email, 3, 160) &&
+          data.role in ['owner', 'account_manager', 'creative_media', 'client_viewer'] &&
+          isBoundedStringList(data.assignedClientIds, 25) &&
+          data.status in ['active', 'invited', 'revoked'] &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(roleId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(roleId) &&
+        isValidWorkspaceRole(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(roleId) && isValidWorkspaceRole(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'email', 'role', 'assignedClientIds', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(roleId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 17. UTM Tracking Links
+    match /utmLinks/{utmId} {
+      function isValidUtmLink(data) {
+        return data.keys().hasAll([
+            'ownerId', 'clientId', 'clientName', 'label', 'baseUrl', 'source',
+            'medium', 'campaign', 'content', 'term', 'fullUrl',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'clientId', 'clientName', 'label', 'baseUrl', 'source',
+            'medium', 'campaign', 'content', 'term', 'fullUrl',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.clientId, 0, 128) &&
+          isStringBounds(data.clientName, 1, 120) &&
+          isStringBounds(data.label, 1, 140) &&
+          isStringBounds(data.baseUrl, 8, 400) &&
+          isStringBounds(data.source, 1, 80) &&
+          isStringBounds(data.medium, 1, 80) &&
+          isStringBounds(data.campaign, 1, 100) &&
+          isStringBounds(data.content, 0, 100) &&
+          isStringBounds(data.term, 0, 100) &&
+          isStringBounds(data.fullUrl, 8, 800) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(utmId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(utmId) &&
+        isValidUtmLink(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().clientId == '' || clientExistsForOwner(incoming().clientId));
+      allow update: if isVerified() && isValidId(utmId) && isValidUtmLink(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (incoming().clientId == '' || clientExistsForOwner(incoming().clientId)) && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'clientId', 'clientName', 'label', 'baseUrl', 'source', 'medium',
+              'campaign', 'content', 'term', 'fullUrl', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(utmId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 18. Creative Asset & Ad Library
+    match /creativeAssets/{assetId} {
+      function isValidCreativeAsset(data) {
+        return data.keys().hasAll([
+            'ownerId', 'clientId', 'clientName', 'campaignName', 'title',
+            'channel', 'format', 'status', 'hookLine', 'ctr', 'roas', 'spend',
+            'assetUrl', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'clientId', 'clientName', 'campaignName', 'title',
+            'channel', 'format', 'status', 'hookLine', 'ctr', 'roas', 'spend',
+            'assetUrl', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isValidId(data.clientId) &&
+          isStringBounds(data.clientName, 1, 120) &&
+          isStringBounds(data.campaignName, 0, 140) &&
+          isStringBounds(data.title, 1, 160) &&
+          data.channel in ['Meta Ads', 'Google Ads', 'TikTok Ads', 'LinkedIn Ads', 'SEO & Content', 'Email & CRM', 'Programmatic', 'Brand & PR'] &&
+          data.format in ['9:16 Video', '1:1 Static', '4:5 Carousel', 'Search RSA', 'Landing Page'] &&
+          data.status in ['testing', 'winner', 'fatigued', 'paused'] &&
+          isStringBounds(data.hookLine, 0, 400) &&
+          isNonNegNumber(data.ctr) && data.ctr <= 100 &&
+          isNonNegNumber(data.roas) && data.roas <= 500 &&
+          isNonNegNumber(data.spend) && data.spend <= 50000000 &&
+          isStringBounds(data.assetUrl, 0, 300) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(assetId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(assetId) &&
+        isValidCreativeAsset(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        clientExistsForOwner(incoming().clientId);
+      allow update: if isVerified() && isValidId(assetId) && isValidCreativeAsset(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().clientId == existing().clientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'clientName', 'campaignName', 'title', 'channel', 'format',
+                'status', 'hookLine', 'ctr', 'roas', 'spend', 'assetUrl', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(assetId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 19. Quarterly Media Plan Grid
+    match /mediaPlans/{planId} {
+      function isValidMediaPlan(data) {
+        return data.keys().hasAll([
+            'ownerId', 'clientId', 'clientName', 'quarter', 'channel',
+            'month1Budget', 'month2Budget', 'month3Budget', 'actualSpend',
+            'targetRoas', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'clientId', 'clientName', 'quarter', 'channel',
+            'month1Budget', 'month2Budget', 'month3Budget', 'actualSpend',
+            'targetRoas', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isValidId(data.clientId) &&
+          isStringBounds(data.clientName, 1, 120) &&
+          isStringBounds(data.quarter, 1, 20) &&
+          data.channel in ['Meta Ads', 'Google Ads', 'TikTok Ads', 'LinkedIn Ads', 'SEO & Content', 'Email & CRM', 'Programmatic', 'Brand & PR'] &&
+          isNonNegNumber(data.month1Budget) && data.month1Budget <= 50000000 &&
+          isNonNegNumber(data.month2Budget) && data.month2Budget <= 50000000 &&
+          isNonNegNumber(data.month3Budget) && data.month3Budget <= 50000000 &&
+          isNonNegNumber(data.actualSpend) && data.actualSpend <= 50000000 &&
+          isNonNegNumber(data.targetRoas) && data.targetRoas <= 500 &&
+          isStringBounds(data.notes, 0, 600) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(planId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(planId) &&
+        isValidMediaPlan(incoming()) &&
+        isOwnedByCaller(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        clientExistsForOwner(incoming().clientId);
+      allow update: if isVerified() && isValidId(planId) && isValidMediaPlan(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().clientId == existing().clientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'clientName', 'quarter', 'channel', 'month1Budget', 'month2Budget',
+              'month3Budget', 'actualSpend', 'targetRoas', 'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(planId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+  }
+}

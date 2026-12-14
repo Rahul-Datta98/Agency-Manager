@@ -1,0 +1,475 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private agency owner profile and workspace preferences.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "agencyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "CAD", "AUD"] },
+        "defaultTaxRate": { "type": "number" },
+        "targetUtilization": { "type": "number" },
+        "seededDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["displayName", "email", "agencyName", "currency", "defaultTaxRate", "targetUtilization", "seededDemo", "createdAt", "updatedAt"]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "Marketing agency client account and retainer contract.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "industry": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "contactName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["active", "onboarding", "paused", "churned"] },
+        "health": { "type": "string", "enum": ["healthy", "at_risk", "expansion"] },
+        "monthlyRetainer": { "type": "number" },
+        "retainerHours": { "type": "number" },
+        "billingCycle": { "type": "string", "enum": ["monthly", "quarterly", "project"] },
+        "accountManager": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "renewalDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "industry", "contactName", "contactEmail", "status", "health", "monthlyRetainer", "retainerHours", "billingCycle", "accountManager", "renewalDate", "notes", "createdAt", "updatedAt"]
+    },
+    "Deal": {
+      "title": "Deal",
+      "description": "New business CRM opportunity in the agency sales pipeline.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "contactName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "stage": { "type": "string", "enum": ["lead", "discovery", "proposal", "negotiation", "won", "lost"] },
+        "value": { "type": "number" },
+        "probability": { "type": "number" },
+        "expectedCloseDate": { "type": "string", "maxLength": 20 },
+        "serviceLines": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "companyName", "contactName", "contactEmail", "stage", "value", "probability", "expectedCloseDate", "serviceLines", "notes", "createdAt", "updatedAt"]
+    },
+    "Quotation": {
+      "title": "Quotation",
+      "description": "Odoo-style agency proposal, quotation, and confirmed sales order convertible to client invoices.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quoteNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "status": { "type": "string", "enum": ["draft", "sent", "confirmed", "invoiced", "cancelled"] },
+        "validUntil": { "type": "string", "maxLength": 20 },
+        "retainerAmount": { "type": "number" },
+        "setupFee": { "type": "number" },
+        "discountPct": { "type": "number" },
+        "taxRate": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "lineItems": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "quoteNumber", "clientId", "clientName", "title", "status", "validUntil", "retainerAmount", "setupFee", "discountPct", "taxRate", "totalAmount", "lineItems", "notes", "createdAt", "updatedAt"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Multi-channel paid media or organic campaign record with pacing and ROAS metrics.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "channel": { "type": "string", "enum": ["Meta Ads", "Google Ads", "TikTok Ads", "LinkedIn Ads", "SEO & Content", "Email & CRM", "Programmatic", "Brand & PR"] },
+        "status": { "type": "string", "enum": ["draft", "active", "paused", "completed"] },
+        "budget": { "type": "number" },
+        "spent": { "type": "number" },
+        "impressions": { "type": "number" },
+        "clicks": { "type": "number" },
+        "conversions": { "type": "number" },
+        "revenueAttributed": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "clientId", "clientName", "name", "channel", "status", "budget", "spent", "impressions", "clicks", "conversions", "revenueAttributed", "startDate", "endDate", "createdAt", "updatedAt"]
+    },
+    "AutomationFlow": {
+      "title": "AutomationFlow",
+      "description": "Odoo Marketing Automation workflow for client onboarding, email nurture, and agency alerts.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "trigger": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actionSummary": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "channel": { "type": "string", "enum": ["Email", "Slack / Discuss", "CRM Pipeline", "Billing"] },
+        "status": { "type": "string", "enum": ["active", "paused", "draft"] },
+        "enrolledCount": { "type": "number" },
+        "conversionRate": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "trigger", "actionSummary", "channel", "status", "enrolledCount", "conversionRate", "createdAt", "updatedAt"]
+    },
+    "DeliverableTask": {
+      "title": "DeliverableTask",
+      "description": "Creative deliverable, sprint task, or content calendar item requiring production and approval.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "campaignId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "deliverableType": { "type": "string", "enum": ["Ad Creative", "Landing Page", "Strategy Deck", "Video Asset", "SEO Content", "Media Plan", "Social Calendar", "Analytics Report"] },
+        "status": { "type": "string", "enum": ["briefing", "in_production", "client_review", "approved", "live"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "assignee": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "estimatedHours": { "type": "number" },
+        "assetUrl": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "clientId", "clientName", "campaignId", "title", "deliverableType", "status", "priority", "assignee", "dueDate", "estimatedHours", "assetUrl", "notes", "createdAt", "updatedAt"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Agency staff member or contractor with capacity and cost/billable rates.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "department": { "type": "string", "enum": ["Strategy", "Creative", "Paid Media", "Account Mgmt", "Analytics", "Development"] },
+        "weeklyCapacityHours": { "type": "number" },
+        "hourlyCostRate": { "type": "number" },
+        "billableRate": { "type": "number" },
+        "targetUtilization": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "contractor", "away"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "role", "department", "weeklyCapacityHours", "hourlyCostRate", "billableRate", "targetUtilization", "status", "createdAt", "updatedAt"]
+    },
+    "LeaveRequest": {
+      "title": "LeaveRequest",
+      "description": "Odoo HR Time Off request for staff availability and agency capacity planning.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "leaveType": { "type": "string", "enum": ["Paid Time Off", "Sick Leave", "Remote Work", "Conference / Training"] },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "days": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "refused"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberId", "memberName", "leaveType", "startDate", "endDate", "days", "status", "notes", "createdAt", "updatedAt"]
+    },
+    "TimeEntry": {
+      "title": "TimeEntry",
+      "description": "Logged work hours tied to a client and team member for utilization and profitability.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "taskTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "date": { "type": "string", "maxLength": 20 },
+        "hours": { "type": "number" },
+        "billable": { "type": "boolean" },
+        "hourlyRate": { "type": "number" },
+        "costRate": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "clientId", "clientName", "memberId", "memberName", "taskTitle", "date", "hours", "billable", "hourlyRate", "costRate", "notes", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Client billing invoice covering retainers, project fees, and media pass-through.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "issueDate": { "type": "string", "maxLength": 20 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["draft", "sent", "paid", "overdue", "void"] },
+        "retainerFee": { "type": "number" },
+        "projectFee": { "type": "number" },
+        "mediaPassThrough": { "type": "number" },
+        "taxRate": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "lineSummary": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 800 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "clientId", "clientName", "invoiceNumber", "issueDate", "dueDate", "status", "retainerFee", "projectFee", "mediaPassThrough", "taxRate", "totalAmount", "lineSummary", "notes", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Agency vendor payout, MarTech subscription, freelancer cost, or production expense.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "maxLength": 120 },
+        "vendor": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["MarTech SaaS", "Freelancer", "Production", "Media Tooling", "Overhead"] },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 20 },
+        "billableToClient": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending", "approved", "paid"] },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "clientId", "clientName", "vendor", "category", "amount", "date", "billableToClient", "status", "notes", "createdAt", "updatedAt"]
+    },
+    "HelpdeskTicket": {
+      "title": "HelpdeskTicket",
+      "description": "Odoo Helpdesk client support and ad-hoc revision ticket with SLA priority.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ticketNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["Creative Revision", "Tracking & Analytics", "Media Urgent", "Billing", "General Support"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "stage": { "type": "string", "enum": ["new", "in_progress", "waiting_client", "solved"] },
+        "assignee": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "ticketNumber", "clientId", "clientName", "subject", "category", "priority", "stage", "assignee", "dueDate", "notes", "createdAt", "updatedAt"]
+    },
+    "KnowledgeDoc": {
+      "title": "KnowledgeDoc",
+      "description": "Odoo Knowledge internal wiki article, agency SOP, or onboarding playbook.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["SOP", "Onboarding", "Media Buying", "Creative Brief", "Sales Playbook"] },
+        "author": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "content": { "type": "string", "maxLength": 6000 },
+        "pinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "category", "author", "summary", "content", "pinned", "createdAt", "updatedAt"]
+    },
+    "ChatterLog": {
+      "title": "ChatterLog",
+      "description": "Odoo Discuss channel message, record Chatter audit note, or scheduled follow-up activity.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channel": { "type": "string", "enum": ["general", "creative-reviews", "media-buying", "sales-wins", "record-note"] },
+        "recordType": { "type": "string", "maxLength": 40 },
+        "recordId": { "type": "string", "maxLength": 128 },
+        "recordTitle": { "type": "string", "maxLength": 160 },
+        "author": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "logType": { "type": "string", "enum": ["note", "message", "activity"] },
+        "activityDueDate": { "type": "string", "maxLength": 20 },
+        "done": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "channel", "recordType", "recordId", "recordTitle", "author", "message", "logType", "activityDueDate", "done", "createdAt", "updatedAt"]
+    },
+    "WorkspaceRole": {
+      "title": "WorkspaceRole",
+      "description": "Team member or client viewer RBAC assignment scoped by ownerId.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["owner", "account_manager", "creative_media", "client_viewer"] },
+        "assignedClientIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "invited", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "email", "role", "assignedClientIds", "status", "createdAt", "updatedAt"]
+    },
+    "UtmLink": {
+      "title": "UtmLink",
+      "description": "Standardized UTM attribution tracking URL saved in the agency library.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "baseUrl": { "type": "string", "minLength": 8, "maxLength": 400 },
+        "source": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "medium": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "campaign": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "content": { "type": "string", "maxLength": 100 },
+        "term": { "type": "string", "maxLength": 100 },
+        "fullUrl": { "type": "string", "minLength": 8, "maxLength": 800 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "clientId", "clientName", "label", "baseUrl", "source", "medium", "campaign", "content", "term", "fullUrl", "createdAt", "updatedAt"]
+    },
+    "CreativeAsset": {
+      "title": "CreativeAsset",
+      "description": "Ad creative hook card with testing/winner/fatigued lifecycle status and performance stats.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "campaignName": { "type": "string", "maxLength": 140 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "channel": { "type": "string", "enum": ["Meta Ads", "Google Ads", "TikTok Ads", "LinkedIn Ads", "SEO & Content", "Email & CRM", "Programmatic", "Brand & PR"] },
+        "format": { "type": "string", "enum": ["9:16 Video", "1:1 Static", "4:5 Carousel", "Search RSA", "Landing Page"] },
+        "status": { "type": "string", "enum": ["testing", "winner", "fatigued", "paused"] },
+        "hookLine": { "type": "string", "maxLength": 400 },
+        "ctr": { "type": "number" },
+        "roas": { "type": "number" },
+        "spend": { "type": "number" },
+        "assetUrl": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "clientId", "clientName", "campaignName", "title", "channel", "format", "status", "hookLine", "ctr", "roas", "spend", "assetUrl", "createdAt", "updatedAt"]
+    },
+    "MediaPlanRow": {
+      "title": "MediaPlanRow",
+      "description": "Quarterly channel budget allocation across M1-M3 vs actual spend.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "quarter": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "channel": { "type": "string", "enum": ["Meta Ads", "Google Ads", "TikTok Ads", "LinkedIn Ads", "SEO & Content", "Email & CRM", "Programmatic", "Brand & PR"] },
+        "month1Budget": { "type": "number" },
+        "month2Budget": { "type": "number" },
+        "month3Budget": { "type": "number" },
+        "actualSpend": { "type": "number" },
+        "targetRoas": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "clientId", "clientName", "quarter", "channel", "month1Budget", "month2Budget", "month3Budget", "actualSpend", "targetRoas", "notes", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private agency owner profile and ERP configuration isolated to the owning UID."
+    },
+    "/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/Client" },
+      "description": "Client accounts and active marketing retainers scoped by ownerId."
+    },
+    "/deals/{dealId}": {
+      "schema": { "$ref": "#/entities/Deal" },
+      "description": "Sales pipeline deals and proposals scoped by ownerId."
+    },
+    "/quotations/{quoteId}": {
+      "schema": { "$ref": "#/entities/Quotation" },
+      "description": "Odoo Sales quotations and confirmed client orders scoped by ownerId."
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Multi-channel marketing campaigns linked to a client and scoped by ownerId."
+    },
+    "/automations/{flowId}": {
+      "schema": { "$ref": "#/entities/AutomationFlow" },
+      "description": "Odoo Marketing Automation workflows scoped by ownerId."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/DeliverableTask" },
+      "description": "Deliverables, sprint tasks, and content calendar items linked to a client and scoped by ownerId."
+    },
+    "/teamMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Agency team roster, capacities, and hourly cost/billable rates scoped by ownerId."
+    },
+    "/leaveRequests/{leaveId}": {
+      "schema": { "$ref": "#/entities/LeaveRequest" },
+      "description": "Employee time off and availability requests linked to teamMembers scoped by ownerId."
+    },
+    "/timeEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/TimeEntry" },
+      "description": "Billable and non-billable time logs linked to clients and team members scoped by ownerId."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Client invoices with terminal state locking once paid or void, scoped by ownerId."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Agency vendor payouts, freelancer fees, and MarTech subscriptions scoped by ownerId."
+    },
+    "/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/HelpdeskTicket" },
+      "description": "Client helpdesk support and revision tickets linked to clients scoped by ownerId."
+    },
+    "/knowledgeDocs/{docId}": {
+      "schema": { "$ref": "#/entities/KnowledgeDoc" },
+      "description": "Agency Knowledge base SOPs, onboarding guides, and playbooks scoped by ownerId."
+    },
+    "/chatterLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ChatterLog" },
+      "description": "Discuss channels, record Chatter notes, and follow-up activities scoped by ownerId."
+    },
+    "/workspaceRoles/{roleId}": {
+      "schema": { "$ref": "#/entities/WorkspaceRole" },
+      "description": "RBAC workspace role assignments and client portal invites scoped by ownerId."
+    },
+    "/utmLinks/{utmId}": {
+      "schema": { "$ref": "#/entities/UtmLink" },
+      "description": "UTM attribution links scoped by ownerId."
+    },
+    "/creativeAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/CreativeAsset" },
+      "description": "Creative ad hook library and performance metrics scoped by ownerId."
+    },
+    "/mediaPlans/{planId}": {
+      "schema": { "$ref": "#/entities/MediaPlanRow" },
+      "description": "Quarterly channel media plan budgets and variance tracking scoped by ownerId."
+    }
+  }
+}

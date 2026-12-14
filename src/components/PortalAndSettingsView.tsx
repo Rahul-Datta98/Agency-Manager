@@ -1,0 +1,825 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Calendar,
+  Check,
+  CheckCircle2,
+  ClipboardCopy,
+  Cloud,
+  Database,
+  Download,
+  ExternalLink,
+  Flag,
+  Link2,
+  LogIn,
+  LogOut,
+  Mail,
+  Printer,
+  RotateCcw,
+  Save,
+  Shield,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
+import type {
+  Campaign,
+  Client,
+  CurrencyCode,
+  Deal,
+  DeliverableTask,
+  Expense,
+  Invoice,
+  LeaveRequest,
+  QuotaCounters,
+  TimeEntry,
+  UserProfile,
+  WorkspaceRoleType,
+} from '../types/erp';
+import { WORKSPACE_ROLES } from '../types/erp';
+import {
+  buildAgencyFinancialReportCsv,
+  buildGmailComposeUrl,
+  buildIcsCalendar,
+  computeCampaignMetrics,
+  formatCurrency,
+  isSafeHttpUrl,
+  toCsv,
+} from '../utils/erpCalculations';
+import { PWAInstallButton } from './PWAInstallButton';
+
+interface ClientPortalViewProps {
+  agencyName: string;
+  currency: CurrencyCode;
+  clients: Client[];
+  campaigns: Campaign[];
+  tasks: DeliverableTask[];
+  timeEntries: TimeEntry[];
+  invoices: Invoice[];
+  initialClientId?: string | null;
+  lockedClientView?: boolean;
+  onApproveDeliverable: (taskId: string) => Promise<void>;
+  onRequestRevision?: (client: Client, task: DeliverableTask) => void;
+}
+
+export function ClientPortalView({
+  agencyName,
+  currency,
+  clients,
+  campaigns,
+  tasks,
+  timeEntries,
+  invoices,
+  initialClientId,
+  lockedClientView = false,
+  onApproveDeliverable,
+  onRequestRevision,
+}: ClientPortalViewProps) {
+  const [selectedClientId, setSelectedClientId] = useState(
+    initialClientId && clients.some((c) => c.id === initialClientId)
+      ? initialClientId
+      : (clients[0]?.id ?? ''),
+  );
+  const [copiedSummary, setCopiedSummary] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    if (initialClientId && clients.some((c) => c.id === initialClientId)) {
+      setSelectedClientId(initialClientId);
+    }
+  }, [initialClientId, clients]);
+
+  const client = clients.find((c) => c.id === selectedClientId) ?? clients[0];
+
+  const clientCampaigns = useMemo(
+    () => (client ? campaigns.filter((c) => c.clientId === client.id) : []),
+    [campaigns, client],
+  );
+  const clientTasks = useMemo(
+    () => (client ? tasks.filter((t) => t.clientId === client.id) : []),
+    [tasks, client],
+  );
+  const clientInvoices = useMemo(
+    () => (client ? invoices.filter((i) => i.clientId === client.id) : []),
+    [invoices, client],
+  );
+  const loggedHours = useMemo(
+    () =>
+      client
+        ? Math.round(
+            timeEntries
+              .filter((t) => t.clientId === client.id)
+              .reduce((s, t) => s + t.hours, 0) * 10,
+          ) / 10
+        : 0,
+    [timeEntries, client],
+  );
+
+  if (!client) {
+    return (
+      <div className="studio-card p-10 text-center text-sm text-[#5B586B]">
+        Add a client in CRM to preview the live Client Portal.
+      </div>
+    );
+  }
+
+  const totalSpend = clientCampaigns.reduce((s, c) => s + c.spent, 0);
+  const totalRev = clientCampaigns.reduce((s, c) => s + c.revenueAttributed, 0);
+  const roas = totalSpend > 0 ? Math.round((totalRev / totalSpend) * 100) / 100 : 0;
+  const burnPct =
+    client.retainerHours > 0 ? Math.round((loggedHours / client.retainerHours) * 100) : 0;
+
+  const handleCopySummary = async () => {
+    const summaryText = [
+      `${agencyName} — Executive Snapshot for ${client.name}`,
+      `• Managed Ad Spend: ${formatCurrency(totalSpend, currency)} | Attributed Revenue: ${formatCurrency(totalRev, currency)} (${roas}x ROAS)`,
+      `• Retainer Hours Used: ${loggedHours}h / ${client.retainerHours}h (${burnPct}%)`,
+      `• Deliverables in Review: ${clientTasks.filter((t) => t.status === 'client_review').length} | Live: ${clientTasks.filter((t) => t.status === 'live').length}`,
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(summaryText);
+    } catch {
+      // Fallback if clipboard blocked
+    }
+    setCopiedSummary(true);
+    window.setTimeout(() => setCopiedSummary(false), 2500);
+  };
+
+  const portalShareUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}?portal=${encodeURIComponent(client.id)}&view=client`
+      : `?portal=${encodeURIComponent(client.id)}&view=client`;
+
+  const gmailHref = buildGmailComposeUrl(
+    client.contactEmail,
+    `${agencyName} — ${client.name} Growth Portal & Executive Update`,
+    `Hi ${client.contactName},\n\nHere is your live performance snapshot:\n- Managed Ad Spend: ${formatCurrency(totalSpend, currency)}\n- Attributed Revenue: ${formatCurrency(totalRev, currency)} (${roas}x Blended ROAS)\n- Retainer Hours Used: ${loggedHours}h / ${client.retainerHours}h (${burnPct}%)\n\nView & approve deliverables in your live Client Portal:\n${portalShareUrl}\n\nBest,\n${client.accountManager}`,
+  );
+
+  const handleCopyPortalLink = async () => {
+    try {
+      await navigator.clipboard.writeText(portalShareUrl);
+    } catch {
+      // Fallback if clipboard blocked
+    }
+    setCopiedLink(true);
+    window.setTimeout(() => setCopiedLink(false), 2500);
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Portal Top Bar */}
+      <div className="studio-card p-5 bg-[#14121E] text-white flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#D7FF40]">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{agencyName} · White-Label Client Portal</span>
+          </div>
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white mt-0.5">
+            {client.name} Growth Workspace
+          </h1>
+          <p className="text-xs sm:text-sm text-white/75 mt-1">
+            Account Lead: <strong className="text-white">{client.accountManager}</strong> · Renewal{' '}
+            <span className="font-mono">{client.renewalDate}</span>
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 no-print">
+          {!lockedClientView && (
+            <select
+              value={client.id}
+              onChange={(e) => setSelectedClientId(e.target.value)}
+              aria-label="Preview client portal for account"
+              className="rounded-xl border-2 border-[#D7FF40] bg-white px-3 py-2 text-xs font-extrabold text-[#14121E] outline-none"
+            >
+              {clients.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void handleCopyPortalLink()}
+            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#D7FF40] bg-[#6D3BFF] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#5B2DE0] whitespace-nowrap"
+          >
+            {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+            {copiedLink ? 'Portal Link Copied!' : 'Copy Share Link'}
+          </button>
+
+          <a
+            href={gmailHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white/30 bg-white/10 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/20 whitespace-nowrap"
+          >
+            <Mail className="w-3.5 h-3.5" />
+            Email in Gmail
+          </a>
+
+          <button
+            type="button"
+            onClick={() => void handleCopySummary()}
+            className="studio-btn-pop px-3.5 py-2 text-xs"
+          >
+            {copiedSummary ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                Copied!
+              </>
+            ) : (
+              <>
+                <ClipboardCopy className="w-3.5 h-3.5" />
+                Copy Summary
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white/30 bg-white/10 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/20 whitespace-nowrap"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            Print Report
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="studio-card-sm p-4">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B]">
+            Retainer Hours Used
+          </div>
+          <div className="font-display text-2xl font-extrabold text-[#14121E] mt-1 tabular-nums">
+            {loggedHours}h{' '}
+            <span className="text-sm font-medium text-[#5B586B]">/ {client.retainerHours}h</span>
+          </div>
+          <div className="w-full h-2.5 bg-[#F5F2EB] border border-[#14121E] rounded-full overflow-hidden mt-2">
+            <div
+              className={`h-full ${burnPct > 90 ? 'bg-[#FF5C35]' : 'bg-[#7C3AED]'}`}
+              style={{ width: `${Math.min(100, burnPct)}%` }}
+            />
+          </div>
+        </div>
+
+        <div className="studio-card-sm p-4 bg-[#D7FF40]">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#14121E]">
+            Blended Campaign ROAS
+          </div>
+          <div className="font-display text-2xl font-extrabold text-[#14121E] mt-1 tabular-nums">
+            {roas}x
+          </div>
+          <div className="text-xs font-bold text-[#14121E]/80 mt-0.5 tabular-nums">
+            {formatCurrency(totalRev, currency)} attributed
+          </div>
+        </div>
+
+        <div className="studio-card-sm p-4">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B]">
+            Media Spend Pacing
+          </div>
+          <div className="font-display text-2xl font-extrabold text-[#14121E] mt-1 tabular-nums">
+            {formatCurrency(totalSpend, currency)}
+          </div>
+          <div className="text-xs text-[#5B586B] mt-0.5">
+            Across {clientCampaigns.length} active flights
+          </div>
+        </div>
+
+        <div className="studio-card-sm p-4">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B]">
+            Awaiting Your Sign-Off
+          </div>
+          <div className="font-display text-2xl font-extrabold text-[#FF5C35] mt-1 tabular-nums">
+            {clientTasks.filter((t) => t.status === 'client_review').length}
+          </div>
+          <div className="text-xs text-[#5B586B] mt-0.5">Deliverables ready for review</div>
+        </div>
+      </div>
+
+      {/* Deliverables Sign-Off & Revision Queue */}
+      <div className="studio-card overflow-hidden">
+        <div className="p-4 border-b-2 border-[#14121E] bg-[#F5F2EB] flex items-center justify-between">
+          <h2 className="font-display text-base font-extrabold text-[#14121E]">
+            Creative Deliverables &amp; Sign-Off Queue ({clientTasks.length})
+          </h2>
+          <span className="text-xs font-semibold text-[#5B586B]">
+            Approve ready assets or flag a revision directly to Helpdesk
+          </span>
+        </div>
+
+        <div className="divide-y-2 divide-[#14121E]/10">
+          {clientTasks.map((task) => (
+            <div
+              key={task.id}
+              className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#FFFBF4]"
+            >
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-display text-sm font-extrabold text-[#14121E]">
+                    {task.title}
+                  </span>
+                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded border border-[#14121E] bg-[#F5F2EB] text-[#14121E]">
+                    {task.status.replace('_', ' ')}
+                  </span>
+                </div>
+                <div className="text-xs text-[#5B586B] mt-0.5">
+                  {task.deliverableType} · Lead: {task.assignee} · Due {task.dueDate}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0 no-print">
+                {task.assetUrl && isSafeHttpUrl(task.assetUrl) && (
+                  <a
+                    href={task.assetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="studio-btn-outline px-2.5 py-1.5 text-xs"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Preview Asset
+                  </a>
+                )}
+                {task.status === 'client_review' && (
+                  <button
+                    type="button"
+                    onClick={() => void onApproveDeliverable(task.id)}
+                    className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#0D9488] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0f766e]"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Approve Asset
+                  </button>
+                )}
+                {onRequestRevision && task.status !== 'live' && (
+                  <button
+                    type="button"
+                    onClick={() => onRequestRevision(client, task)}
+                    className="studio-btn-outline px-3 py-1.5 text-xs hover:bg-[#FFE4E6] hover:text-[#9F1239]"
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                    Request Revision
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+          {clientTasks.length === 0 && (
+            <div className="p-8 text-center text-sm text-[#5B586B]">
+              No active deliverables scheduled for this account yet.
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Campaigns & Invoices Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="studio-card overflow-hidden">
+          <div className="p-4 border-b-2 border-[#14121E] bg-[#F5F2EB]">
+            <h2 className="font-display text-base font-extrabold text-[#14121E]">
+              Live Campaign Performance
+            </h2>
+          </div>
+          <div className="divide-y-2 divide-[#14121E]/10">
+            {clientCampaigns.map((c) => {
+              const m = computeCampaignMetrics(c);
+              return (
+                <div key={c.id} className="p-4 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-display text-sm font-bold text-[#14121E]">{c.name}</div>
+                    <div className="text-xs text-[#5B586B]">
+                      {c.channel} · {m.pacingPct}% budget paced
+                    </div>
+                  </div>
+                  <div className="text-right tabular-nums">
+                    <div className="font-display text-sm font-extrabold text-[#0D9488]">
+                      {m.roas}x ROAS
+                    </div>
+                    <div className="text-xs text-[#5B586B]">
+                      {formatCurrency(c.spent, currency)} spent
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="studio-card overflow-hidden">
+          <div className="p-4 border-b-2 border-[#14121E] bg-[#F5F2EB]">
+            <h2 className="font-display text-base font-extrabold text-[#14121E]">
+              Billing &amp; Invoices
+            </h2>
+          </div>
+          <div className="divide-y-2 divide-[#14121E]/10">
+            {clientInvoices.map((inv) => (
+              <div key={inv.id} className="p-4 flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-mono text-xs font-bold text-[#14121E]">
+                    {inv.invoiceNumber}
+                  </div>
+                  <div className="text-xs text-[#5B586B]">Due {inv.dueDate}</div>
+                </div>
+                <div className="flex items-center gap-3 tabular-nums">
+                  <span className="font-display text-sm font-extrabold text-[#14121E]">
+                    {formatCurrency(inv.totalAmount, currency)}
+                  </span>
+                  <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded border border-[#14121E] bg-[#F5F2EB]">
+                    {inv.status}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface SettingsViewProps {
+  isAuthenticated: boolean;
+  userEmail: string | null;
+  profile: UserProfile;
+  quota: QuotaCounters;
+  clients: Client[];
+  deals?: Deal[];
+  campaigns: Campaign[];
+  tasks: DeliverableTask[];
+  leaveRequests: LeaveRequest[];
+  timeEntries: TimeEntry[];
+  invoices: Invoice[];
+  expenses?: Expense[];
+  activeRole: WorkspaceRoleType;
+  onChangeActiveRole: (role: WorkspaceRoleType) => void;
+  onSignIn: () => Promise<void>;
+  onSignOut: () => Promise<void>;
+  onSaveProfile: (patch: Partial<Omit<UserProfile, 'id' | 'email'>>) => Promise<void>;
+  onSeedCloudDemo: () => Promise<void>;
+  onResetLocalDemo: () => void;
+}
+
+export function SettingsView({
+  isAuthenticated,
+  userEmail,
+  profile,
+  quota,
+  clients,
+  deals = [],
+  campaigns,
+  tasks,
+  leaveRequests,
+  timeEntries,
+  invoices,
+  expenses = [],
+  activeRole,
+  onChangeActiveRole,
+  onSignIn,
+  onSignOut,
+  onSaveProfile,
+  onSeedCloudDemo,
+  onResetLocalDemo,
+}: SettingsViewProps) {
+  const [agencyName, setAgencyName] = useState(profile.agencyName);
+  const [displayName, setDisplayName] = useState(profile.displayName);
+  const [currency, setCurrency] = useState<CurrencyCode>(profile.currency);
+  const [defaultTaxRate, setDefaultTaxRate] = useState(String(profile.defaultTaxRate));
+  const [targetUtilization, setTargetUtilization] = useState(String(profile.targetUtilization));
+  const [savedBanner, setSavedBanner] = useState(false);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onSaveProfile({
+      agencyName: agencyName.trim() || 'Meridian Studio',
+      displayName: displayName.trim() || 'Agency Owner',
+      currency,
+      defaultTaxRate: Math.max(0, Math.min(50, Number(defaultTaxRate) || 0)),
+      targetUtilization: Math.max(0, Math.min(100, Number(targetUtilization) || 78)),
+    });
+    setSavedBanner(true);
+    window.setTimeout(() => setSavedBanner(false), 3000);
+  };
+
+  const downloadExport = (filename: string, content: string, mime = 'text/csv;charset=utf-8;') => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const exportClientsCsv = () =>
+    downloadExport(
+      'meridian-clients.csv',
+      toCsv(
+        ['Client', 'Industry', 'Contact', 'Status', 'Monthly Retainer', 'Retainer Hours', 'Account Manager'],
+        clients.map((c) => [
+          c.name,
+          c.industry,
+          c.contactName,
+          c.status,
+          c.monthlyRetainer,
+          c.retainerHours,
+          c.accountManager,
+        ]),
+      ),
+    );
+
+  const exportFinancialReportCsv = () =>
+    downloadExport(
+      'meridian-agency-financial-report.csv',
+      `\uFEFF${buildAgencyFinancialReportCsv({
+        agencyName: profile.agencyName,
+        currency: profile.currency,
+        clients,
+        deals,
+        invoices,
+        expenses,
+        timeEntries,
+      })}`,
+    );
+
+  const exportFullJsonBackup = () =>
+    downloadExport(
+      'meridian-erp-backup.json',
+      JSON.stringify({ profile, clients, campaigns, timeEntries, invoices, expenses }, null, 2),
+      'application/json',
+    );
+
+  const readPct = Math.min(100, Math.round((quota.reads / 50000) * 10000) / 100);
+  const writePct = Math.min(100, Math.round((quota.writes / 20000) * 10000) / 100);
+
+  return (
+    <div className="space-y-5">
+      <div className="studio-card p-5">
+        <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#7C3AED]">
+          <ShieldCheck className="w-3.5 h-3.5" />
+          <span>Workspace Configuration &amp; Firebase Spark Free Tier</span>
+        </div>
+        <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#14121E] mt-0.5">
+          Settings &amp; Cloud Sync
+        </h1>
+        <p className="text-xs sm:text-sm text-[#5B586B] mt-1">
+          Configure agency defaults, connect Google Firebase Auth, and monitor free-tier quota usage.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {/* Agency Profile Form */}
+        <form onSubmit={handleSave} className="studio-card p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-lg font-extrabold text-[#14121E]">
+              Agency Identity &amp; Defaults
+            </h2>
+            {savedBanner && (
+              <span className="text-xs font-bold px-2.5 py-1 rounded-lg border-2 border-[#14121E] bg-[#D7FF40] text-[#14121E]">
+                Saved!
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Agency Name</label>
+              <input
+                type="text"
+                value={agencyName}
+                onChange={(e) => setAgencyName(e.target.value)}
+                className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">
+                Owner Display Name
+              </label>
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">
+                Default Currency
+              </label>
+              <select
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                className="studio-input w-full px-3 py-2 text-sm"
+              >
+                <option value="USD">USD ($)</option>
+                <option value="EUR">EUR (€)</option>
+                <option value="GBP">GBP (£)</option>
+                <option value="CAD">CAD ($)</option>
+                <option value="AUD">AUD ($)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">
+                Default Tax Rate (%)
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="50"
+                step="0.1"
+                value={defaultTaxRate}
+                onChange={(e) => setDefaultTaxRate(e.target.value)}
+                className="studio-input w-full px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">
+                Target Team Utilization (%)
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                value={targetUtilization}
+                onChange={(e) => setTargetUtilization(e.target.value)}
+                className="studio-input w-full px-3 py-2 text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          <button type="submit" className="studio-btn-primary px-5 py-2 text-xs">
+            <Save className="w-4 h-4" />
+            Save Agency Settings
+          </button>
+        </form>
+
+        {/* Firebase Spark Cloud & Data Portability */}
+        <div className="space-y-5">
+          <div className="studio-card p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Cloud className="w-5 h-5 text-[#7C3AED]" />
+                <h2 className="font-display text-lg font-extrabold text-[#14121E]">
+                  Firebase Spark Cloud ($0/mo)
+                </h2>
+              </div>
+              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-md border-2 border-[#14121E] bg-[#D7FF40] text-[#14121E]">
+                {isAuthenticated ? 'Cloud Synced' : 'Local Sandbox'}
+              </span>
+            </div>
+
+            <p className="text-xs text-[#5B586B]">
+              {isAuthenticated
+                ? `Signed in as ${userEmail}. All 15 ERP collections persist privately to your Firestore workspace using batched reads & writes.`
+                : 'Currently running in instant localStorage sandbox mode. Sign in with Google to sync all 15 ERP collections across devices on the Firebase free tier.'}
+            </p>
+
+            <div className="grid grid-cols-2 gap-3 tabular-nums">
+              <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-3">
+                <div className="text-[10px] font-bold uppercase text-[#5B586B]">
+                  Session Reads / 50k Free
+                </div>
+                <div className="font-display text-lg font-extrabold text-[#14121E] mt-0.5">
+                  {quota.reads} <span className="text-xs text-[#5B586B]">({readPct}%)</span>
+                </div>
+              </div>
+              <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-3">
+                <div className="text-[10px] font-bold uppercase text-[#5B586B]">
+                  Session Writes / 20k Free
+                </div>
+                <div className="font-display text-lg font-extrabold text-[#14121E] mt-0.5">
+                  {quota.writes} <span className="text-xs text-[#5B586B]">({writePct}%)</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {isAuthenticated ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void onSeedCloudDemo()}
+                    className="studio-btn-pop px-3.5 py-2 text-xs"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    Seed Starter Data
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onSignOut()}
+                    className="studio-btn-outline px-3.5 py-2 text-xs"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign Out
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void onSignIn()}
+                    className="studio-btn-primary px-4 py-2 text-xs"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    Connect Google Firebase
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onResetLocalDemo}
+                    className="studio-btn-outline px-3.5 py-2 text-xs"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Reset Demo Data
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="studio-card p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Shield className="w-4 h-4 text-[#6D3BFF]" />
+                <h2 className="font-display text-base font-extrabold text-[#14121E]">
+                  Active Workspace Role Preview
+                </h2>
+              </div>
+              <PWAInstallButton />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {WORKSPACE_ROLES.map((r) => (
+                <button
+                  key={r.value}
+                  type="button"
+                  onClick={() => onChangeActiveRole(r.value)}
+                  className={`rounded-xl border-2 border-[#14121E] p-2.5 text-left transition ${
+                    activeRole === r.value
+                      ? 'bg-[#14121E] text-[#D7FF40]'
+                      : 'bg-[#F5F2EB] text-[#14121E] hover:bg-[#FFFBF4]'
+                  }`}
+                >
+                  <div className="text-xs font-extrabold">{r.label}</div>
+                  <div
+                    className={`text-[10px] mt-0.5 ${
+                      activeRole === r.value ? 'text-white/80' : 'text-[#5B586B]'
+                    }`}
+                  >
+                    {r.desc}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="studio-card p-5 space-y-3">
+            <h2 className="font-display text-base font-extrabold text-[#14121E]">
+              Google Workspace Sync &amp; Data Backups
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadExport(
+                    'meridian-agency-schedule.ics',
+                    buildIcsCalendar(tasks, leaveRequests, profile.agencyName),
+                    'text/calendar;charset=utf-8;',
+                  )
+                }
+                className="studio-btn-pop px-3.5 py-2 text-xs"
+              >
+                <Calendar className="w-3.5 h-3.5" />
+                Export Google Calendar (.ics)
+              </button>
+              <button
+                type="button"
+                onClick={exportClientsCsv}
+                className="studio-btn-outline px-3.5 py-2 text-xs"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export Clients CSV
+              </button>
+              {activeRole !== 'creative_media' && (
+                <button
+                  type="button"
+                  onClick={exportFinancialReportCsv}
+                  className="studio-btn-outline px-3.5 py-2 text-xs"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export Financial &amp; P&amp;L CSV
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={exportFullJsonBackup}
+                className="studio-btn-outline px-3.5 py-2 text-xs"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Full JSON Snapshot
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
