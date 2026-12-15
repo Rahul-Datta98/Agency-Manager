@@ -247,7 +247,7 @@ export function OverviewView({
       label: 'Agency Gross Margin',
       value: hideMargins ? 'Restricted' : `${summary.agencyGrossMarginPct.toFixed(1)}%`,
       detail: hideMargins
-        ? 'Hidden in Creative & Media role preview'
+        ? 'Hidden in Employee view'
         : `Delivery cost ${formatCurrency(summary.totalLaborCost + summary.totalAgencyExpenses, currency)}`,
       accentText: 'text-[#14121E]',
       tag: 'Profitability',

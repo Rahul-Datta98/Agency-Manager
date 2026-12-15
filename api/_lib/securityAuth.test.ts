@@ -4,6 +4,7 @@ import {
   __resetSecurityAuthForTests,
   ADMIN_USERNAME,
   checkGeneralApiRateLimit,
+  handleAdminChangePassword,
   handleAdminLogin,
   handleAdminLogout,
   handleAdminSetup,
@@ -157,4 +158,97 @@ test('general API rate limiter enforces 80 requests per minute window', () => {
   assert.equal(blocked.allowed, false);
   assert.ok(blocked.retryAfterSec >= 1);
   __resetSecurityAuthForTests();
+});
+
+test('change-password validates current password, rotates scrypt hash, revokes prior tokens, and respects env secret', () => {
+  const prevEnv = process.env.ADMIN_PASSWORD;
+  delete process.env.ADMIN_PASSWORD;
+  __resetSecurityAuthForTests();
+
+  try {
+    // Unauthenticated call rejected
+    assert.equal(
+      handleAdminChangePassword(null, { currentPassword: 'a', newPassword: 'NewPassword#2026' }, '198.51.100.1')
+        .status,
+      401,
+    );
+
+    const setup = handleAdminSetup(
+      { username: ADMIN_USERNAME, password: 'InitialAdmin#2026' },
+      '198.51.100.1',
+    );
+    assert.equal(setup.status, 200);
+    const oldToken = String(setup.body.token);
+
+    // Wrong current password rejected
+    const wrongCur = handleAdminChangePassword(
+      `Bearer ${oldToken}`,
+      { currentPassword: 'WrongCurrent#2026', newPassword: 'RotatedAdmin#2027' },
+      '198.51.100.1',
+    );
+    assert.equal(wrongCur.status, 401);
+
+    // Too short new password rejected
+    const shortNew = handleAdminChangePassword(
+      `Bearer ${oldToken}`,
+      { currentPassword: 'InitialAdmin#2026', newPassword: 'short' },
+      '198.51.100.1',
+    );
+    assert.equal(shortNew.status, 400);
+
+    // Identical new password rejected
+    const sameNew = handleAdminChangePassword(
+      `Bearer ${oldToken}`,
+      { currentPassword: 'InitialAdmin#2026', newPassword: 'InitialAdmin#2026' },
+      '198.51.100.1',
+    );
+    assert.equal(sameNew.status, 400);
+
+    // Successful password change returns fresh token and revokes old token
+    const rotated = handleAdminChangePassword(
+      `Bearer ${oldToken}`,
+      { currentPassword: 'InitialAdmin#2026', newPassword: 'RotatedAdmin#2027' },
+      '198.51.100.1',
+    );
+    assert.equal(rotated.status, 200);
+    const newToken = String(rotated.body.token);
+    assert.notEqual(newToken, oldToken);
+    assert.equal(handleAdminVerify(`Bearer ${oldToken}`).status, 401);
+    assert.equal(handleAdminVerify(`Bearer ${newToken}`).status, 200);
+
+    // Old password fails login, new password succeeds
+    const oldLogin = handleAdminLogin(
+      { username: ADMIN_USERNAME, password: 'InitialAdmin#2026' },
+      '198.51.100.2',
+    );
+    assert.equal(oldLogin.status, 401);
+
+    const newLogin = handleAdminLogin(
+      { username: ADMIN_USERNAME, password: 'RotatedAdmin#2027' },
+      '198.51.100.3',
+    );
+    assert.equal(newLogin.status, 200);
+
+    // Audit records ADMIN_PASSWORD_CHANGED
+    const audit = handleSecurityAudit(`Bearer ${newToken}`);
+    assert.equal(audit.status, 200);
+    const events = audit.body.events as { event: string }[];
+    assert.ok(events.some((e) => e.event === 'ADMIN_PASSWORD_CHANGED'));
+
+    // When ADMIN_PASSWORD env var is set, runtime password changes are blocked (403)
+    process.env.ADMIN_PASSWORD = 'EnvLockedSecret#2028';
+    const envBlocked = handleAdminChangePassword(
+      `Bearer ${newToken}`,
+      { currentPassword: 'RotatedAdmin#2027', newPassword: 'AnotherPass#2029' },
+      '198.51.100.1',
+    );
+    assert.equal(envBlocked.status, 403);
+  } finally {
+    if (prevEnv !== undefined) {
+      process.env.ADMIN_PASSWORD = prevEnv;
+    } else {
+      delete process.env.ADMIN_PASSWORD;
+    }
+    __resetSecurityAuthForTests();
+  }
 });

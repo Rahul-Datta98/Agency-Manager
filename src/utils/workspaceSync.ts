@@ -267,10 +267,10 @@ export interface AccessPermissionChange {
 }
 
 const ROLE_DISPLAY_LABELS: Record<WorkspaceRoleType, string> = {
-  owner: 'Owner / Co-Admin',
-  account_manager: 'Account Manager',
-  creative_media: 'Creative & Media',
-  client_viewer: 'Client Viewer',
+  owner: 'Owner',
+  account_manager: 'Manager',
+  creative_media: 'Employee',
+  client_viewer: 'Client',
 };
 
 function sameStringList(a?: string[], b?: string[]): boolean {

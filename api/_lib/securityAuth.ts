@@ -15,7 +15,8 @@ export interface SecurityAuditEvent {
     | 'ADMIN_LOGIN_FAILED'
     | 'RATE_LIMIT_LOCKOUT'
     | 'ADMIN_LOGOUT'
-    | 'ALL_SESSIONS_REVOKED';
+    | 'ALL_SESSIONS_REVOKED'
+    | 'ADMIN_PASSWORD_CHANGED';
   actor: string;
   ipMasked: string;
   detail: string;
@@ -453,6 +454,87 @@ export function handleRevokeAllSessions(authHeader: string | null | undefined, i
     'Emergency kill-switch triggered: all active admin tokens invalidated.',
   );
   return { status: 200, body: { ok: true, sessionEpoch } };
+}
+
+export function handleAdminChangePassword(
+  authHeader: string | null | undefined,
+  body: unknown,
+  ip: string,
+): AuthResponse {
+  const payload = verifySessionToken(authHeader);
+  if (!payload) {
+    return { status: 401, body: { error: 'Admin authentication required.' } };
+  }
+
+  if (getEnvAdminPassword().length > 0) {
+    return {
+      status: 403,
+      body: {
+        error:
+          'Admin password is locked to the server ADMIN_PASSWORD environment secret. Update it in Settings → Secrets to change it.',
+      },
+    };
+  }
+
+  if (!claimedAdminCred) {
+    return {
+      status: 409,
+      body: { error: 'Admin password has not been initialized yet.' },
+    };
+  }
+
+  const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const currentPassword = typeof input.currentPassword === 'string' ? input.currentPassword : '';
+  const newPassword = typeof input.newPassword === 'string' ? input.newPassword : '';
+
+  if (!verifyPasswordScrypt(currentPassword, claimedAdminCred)) {
+    recordAudit(
+      'ADMIN_LOGIN_FAILED',
+      payload.sub,
+      ip,
+      'Incorrect current password during admin password change attempt.',
+    );
+    return {
+      status: 401,
+      body: { error: 'Current admin password is incorrect.' },
+    };
+  }
+
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    return {
+      status: 400,
+      body: { error: 'New admin password must be between 8 and 128 characters.' },
+    };
+  }
+
+  if (timingSafeStringEqual(newPassword, currentPassword)) {
+    return {
+      status: 400,
+      body: { error: 'New admin password must be different from your current password.' },
+    };
+  }
+
+  claimedAdminCred = hashPasswordScrypt(newPassword);
+  sessionEpoch += 1;
+  activeSessionJtis.clear();
+  const { token, expiresAt } = signSessionToken(ADMIN_USERNAME);
+
+  recordAudit(
+    'ADMIN_PASSWORD_CHANGED',
+    payload.sub,
+    ip,
+    'Admin password rotated via scrypt; previous admin sessions invalidated.',
+  );
+
+  return {
+    status: 200,
+    body: {
+      token,
+      expiresAt,
+      username: ADMIN_USERNAME,
+      role: 'admin',
+    },
+  };
 }
 
 /** Test-only helper to reset in-memory auth state in unit tests */

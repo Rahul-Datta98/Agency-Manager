@@ -8,6 +8,7 @@ import {
   Download,
   ExternalLink,
   FileSpreadsheet,
+  Flame,
   LayoutGrid,
   Mail,
   MessageCircle,
@@ -18,6 +19,7 @@ import {
   Upload,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import type {
@@ -49,6 +51,12 @@ import {
   parseSpreadsheetPasteOrCsv,
   sanitizeLeadContact,
 } from '../utils/leadSheetUtils';
+import { extractLeadsFromAnyFile } from '../utils/universalLeadParser';
+import {
+  applyRoundRobinAndDedupe,
+  scoreLeadContact,
+  type AutomationConfig,
+} from '../utils/automationEngine';
 import { Modal } from './Modal';
 
 interface LeadContactSheetViewProps {
@@ -57,6 +65,9 @@ interface LeadContactSheetViewProps {
   currentUserName: string;
   leadContacts: LeadContact[];
   existingDeals: Deal[];
+  automationConfig?: AutomationConfig;
+  repPool?: string[];
+  onLogCallClick?: (lead: LeadContact) => void;
   onCreateLeadContact: (lead: LeadContact) => Promise<void>;
   onBulkCreateLeadContacts: (leads: LeadContact[]) => Promise<void>;
   onUpdateLeadContact: (id: string, patch: Partial<LeadContact>) => Promise<void>;
@@ -154,6 +165,9 @@ export function LeadContactSheetView({
   currentUserName,
   leadContacts,
   existingDeals,
+  automationConfig,
+  repPool = [],
+  onLogCallClick,
   onCreateLeadContact,
   onBulkCreateLeadContacts,
   onUpdateLeadContact,
@@ -181,15 +195,26 @@ export function LeadContactSheetView({
   const [quickError, setQuickError] = useState<string | null>(null);
   const [addingQuick, setAddingQuick] = useState(false);
 
-  // Import / Paste from Google Sheets modal state
+  // Unified universal document upload & paste modal state
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState('');
   const [importDefaultGenerator, setImportDefaultGenerator] = useState('');
   const [importDefaultSource, setImportDefaultSource] =
     useState<LeadContactSource>('Referral / Partner');
   const [importing, setImporting] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const directUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [docParsing, setDocParsing] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [docImportState, setDocImportState] = useState<{
+    fileName: string;
+    formatLabel: string;
+    warning?: string;
+    truncatedCount: number;
+    leads: LeadContact[];
+  } | null>(null);
+  const universalUploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Category 2: Post-Call Summary Prompt state
+  const [lastCalledLead, setLastCalledLead] = useState<LeadContact | null>(null);
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [promotingId, setPromotingId] = useState<string | null>(null);
@@ -205,10 +230,13 @@ export function LeadContactSheetView({
     [existingDeals],
   );
 
+  const [sortByScore, setSortByScore] = useState(true);
+  const scoringEnabled = automationConfig?.autoLeadScoringEnabled ?? true;
+
   const filteredLeads = useMemo(() => {
     const q = search.trim().toLowerCase();
     const digits = search.replace(/[^0-9]/g, '');
-    return leadContacts.filter((lead) => {
+    const matched = leadContacts.filter((lead) => {
       if (statusFilter !== 'all' && lead.status !== statusFilter) return false;
       if (sourceFilter !== 'all' && lead.source !== sourceFilter) return false;
       if (generatorFilter === '__unassigned__') {
@@ -232,17 +260,54 @@ export function LeadContactSheetView({
         phoneDigitsMatch
       );
     });
-  }, [leadContacts, search, statusFilter, sourceFilter, generatorFilter]);
+    if (scoringEnabled && sortByScore) {
+      return [...matched].sort(
+        (a, b) => scoreLeadContact(b).score - scoreLeadContact(a).score,
+      );
+    }
+    return matched;
+  }, [leadContacts, search, statusFilter, sourceFilter, generatorFilter, scoringEnabled, sortByScore]);
 
   const parsedImport = useMemo(() => {
+    if (docImportState) {
+      const leadsWithDefaults = docImportState.leads.map((lead) => ({
+        ...lead,
+        source: lead.source || importDefaultSource,
+        generatedBy: lead.generatedBy || importDefaultGenerator.trim(),
+      }));
+      return {
+        leads: leadsWithDefaults,
+        delimiter: 'doc' as const,
+        hasHeaderRow: true,
+        truncatedCount: docImportState.truncatedCount,
+        sourceLabel: `${docImportState.formatLabel} · ${docImportState.fileName}`,
+        warning: docImportState.warning,
+      };
+    }
     if (!importText.trim()) return null;
-    return parseSpreadsheetPasteOrCsv(importText, {
+    const parsed = parseSpreadsheetPasteOrCsv(importText, {
       ownerId,
       defaultSource: importDefaultSource,
       defaultGeneratedBy: importDefaultGenerator,
       maxRows: LEAD_SHEET_MAX_IMPORT_ROWS,
     });
-  }, [importText, ownerId, importDefaultSource, importDefaultGenerator]);
+    return {
+      ...parsed,
+      sourceLabel:
+        parsed.delimiter === '\t'
+          ? 'Google Sheets / Tab-Separated'
+          : 'CSV (Comma-Separated)',
+      warning: undefined,
+    };
+  }, [docImportState, importText, ownerId, importDefaultSource, importDefaultGenerator]);
+
+  const automatedImportPreview = useMemo(() => {
+    if (!parsedImport) return null;
+    return applyRoundRobinAndDedupe(parsedImport.leads, leadContacts, repPool, {
+      deduplicate: automationConfig?.deduplicateLeadImports ?? true,
+      roundRobin: automationConfig?.roundRobinAssign ?? true,
+    });
+  }, [parsedImport, leadContacts, repPool, automationConfig]);
 
   const handleQuickAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -281,29 +346,80 @@ export function LeadContactSheetView({
     }
   };
 
-  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImportText(reader.result);
-        setImportOpen(true);
+  const processUploadedDocument = async (file: File) => {
+    setDocParsing(true);
+    try {
+      const result = await extractLeadsFromAnyFile(file, {
+        ownerId,
+        defaultSource: importDefaultSource,
+        defaultGeneratedBy: importDefaultGenerator,
+        maxRows: LEAD_SHEET_MAX_IMPORT_ROWS,
+      });
+      setDocImportState({
+        fileName: file.name,
+        formatLabel: result.formatLabel,
+        warning: result.warning,
+        truncatedCount: result.truncatedCount,
+        leads: result.leads,
+      });
+      setImportText(result.rawPreviewText);
+      setImportOpen(true);
+      if (result.leads.length > 0) {
+        onNotify?.(
+          `Extracted ${result.leads.length} lead${result.leads.length === 1 ? '' : 's'} from "${file.name}" (${result.formatLabel}). Review and click Import.`,
+        );
+      } else {
+        onNotify?.(
+          result.warning ||
+            `Opened "${file.name}" — review or paste lead rows below to import.`,
+        );
       }
-    };
-    reader.readAsText(file);
+    } catch {
+      onNotify?.(
+        `Could not read "${file.name}". Try exporting as .XLSX, .CSV, or selectable-text .PDF.`,
+      );
+    } finally {
+      setDocParsing(false);
+    }
+  };
+
+  const handleUniversalFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
     e.target.value = '';
+    if (!file) return;
+    await processUploadedDocument(file);
+  };
+
+  const handleDropDocument = (e: React.DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      void processUploadedDocument(file);
+    }
+  };
+
+  const handleDialClick = (lead: LeadContact) => {
+    onLogCallClick?.(lead);
+    if (automationConfig?.postCallSummaryPrompt !== false) {
+      setLastCalledLead(lead);
+    }
   };
 
   const handleConfirmImport = async () => {
-    if (!parsedImport || parsedImport.leads.length === 0) return;
+    const leadsToImport = automatedImportPreview?.uniqueLeads ?? parsedImport?.leads ?? [];
+    if (leadsToImport.length === 0) return;
     setImporting(true);
     try {
-      await onBulkCreateLeadContacts(parsedImport.leads);
+      await onBulkCreateLeadContacts(leadsToImport);
+      const dupSkipped = automatedImportPreview?.duplicateCount ?? 0;
       setImportOpen(false);
       setImportText('');
+      setDocImportState(null);
       onNotify?.(
-        `Imported ${parsedImport.leads.length} lead${parsedImport.leads.length === 1 ? '' : 's'} into Lead Contact Sheet.`,
+        `Imported ${leadsToImport.length} lead${leadsToImport.length === 1 ? '' : 's'} into Lead Datasheet${
+          dupSkipped > 0 ? ` (${dupSkipped} duplicate${dupSkipped === 1 ? '' : 's'} skipped)` : ''
+        }.`,
       );
     } finally {
       setImporting(false);
@@ -469,7 +585,17 @@ export function LeadContactSheetView({
       </div>
 
       {/* Spreadsheet Action & Filter Toolbar */}
-      <div className="studio-card-sm p-4 space-y-3">
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragOver(true);
+        }}
+        onDragLeave={() => setIsDragOver(false)}
+        onDrop={handleDropDocument}
+        className={`studio-card-sm p-4 space-y-3 transition ${
+          isDragOver ? 'ring-4 ring-[#7C3AED] bg-[#F5F3FF]' : ''
+        }`}
+      >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="font-display text-base sm:text-lg font-extrabold text-[#14121E] flex items-center gap-2">
@@ -480,18 +606,17 @@ export function LeadContactSheetView({
               </span>
             </h2>
             <p className="text-xs text-[#58546B] mt-0.5">
-              Upload your CSV/TSV lead sheet or paste from Excel/Google Sheets. Employees can call any lead with a single click and log a timed follow-up reminder.
+              Upload any lead document — CSV, Excel (.xlsx/.xls), PDF, Word (.docx), JSON, vCard, or text — from one button, or drag &amp; drop here.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <input
-              ref={directUploadInputRef}
+              ref={universalUploadInputRef}
               type="file"
-              accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values"
-              onChange={handleImportFile}
+              onChange={(e) => void handleUniversalFileChange(e)}
               className="hidden"
-              aria-label="Upload lead datasheet CSV file"
+              aria-label="Upload lead datasheet document (CSV, PDF, Excel, Word, or any file)"
             />
             <div className="inline-flex rounded-xl border-2 border-[#14121E] bg-[var(--studio-canvas)] p-0.5">
               <button
@@ -524,20 +649,13 @@ export function LeadContactSheetView({
 
             <button
               type="button"
-              onClick={() => directUploadInputRef.current?.click()}
-              className="studio-btn-primary px-3.5 py-2 text-xs"
+              disabled={docParsing}
+              onClick={() => universalUploadInputRef.current?.click()}
+              title="Upload CSV, PDF, XLSX, XLS, ODS, DOCX, DOC, JSON, VCF, HTML, XML, RTF, TXT, or any document"
+              className="studio-btn-primary px-4 py-2 text-xs disabled:opacity-60"
             >
               <Upload className="w-3.5 h-3.5" />
-              Upload Lead Sheet (.CSV)
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setImportOpen(true)}
-              className="studio-btn-pop px-3.5 py-2 text-xs"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              Paste Rows
+              {docParsing ? 'Reading Document...' : 'Upload Leads'}
             </button>
 
             <button
@@ -549,6 +667,21 @@ export function LeadContactSheetView({
               <Download className="w-3.5 h-3.5" />
               Export CSV
             </button>
+            {scoringEnabled && (
+              <button
+                type="button"
+                onClick={() => setSortByScore((prev) => !prev)}
+                title="Prioritize Hot leads with highest conversion score at the top"
+                className={`inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] px-3 py-1.5 text-xs font-extrabold transition ${
+                  sortByScore
+                    ? 'bg-[#FEE2E2] text-[#B91C1C] shadow-[2px_2px_0_#14121E]'
+                    : 'bg-white text-[#14121E] hover:bg-[#FAF7F0]'
+                }`}
+              >
+                <Flame className="w-3.5 h-3.5" />
+                {sortByScore ? 'Hot Leads First' : 'Sort by Score'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -618,6 +751,65 @@ export function LeadContactSheetView({
           </div>
         </div>
       </div>
+
+      {/* Category 2 Automation: Post-Call Summary Prompt Banner */}
+      {lastCalledLead && (
+        <div
+          role="region"
+          aria-label="Post-call summary prompt"
+          className="rounded-2xl border-2 border-[#14121E] bg-[#D7FF40] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[4px_4px_0_#14121E]"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <PhoneCall className="w-4 h-4 text-[#14121E] shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold text-[#14121E]">
+                Just called {lastCalledLead.businessName} ({lastCalledLead.phone || 'No phone'})?
+              </div>
+              <p className="text-[11px] font-semibold text-[#14121E]/80">
+                Log what the client said and set a timed follow-up reminder so Admin &amp; Owners stay synced.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {onScheduleFollowUp && (
+              <button
+                type="button"
+                onClick={() => {
+                  onScheduleFollowUp({
+                    leadId: lastCalledLead.id,
+                    businessName: lastCalledLead.businessName,
+                    contactName: lastCalledLead.contactPerson,
+                    phone: lastCalledLead.phone,
+                    clientRemarks: lastCalledLead.notes,
+                  });
+                  setLastCalledLead(null);
+                }}
+                className="rounded-xl border-2 border-[#14121E] bg-[#14121E] px-3 py-1.5 text-xs font-extrabold text-[#D7FF40] hover:brightness-110 transition"
+              >
+                Log Call &amp; Reminder
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                void onUpdateLeadContact(lastCalledLead.id, { status: 'contacted' });
+                setLastCalledLead(null);
+              }}
+              className="rounded-xl border-2 border-[#14121E] bg-white px-2.5 py-1.5 text-xs font-extrabold text-[#14121E] hover:bg-[#FAF8F2]"
+            >
+              Mark Contacted
+            </button>
+            <button
+              type="button"
+              onClick={() => setLastCalledLead(null)}
+              aria-label="Dismiss post-call prompt"
+              className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[#FFE4E6]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Quick-Add Row Bar (Google Sheets Fast Entry) */}
       <form
@@ -746,26 +938,19 @@ export function LeadContactSheetView({
             </p>
             <p className="text-xs text-[#58546B] max-w-md mx-auto">
               {leadContacts.length === 0
-                ? 'Upload a CSV lead sheet, paste rows straight from Excel or Google Sheets, or add a lead above for 1-click direct calling.'
+                ? 'Upload any document — CSV, Excel (.xlsx/.xls), PDF, Word (.docx), JSON, vCard, or text — or add a lead above for 1-click direct calling.'
                 : 'Clear your search or filter selections to view all saved contacts.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             <button
               type="button"
-              onClick={() => directUploadInputRef.current?.click()}
-              className="studio-btn-primary px-4 py-2 text-xs"
+              disabled={docParsing}
+              onClick={() => universalUploadInputRef.current?.click()}
+              className="studio-btn-primary px-5 py-2.5 text-xs disabled:opacity-60"
             >
-              <Upload className="w-3.5 h-3.5" />
-              Upload Lead Sheet (.CSV)
-            </button>
-            <button
-              type="button"
-              onClick={() => setImportOpen(true)}
-              className="studio-btn-pop px-4 py-2 text-xs"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              Paste from Google Sheets / Excel
+              <Upload className="w-4 h-4" />
+              {docParsing ? 'Reading Document...' : 'Upload Leads (CSV, PDF, XLSX & All Docs)'}
             </button>
             {leadContacts.length > 0 && (
               <button
@@ -814,7 +999,7 @@ export function LeadContactSheetView({
                   <th className="w-10 min-w-[40px] max-w-[40px] py-2 px-1 text-center border-r border-[#14121E]/25 bg-[#E6E0F8] sticky left-0 z-20">
                     Row
                   </th>
-                  <th className="py-2 px-2.5 border-r-2 border-[#14121E]/30 bg-[var(--studio-soft)] min-w-[175px] sticky left-10 z-20">
+                  <th className="py-2 px-2.5 border-r-2 border-[#14121E]/30 bg-[var(--studio-soft)] min-w-[235px] sticky left-10 z-20">
                     Business / Lead
                   </th>
                   <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[130px]">
@@ -868,6 +1053,7 @@ export function LeadContactSheetView({
                   const alreadyInPipeline =
                     lead.status === 'converted' ||
                     existingDealCompanies.has(lead.businessName.trim().toLowerCase());
+                  const leadScore = scoringEnabled ? scoreLeadContact(lead) : null;
 
                   return (
                     <tr
@@ -879,16 +1065,32 @@ export function LeadContactSheetView({
                         {idx + 1}
                       </td>
 
-                      {/* A: Business Name (Frozen Column) */}
+                      {/* A: Business Name (Frozen Column) + Smart Score Badge */}
                       <td className="border-r-2 border-[#14121E]/30 bg-white group-hover:bg-[#FAF8F2] p-0 sticky left-10 z-10">
-                        <SheetCellInput
-                          value={lead.businessName}
-                          required
-                          maxLength={140}
-                          ariaLabel={`Business name row ${idx + 1}`}
-                          onCommit={(val) => commitField(lead, 'businessName', val)}
-                          className="font-bold"
-                        />
+                        <div className="flex items-center gap-1 pr-1.5">
+                          <SheetCellInput
+                            value={lead.businessName}
+                            required
+                            maxLength={140}
+                            ariaLabel={`Business name row ${idx + 1}`}
+                            onCommit={(val) => commitField(lead, 'businessName', val)}
+                            className="font-bold"
+                          />
+                          {leadScore && (
+                            <span
+                              title={`Lead Score: ${leadScore.score}/100 (${leadScore.reasons.join(', ') || 'Baseline'})`}
+                              className={`shrink-0 rounded-md border border-[#14121E] px-1.5 py-0.5 font-mono text-[9px] font-extrabold uppercase ${
+                                leadScore.tier === 'hot'
+                                  ? 'bg-[#FEE2E2] text-[#B91C1C]'
+                                  : leadScore.tier === 'warm'
+                                    ? 'bg-[#FEF3C7] text-[#92400E]'
+                                    : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {leadScore.tier} {leadScore.score}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* B: Contact Person */}
@@ -918,6 +1120,7 @@ export function LeadContactSheetView({
                               {telHref && (
                                 <a
                                   href={telHref}
+                                  onClick={() => handleDialClick(lead)}
                                   title={`Call ${lead.businessName} now`}
                                   aria-label={`Call ${lead.businessName}`}
                                   className="inline-flex items-center gap-1 rounded-md border border-[#14121E] bg-[#16A34A] px-2 py-1 text-[10px] font-extrabold text-white hover:brightness-105 transition whitespace-nowrap"
@@ -1194,6 +1397,7 @@ export function LeadContactSheetView({
             const alreadyInPipeline =
               lead.status === 'converted' ||
               existingDealCompanies.has(lead.businessName.trim().toLowerCase());
+            const leadScore = scoringEnabled ? scoreLeadContact(lead) : null;
             return (
               <article
                 key={lead.id}
@@ -1202,9 +1406,25 @@ export function LeadContactSheetView({
                 <div className="space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="font-mono text-[10px] font-bold text-[#58546B]">
-                        ROW #{idx + 1} · {lead.source}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[10px] font-bold text-[#58546B]">
+                          ROW #{idx + 1} · {lead.source}
+                        </span>
+                        {leadScore && (
+                          <span
+                            title={`Lead Score: ${leadScore.score}/100 (${leadScore.reasons.join(', ') || 'Baseline'})`}
+                            className={`rounded-md border border-[#14121E] px-1.5 py-0.5 font-mono text-[9px] font-extrabold uppercase ${
+                              leadScore.tier === 'hot'
+                                ? 'bg-[#FEE2E2] text-[#B91C1C]'
+                                : leadScore.tier === 'warm'
+                                  ? 'bg-[#FEF3C7] text-[#92400E]'
+                                  : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {leadScore.tier} {leadScore.score}
+                          </span>
+                        )}
+                      </div>
                       <h3 className="font-display text-base font-extrabold text-[#14121E] break-words">
                         {lead.businessName}
                       </h3>
@@ -1257,6 +1477,7 @@ export function LeadContactSheetView({
                         {telHref && (
                           <a
                             href={telHref}
+                            onClick={() => handleDialClick(lead)}
                             aria-label={`Call ${lead.businessName}`}
                             className="rounded-md border border-[#14121E] bg-[#16A34A] px-2.5 py-1 text-[11px] font-extrabold text-white inline-flex items-center gap-1"
                           >
@@ -1342,12 +1563,15 @@ export function LeadContactSheetView({
         </div>
       )}
 
-      {/* Paste from Google Sheets / Upload CSV Modal */}
+      {/* Universal Document Upload & Review Modal */}
       <Modal
         open={importOpen}
-        title="Paste from Google Sheets or Upload CSV"
-        subtitle="Copy rows directly from Google Sheets / Excel and paste below, or upload a .csv file (up to 100 rows at once)."
-        onClose={() => setImportOpen(false)}
+        title="Upload Lead Document or Paste Rows"
+        subtitle="Supports CSV, Excel (.xlsx/.xls/.ods), PDF, Word (.docx/.doc), JSON, vCard (.vcf), HTML/XML, RTF, and text files. Duplicates are auto-detected and leads can be Round-Robin assigned."
+        onClose={() => {
+          setImportOpen(false);
+          setDocImportState(null);
+        }}
       >
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1356,14 +1580,14 @@ export function LeadContactSheetView({
                 htmlFor="import-default-generator"
                 className="block text-[11px] font-extrabold uppercase tracking-wider text-[#14121E] mb-1"
               >
-                Default Generated By (Referrer / Partner / Rep)
+                Default Generated By (Leave Blank for Round-Robin)
               </label>
               <input
                 id="import-default-generator"
                 type="text"
                 value={importDefaultGenerator}
                 onChange={(e) => setImportDefaultGenerator(e.target.value)}
-                placeholder="e.g., Rohan Partner or External Scout"
+                placeholder="Blank = Round-Robin auto-assign"
                 className="studio-input w-full !py-2 text-xs"
               />
             </div>
@@ -1389,37 +1613,34 @@ export function LeadContactSheetView({
             </div>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label
                 htmlFor="import-paste-area"
                 className="text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]"
               >
-                Paste Google Sheets / CSV Rows
+                {docImportState
+                  ? `Extracted Content from ${docImportState.fileName}`
+                  : 'Upload Any Lead File or Paste Rows'}
               </label>
-              <div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values"
-                  onChange={handleImportFile}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="studio-btn-outline px-2.5 py-1 text-[11px]"
-                >
-                  <Upload className="w-3 h-3" />
-                  Choose .CSV File
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={docParsing}
+                onClick={() => universalUploadInputRef.current?.click()}
+                className="studio-btn-primary px-3 py-1.5 text-[11px] disabled:opacity-60"
+              >
+                <Upload className="w-3 h-3" />
+                {docParsing ? 'Reading...' : 'Choose Any File (CSV, PDF, XLSX, DOCX...)'}
+              </button>
             </div>
             <textarea
               id="import-paste-area"
-              rows={6}
+              rows={5}
               value={importText}
-              onChange={(e) => setImportText(e.target.value)}
+              onChange={(e) => {
+                setDocImportState(null);
+                setImportText(e.target.value);
+              }}
               placeholder={
                 'Business Name\tContact Person\tPhone\tArea\tGenerated By\tEst Value\nChai Tapri\tRohan\t9820112233\tBandra West\tAarav Partner\t35000'
               }
@@ -1431,20 +1652,34 @@ export function LeadContactSheetView({
             <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[#14121E]">
                 <span>
-                  Detected:{' '}
-                  <span className="font-mono text-[#0D9488]">
-                    {parsedImport.delimiter === '\t'
-                      ? 'Google Sheets / Tab-Separated'
-                      : 'CSV (Comma-Separated)'}
-                  </span>{' '}
-                  · {parsedImport.hasHeaderRow ? 'Headers auto-mapped' : 'Positional columns'}
+                  Source:{' '}
+                  <span className="font-mono text-[#0D9488]">{parsedImport.sourceLabel}</span>
                 </span>
-                <span className="rounded border border-[#14121E] bg-[#D7FF40] px-2 py-0.5 font-mono text-[11px] font-extrabold">
-                  {parsedImport.leads.length} ready
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="rounded border border-[#14121E] bg-[#D7FF40] px-2 py-0.5 font-mono text-[11px] font-extrabold">
+                    {automatedImportPreview?.uniqueLeads.length ?? parsedImport.leads.length} ready
+                  </span>
+                  {(automatedImportPreview?.duplicateCount ?? 0) > 0 && (
+                    <span className="rounded border border-[#14121E] bg-[#FFE4E6] px-2 py-0.5 font-mono text-[11px] font-extrabold text-[#9F1239]">
+                      {automatedImportPreview?.duplicateCount} duplicate
+                      {automatedImportPreview?.duplicateCount === 1 ? '' : 's'} skipped
+                    </span>
+                  )}
+                  {(automatedImportPreview?.assignedCount ?? 0) > 0 && (
+                    <span className="rounded border border-[#14121E] bg-[#EDE9FE] px-2 py-0.5 font-mono text-[11px] font-extrabold text-[#6D28D9]">
+                      {automatedImportPreview?.assignedCount} Round-Robin assigned
+                    </span>
+                  )}
+                </div>
               </div>
 
-              {parsedImport.leads.length > 0 && (
+              {parsedImport.warning && (
+                <p className="rounded-lg border border-[#D97706] bg-[#FEF3C7] px-2.5 py-1.5 text-[11px] font-bold text-[#92400E]">
+                  {parsedImport.warning}
+                </p>
+              )}
+
+              {(automatedImportPreview?.uniqueLeads.length ?? 0) > 0 && (
                 <div className="overflow-x-auto rounded-lg border border-[#14121E]/25 bg-white">
                   <table className="w-full text-left text-[11px] border-collapse">
                     <thead>
@@ -1452,12 +1687,12 @@ export function LeadContactSheetView({
                         <th className="py-1.5 px-2">Business</th>
                         <th className="py-1.5 px-2">Contact</th>
                         <th className="py-1.5 px-2">Phone</th>
-                        <th className="py-1.5 px-2">Generated By</th>
+                        <th className="py-1.5 px-2">Assigned / Generated By</th>
                         <th className="py-1.5 px-2">Area</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#14121E]/10">
-                      {parsedImport.leads.slice(0, 5).map((row) => (
+                      {(automatedImportPreview?.uniqueLeads ?? []).slice(0, 6).map((row) => (
                         <tr key={row.id}>
                           <td className="py-1.5 px-2 font-bold text-[#14121E]">
                             {row.businessName}
@@ -1474,9 +1709,9 @@ export function LeadContactSheetView({
                       ))}
                     </tbody>
                   </table>
-                  {parsedImport.leads.length > 5 && (
+                  {(automatedImportPreview?.uniqueLeads.length ?? 0) > 6 && (
                     <p className="px-2 py-1 text-[10px] font-bold text-[#58546B] bg-[#FAF8F2]">
-                      + {parsedImport.leads.length - 5} more rows ready to import
+                      + {(automatedImportPreview?.uniqueLeads.length ?? 0) - 6} more unique rows ready to import
                     </p>
                   )}
                 </div>
@@ -1493,21 +1728,24 @@ export function LeadContactSheetView({
           <div className="flex items-center justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setImportOpen(false)}
+              onClick={() => {
+                setImportOpen(false);
+                setDocImportState(null);
+              }}
               className="studio-btn-outline px-4 py-2 text-xs"
             >
               Cancel
             </button>
             <button
               type="button"
-              disabled={!parsedImport || parsedImport.leads.length === 0 || importing}
+              disabled={(automatedImportPreview?.uniqueLeads.length ?? 0) === 0 || importing}
               onClick={() => void handleConfirmImport()}
               className="studio-btn-primary px-4 py-2 text-xs disabled:opacity-50"
             >
               <Upload className="w-3.5 h-3.5" />
               {importing
                 ? 'Importing...'
-                : `Import ${parsedImport?.leads.length ?? 0} Leads to Sheet`}
+                : `Import ${automatedImportPreview?.uniqueLeads.length ?? 0} Leads to Sheet`}
             </button>
           </div>
         </div>

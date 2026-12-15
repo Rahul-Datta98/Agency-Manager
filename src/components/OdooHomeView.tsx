@@ -81,6 +81,7 @@ interface OdooHomeViewProps {
   canOpenAdmin?: boolean;
   onOpenApp: (section: NavSection) => void;
   onOpenCrmTab?: (subTab: 'pipeline' | 'clients' | 'sheet' | 'reminders') => void;
+  onOpenAutomations?: () => void;
   onJumpToRecord?: (recordType: string) => void;
 }
 
@@ -105,6 +106,7 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   canOpenAdmin = false,
   onOpenApp,
   onOpenCrmTab,
+  onOpenAutomations,
   onJumpToRecord,
 }) => {
   const [query, setQuery] = useState('');
@@ -716,6 +718,16 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
             >
               INR Accounting
+            </button>
+          )}
+          {canOpenAdmin && onOpenAutomations && (
+            <button
+              type="button"
+              onClick={onOpenAutomations}
+              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0 !bg-[#EDE9FE] !text-[#4C1D95]"
+            >
+              <Zap className="h-3.5 w-3.5 text-[#6D28D9]" />
+              Automations (8)
             </button>
           )}
           {canOpenAdmin && (

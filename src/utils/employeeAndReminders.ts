@@ -421,22 +421,108 @@ export function evaluateFollowUpReminders(
   };
 }
 
+export type DueTimePresetMode =
+  | '15m'
+  | '30m'
+  | '1h'
+  | '2h'
+  | 'today_4pm'
+  | 'tomorrow_11am';
+
 /**
- * Computes next date & time when snoozing a follow-up reminder.
+ * Formats a 24-hour HH:MM string into a friendly 12-hour label (e.g. "16:30" -> "4:30 PM").
+ */
+export function formatDisplayTime12h(hhmm: string): string {
+  const m = /^(\d{1,2}):(\d{2})$/.exec((hhmm || '').trim());
+  if (!m) return hhmm || '11:00 AM';
+  const rawHour = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(rawHour) || !Number.isFinite(min) || rawHour < 0 || rawHour > 23 || min < 0 || min > 59) {
+    return hhmm || '11:00 AM';
+  }
+  const suffix = rawHour >= 12 ? 'PM' : 'AM';
+  const h12 = rawHour % 12 === 0 ? 12 : rawHour % 12;
+  return `${h12}:${String(min).padStart(2, '0')} ${suffix}`;
+}
+
+/**
+ * Validates exact due date (YYYY-MM-DD) and due time (HH:MM) inputs before saving.
+ */
+export function validateDueDateTime(
+  followUpDate: string,
+  followUpTime: string,
+): { valid: boolean; error?: string; normalizedDate?: string; normalizedTime?: string } {
+  const cleanDate = (followUpDate || '').trim();
+  const cleanTime = (followUpTime || '').trim();
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    return { valid: false, error: 'Choose a valid due date (YYYY-MM-DD).' };
+  }
+  const [yr, mo, da] = cleanDate.split('-').map(Number);
+  const parsedDate = new Date(yr, mo - 1, da);
+  if (
+    parsedDate.getFullYear() !== yr ||
+    parsedDate.getMonth() !== mo - 1 ||
+    parsedDate.getDate() !== da
+  ) {
+    return { valid: false, error: 'Selected calendar date is invalid.' };
+  }
+
+  const tm = /^(\d{1,2}):(\d{2})$/.exec(cleanTime);
+  if (!tm) {
+    return { valid: false, error: 'Choose a valid due time (HH:MM).' };
+  }
+  const hh = Number(tm[1]);
+  const mm = Number(tm[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    return { valid: false, error: 'Due time must be between 00:00 and 23:59.' };
+  }
+
+  return {
+    valid: true,
+    normalizedDate: cleanDate,
+    normalizedTime: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`,
+  };
+}
+
+/**
+ * Computes next date & time when rescheduling or snoozing a follow-up reminder.
  */
 export function computeSnoozedFollowUp(
-  mode: '1h' | 'tomorrow_11am',
+  mode: DueTimePresetMode,
   now: Date = new Date(),
 ): { followUpDate: string; followUpTime: string } {
   const pad = (n: number) => String(n).padStart(2, '0');
   const formatDate = (d: Date) =>
     `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
-  if (mode === '1h') {
-    const later = new Date(now.getTime() + 60 * 60 * 1000);
+  const offsetMinutesMap: Partial<Record<DueTimePresetMode, number>> = {
+    '15m': 15,
+    '30m': 30,
+    '1h': 60,
+    '2h': 120,
+  };
+  const offsetMins = offsetMinutesMap[mode];
+  if (offsetMins !== undefined) {
+    const later = new Date(now.getTime() + offsetMins * 60 * 1000);
     return {
       followUpDate: formatDate(later),
       followUpTime: `${pad(later.getHours())}:${pad(later.getMinutes())}`,
+    };
+  }
+
+  if (mode === 'today_4pm') {
+    const today4pm = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 16, 0, 0);
+    if (today4pm.getTime() <= now.getTime()) {
+      const tomorrow4pm = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 16, 0, 0);
+      return {
+        followUpDate: formatDate(tomorrow4pm),
+        followUpTime: '16:00',
+      };
+    }
+    return {
+      followUpDate: formatDate(today4pm),
+      followUpTime: '16:00',
     };
   }
 

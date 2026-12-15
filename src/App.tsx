@@ -9,6 +9,7 @@ import {
   Database,
   FolderKanban,
   LayoutGrid,
+  Lock,
   LogIn,
   LogOut,
   MessageSquare,
@@ -155,10 +156,41 @@ import {
 } from './utils/recurringExpenses';
 import { parseShortcutSectionParam } from './utils/pwaPlatform';
 import { buildCommandPaletteItems, type CommandPaletteItem } from './utils/commandPalette';
-import { buildRetainerInvoiceForClient } from './utils/odooFeatures';
+import {
+  buildRetainerInvoiceForClient,
+  computeSubscriptionBillingQueue,
+} from './utils/odooFeatures';
 import { evaluateFollowUpReminders } from './utils/employeeAndReminders';
-import { buildSafeTelHref } from './utils/leadSheetUtils';
+import { buildDealFromLeadContact, buildSafeTelHref } from './utils/leadSheetUtils';
 import type { ParsedBackupSummary } from './utils/backupRestore';
+import {
+  applyRoundRobinAndDedupe,
+  buildApprovalChatterLog,
+  buildAutoFollowUpFromLead,
+  buildCalendarSyncForDeliverable,
+  buildCampaignOptimizationTask,
+  buildDealWonOnboardingBundle,
+  buildInvoiceFromConfirmedQuotation,
+  buildLeaveCoverageHandoverPlan,
+  buildPaymentReminderFromInvoice,
+  buildScopeCreepAddOnQuotation,
+  computeEscalatedReminders,
+  computeSalesPerformanceAutoPatch,
+  evaluateBackupReminderStatus,
+  evaluateCampaignGuardrails,
+  findOverdueInvoicesForReminder,
+  findUntouchedLeadsForReassignment,
+  loadAutomationConfig,
+  loadLastBackupIso,
+  recordBackupExportedNow,
+  saveAutomationConfig,
+  type AutomationConfig,
+  type AutomationExecutionLog,
+  type CampaignGuardrailAlert,
+  type ClientRenewalHealthAlert,
+  type ScopeCreepAlert,
+  type StuckDeliverableAlert,
+} from './utils/automationEngine';
 
 const LEGACY_SANDBOX_KEY = 'meridian_erp_sandbox_v3';
 const WORKSPACE_STORAGE_KEY = 'meridian_erp_workspace_v4';
@@ -363,6 +395,14 @@ export default function App() {
   const [crmSubTab, setCrmSubTab] = useState<'pipeline' | 'clients' | 'sheet' | 'reminders'>(
     'pipeline',
   );
+  const [adminInitialTab, setAdminInitialTab] = useState<
+    'access' | 'automations' | 'employees' | 'reminders' | undefined
+  >(undefined);
+  const [automationConfig, setAutomationConfig] = useState<AutomationConfig>(() =>
+    loadAutomationConfig(),
+  );
+  const [automationLogs, setAutomationLogs] = useState<AutomationExecutionLog[]>([]);
+  const [lastBackupIso, setLastBackupIso] = useState<string | null>(() => loadLastBackupIso());
   const [mrrGoal, setMrrGoal] = useState<number>(() => loadMrrGoal());
   const [activeRole, setActiveRole] = useState<WorkspaceRoleType>(() =>
     loadActiveRole(initialUrl.forceClientView),
@@ -439,6 +479,9 @@ export default function App() {
   const isSharedHq = permissions.isSharedHq;
   const isRevoked = permissions.isRevoked;
   const canManageTeam = permissions.canManageTeam;
+  const canEditAccess = canManageTeam && activeRole === 'owner';
+  const canOpenAdminPanel =
+    activeRole === 'owner' ? canManageTeam : activeRole === 'account_manager';
   const canEditActiveWorkspace = permissions.canEditOperations;
 
   const allowedSections = useMemo(
@@ -460,14 +503,66 @@ export default function App() {
   // Keep current view strictly within allowedSections if permissions tighten live
   useEffect(() => {
     const firstAllowed = Array.from(allowedSections)[0] ?? 'home';
-    if (activeNav === 'admin' && !canManageTeam) {
+    if (activeNav === 'admin' && !canOpenAdminPanel) {
       setActiveNav(firstAllowed);
       return;
     }
     if (activeNav !== 'admin' && !isSectionAllowed(activeNav, allowedSections)) {
       setActiveNav(firstAllowed);
     }
-  }, [activeNav, allowedSections, canManageTeam]);
+  }, [activeNav, allowedSections, canOpenAdminPanel]);
+
+  const handleUpdateAutomationConfig = useCallback((patch: Partial<AutomationConfig>) => {
+    setAutomationConfig((prev) => {
+      const next = { ...prev, ...patch };
+      saveAutomationConfig(next);
+      return next;
+    });
+  }, []);
+
+  const appendAutomationLog = useCallback(
+    (category: AutomationExecutionLog['category'], ruleName: string, summary: string) => {
+      setAutomationLogs((prev) =>
+        [
+          {
+            id: generateSafeId('alog'),
+            timestamp: new Date().toISOString(),
+            category,
+            ruleName,
+            summary,
+          },
+          ...prev,
+        ].slice(0, 50),
+      );
+    },
+    [],
+  );
+
+  const activeRepPool = useMemo(() => {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    const addName = (raw?: string) => {
+      const clean = (raw ?? '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      names.push(clean);
+    };
+    for (const emp of data.employeeProfiles ?? []) {
+      if (emp.status === 'active') addName(emp.fullName);
+    }
+    for (const tm of data.teamMembers ?? []) {
+      if (tm.status !== 'away') addName(tm.name);
+    }
+    for (const wr of data.workspaceRoles ?? []) {
+      if (wr.status === 'active' && wr.role !== 'client_viewer') addName(wr.name);
+    }
+    if (names.length === 0) {
+      addName(user?.displayName || data.profile.displayName || 'Team Rep');
+    }
+    return names;
+  }, [data.employeeProfiles, data.teamMembers, data.workspaceRoles, user, data.profile.displayName]);
 
   // Track browser online / offline transitions for smooth mobile reconnection
   useEffect(() => {
@@ -1201,6 +1296,25 @@ export default function App() {
     showToast('Desi Muchads Admin workspace opened (unlocked mode). Connect Google or Email to sync with Firebase.');
   };
 
+  const handleAdminUnlocked = useCallback((session: AdminSessionInfo) => {
+    setAdminSession(session);
+  }, []);
+
+  const handleLockAdminPanel = async () => {
+    if (adminSession) {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminSession.token}` },
+        });
+      } catch {
+        // best-effort server token revocation
+      }
+    }
+    setAdminSession(null);
+    showToast('Admin Panel locked. Password required to re-enter.');
+  };
+
   const handleRevokeAllAdminSessions = async () => {
     if (adminSession) {
       try {
@@ -1489,6 +1603,82 @@ export default function App() {
       buildLiveChangeMessage('Updated', 'Deal', company ? `${company} (${title})` : title, diff),
       patch.stage === 'won' ? 'sales-wins' : 'record-note',
     );
+
+    // Category 3 Automation: Deal Won -> Auto-create Client, Starter GST Retainer Invoice, Kickoff Event & 3 Onboarding Tasks
+    if (
+      patch.stage === 'won' &&
+      existing &&
+      existing.stage !== 'won' &&
+      automationConfig.dealWonAutoOnboard
+    ) {
+      const mergedDeal: Deal = { ...existing, ...patch };
+      const todayIso = getTodayIsoLocal();
+      const bundle = buildDealWonOnboardingBundle({
+        deal: mergedDeal,
+        existingClients: data.clients,
+        existingInvoices: data.invoices,
+        ownerId,
+        defaultTaxRate: data.profile.defaultTaxRate,
+        todayIso,
+        assigneeName: user?.displayName || data.profile.displayName || 'Manager',
+      });
+
+      const ops: Array<() => Promise<void>> = [];
+      if (bundle.newClient) {
+        const c = bundle.newClient;
+        ops.push(() => createFirestoreRecord('clients', c, bumpQuota));
+      }
+      if (bundle.starterInvoice) {
+        const inv = bundle.starterInvoice;
+        ops.push(() => createFirestoreRecord('invoices', inv, bumpQuota));
+      }
+      ops.push(() => createFirestoreRecord('calendarEvents', bundle.kickoffEvent, bumpQuota));
+      for (const task of bundle.onboardingTasks) {
+        ops.push(() => createFirestoreRecord('tasks', task, bumpQuota));
+      }
+      void persistCloud(async () => {
+        for (const op of ops) await op();
+      });
+
+      setData((prev) => ({
+        ...prev,
+        clients: bundle.newClient
+          ? [bundle.newClient, ...prev.clients.filter((c) => c.id !== bundle.newClient!.id)]
+          : prev.clients,
+        invoices: bundle.starterInvoice
+          ? [
+              bundle.starterInvoice,
+              ...prev.invoices.filter((inv) => inv.id !== bundle.starterInvoice!.id),
+            ]
+          : prev.invoices,
+        calendarEvents: [
+          bundle.kickoffEvent,
+          ...(prev.calendarEvents ?? []).filter((ev) => ev.id !== bundle.kickoffEvent.id),
+        ],
+        tasks: [
+          ...bundle.onboardingTasks,
+          ...prev.tasks.filter((t) => !bundle.onboardingTasks.some((nt) => nt.id === t.id)),
+        ],
+      }));
+
+      const invTag = bundle.starterInvoice
+        ? `Invoice ${bundle.starterInvoice.invoiceNumber} + `
+        : '';
+      appendAutomationLog(
+        3,
+        `Deal Won Onboarding · ${mergedDeal.companyName}`,
+        `${bundle.newClient ? 'Created Client + ' : ''}${invTag}Kickoff Event + ${bundle.onboardingTasks.length} onboarding deliverables.`,
+      );
+      void autoBumpSalesPerformance(
+        user?.displayName || data.profile.displayName || 'Team Rep',
+        { leadsCompleted: 1 },
+      );
+      showToast(
+        `Auto-Onboarded ${mergedDeal.companyName}: ${invTag}Kickoff & 3 Deliverables created.`,
+        'Open Accounting',
+        'finance',
+      );
+    }
   };
 
   const handleDeleteDeal = async (id: string) => {
@@ -1556,11 +1746,24 @@ export default function App() {
           .join(' · '),
       ),
     );
+    void autoBumpSalesPerformance(
+      record.generatedBy || user?.displayName || data.profile.displayName || 'Team Rep',
+      { leadsCollected: 1, leadsWorking: 1 },
+    );
   };
 
   const handleBulkCreateLeadContacts = async (leads: LeadContact[]) => {
     if (leads.length === 0) return;
-    const records = leads.map((l) => ({ ...l, ownerId }));
+    // Category 1 Automation: Duplicate detection + Round-Robin rep distribution
+    const processed = applyRoundRobinAndDedupe(leads, data.leadContacts ?? [], activeRepPool, {
+      deduplicate: automationConfig.deduplicateLeadImports,
+      roundRobin: automationConfig.roundRobinAssign,
+    });
+    if (processed.uniqueLeads.length === 0) {
+      showToast(`All ${leads.length} lead(s) were skipped as duplicates already in the sheet.`);
+      return;
+    }
+    const records = processed.uniqueLeads.map((l) => ({ ...l, ownerId }));
     const ok = await persistCloud(() => createFirestoreRecordsBatch('leadContacts', records, bumpQuota));
     if (!ok) return;
     const addedIds = new Set(records.map((r) => r.id));
@@ -1579,6 +1782,31 @@ export default function App() {
         `First: ${records[0].businessName}${records[0].area ? ` (${records[0].area})` : ''}`,
       ),
     );
+    if (processed.duplicateCount > 0 || processed.assignedCount > 0) {
+      appendAutomationLog(
+        1,
+        `Imported ${records.length} leads`,
+        [
+          processed.assignedCount > 0
+            ? `${processed.assignedCount} Round-Robin assigned`
+            : '',
+          processed.duplicateCount > 0
+            ? `${processed.duplicateCount} duplicate(s) skipped`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      );
+    }
+    // Category 5: Auto-sync collected count per rep
+    const countsByRep = new Map<string, number>();
+    for (const r of records) {
+      const rep = r.generatedBy.trim() || user?.displayName || data.profile.displayName || 'Team Rep';
+      countsByRep.set(rep, (countsByRep.get(rep) ?? 0) + 1);
+    }
+    for (const [rep, count] of countsByRep.entries()) {
+      void autoBumpSalesPerformance(rep, { leadsCollected: count, leadsWorking: count });
+    }
   };
 
   const handleUpdateLeadContact = async (id: string, patch: Partial<LeadContact>) => {
@@ -1609,6 +1837,72 @@ export default function App() {
       data.profile.currency,
     );
     emitLiveChange('lead', id, leadName, buildLiveChangeMessage('Updated', 'Lead', leadName, diff));
+
+    if (!existing || !patch.status || patch.status === existing.status) return;
+    const mergedLead: LeadContact = { ...existing, ...patch };
+    const repName =
+      mergedLead.generatedBy || user?.displayName || data.profile.displayName || 'Team Rep';
+
+    // Category 1 Automation: Auto-create Follow-Up Reminder on Follow-Up / Contacted status
+    if (
+      automationConfig.autoFollowUpOnStatus &&
+      (patch.status === 'follow_up' || patch.status === 'contacted')
+    ) {
+      const alreadyHasOpen = (data.followUpReminders ?? []).some(
+        (r) => r.leadId === mergedLead.id && r.status !== 'completed',
+      );
+      if (!alreadyHasOpen) {
+        const autoRem = buildAutoFollowUpFromLead(mergedLead, ownerId, repName);
+        await handleCreateFollowUpReminder(autoRem);
+        appendAutomationLog(
+          1,
+          `Auto Follow-Up · ${mergedLead.businessName}`,
+          `Scheduled callback for ${autoRem.followUpDate} ${autoRem.followUpTime} (Admin alert ON).`,
+        );
+        showToast(
+          `Auto-scheduled follow-up reminder for ${mergedLead.businessName} (${autoRem.followUpDate} ${autoRem.followUpTime}).`,
+          'View Reminders',
+          'crm',
+          { actionCrmTab: 'reminders' },
+        );
+      }
+    }
+
+    // Category 1 Automation: Auto-promote Qualified / Converted Lead into Sales Pipeline Deal
+    if (
+      automationConfig.autoPromoteQualifiedLead &&
+      (patch.status === 'qualified' || patch.status === 'converted')
+    ) {
+      const existsInDeals = data.deals.some(
+        (d) => d.companyName.trim().toLowerCase() === mergedLead.businessName.trim().toLowerCase(),
+      );
+      if (!existsInDeals) {
+        const defaultRetainer = data.profile.currency === 'INR' ? 25000 : 1500;
+        const autoDeal = buildDealFromLeadContact(
+          mergedLead,
+          ownerId,
+          generateSafeId('deal'),
+          defaultRetainer,
+        );
+        await handleCreateDeal(autoDeal);
+        appendAutomationLog(
+          1,
+          `Auto-Promoted to Pipeline · ${mergedLead.businessName}`,
+          `Created "${autoDeal.title}" in Sales Pipeline.`,
+        );
+        showToast(
+          `Auto-promoted "${mergedLead.businessName}" to Sales Pipeline.`,
+          'Open Pipeline',
+          'crm',
+          { actionCrmTab: 'pipeline' },
+        );
+      }
+    }
+
+    // Category 5 Automation: Lead marked Converted increments Completed leaderboard metric
+    if (patch.status === 'converted') {
+      void autoBumpSalesPerformance(repName, { leadsCompleted: 1 });
+    }
   };
 
   const handleDeleteLeadContact = async (id: string) => {
@@ -1893,6 +2187,379 @@ export default function App() {
           : `${patch.followUpDate ?? existing?.followUpDate ?? ''} ${patch.followUpTime ?? existing?.followUpTime ?? ''}`.trim(),
       ),
     );
+    if (patch.status === 'completed' && existing && existing.status !== 'completed') {
+      void autoBumpSalesPerformance(
+        existing.assignedTo || user?.displayName || data.profile.displayName || 'Team Rep',
+        { followUpsDone: 1 },
+      );
+    }
+  };
+
+  // Category 5 Automation: Real-Time Sales Competition Auto-Sync
+  const autoBumpSalesPerformance = async (
+    actorName: string,
+    delta: {
+      leadsCollected?: number;
+      leadsWorking?: number;
+      leadsCompleted?: number;
+      callsMade?: number;
+      followUpsDone?: number;
+    },
+  ) => {
+    if (!automationConfig.salesCompetitionAutoSync) return;
+    const cleanActor = actorName.trim() || user?.displayName || data.profile.displayName || 'Team Rep';
+    const result = computeSalesPerformanceAutoPatch(
+      data.salesPerformance ?? [],
+      cleanActor,
+      delta,
+      ownerId,
+    );
+    if (!result) return;
+    if (result.mode === 'update') {
+      await persistCloud(() =>
+        updateFirestoreRecord(
+          'salesPerformance',
+          result.id,
+          result.patch as Record<string, unknown>,
+          bumpQuota,
+        ),
+      );
+      setData((prev) => ({
+        ...prev,
+        salesPerformance: (prev.salesPerformance ?? []).map((s) =>
+          s.id === result.id ? { ...s, ...result.patch } : s,
+        ),
+      }));
+    } else {
+      await persistCloud(() => createFirestoreRecord('salesPerformance', result.record, bumpQuota));
+      setData((prev) => ({
+        ...prev,
+        salesPerformance: [result.record, ...(prev.salesPerformance ?? [])],
+      }));
+    }
+  };
+
+  const handleLogCallClick = (targetName: string) => {
+    const repName = user?.displayName || data.profile.displayName || 'Team Rep';
+    void autoBumpSalesPerformance(repName, { callsMade: 1 });
+    appendAutomationLog(5, `Call Logged · ${targetName}`, `Incremented Calls Made for ${repName}.`);
+  };
+
+  // Category 4 Batch Automation Runners
+  const handleRunMonthlyRetainers = async (): Promise<number> => {
+    const todayIso = getTodayIsoLocal();
+    const queue = computeSubscriptionBillingQueue(
+      data.clients,
+      data.invoices,
+      todayIso.slice(0, 7),
+      data.profile.defaultTaxRate,
+    ).filter((item) => !item.alreadyInvoicedThisMonth);
+    if (queue.length === 0) {
+      showToast('All active monthly client retainers are already billed for this cycle.');
+      return 0;
+    }
+    let created = 0;
+    for (const item of queue) {
+      const cli = item.client;
+      const inv = buildRetainerInvoiceForClient(
+        cli,
+        ownerId,
+        data.profile.defaultTaxRate,
+        todayIso,
+        1046 + data.invoices.length + created,
+      );
+      await handleCreateInvoice(inv);
+      created += 1;
+    }
+    appendAutomationLog(
+      4,
+      `Monthly Retainer Auto-Invoicing`,
+      `Generated ${created} GST retainer invoice${created === 1 ? '' : 's'}.`,
+    );
+    showToast(`Generated ${created} monthly retainer invoice${created === 1 ? '' : 's'}.`, 'Open Accounting', 'finance');
+    return created;
+  };
+
+  const handleRunOverdueInvoiceReminders = async (): Promise<number> => {
+    const todayIso = getTodayIsoLocal();
+    const overdue = findOverdueInvoicesForReminder(
+      data.invoices,
+      data.followUpReminders ?? [],
+      todayIso,
+    ).filter((c) => !c.alreadyReminded);
+    let created = 0;
+    for (const item of overdue) {
+      const cli = data.clients.find((c) => c.id === item.invoice.clientId);
+      const rem = buildPaymentReminderFromInvoice(
+        item,
+        cli,
+        ownerId,
+        data.profile.currency,
+        todayIso,
+      );
+      await handleCreateFollowUpReminder(rem);
+      created += 1;
+    }
+    appendAutomationLog(
+      4,
+      `Overdue Invoice Payment Reminders`,
+      created > 0
+        ? `Queued ${created} payment reminder${created === 1 ? '' : 's'} (3d/7d/15d+ tiers).`
+        : 'All overdue invoices already have active reminders.',
+    );
+    showToast(
+      created > 0
+        ? `Queued ${created} overdue invoice payment reminder${created === 1 ? '' : 's'}.`
+        : 'All overdue invoices already have active follow-up reminders.',
+    );
+    return created;
+  };
+
+  const handleRunDueRecurringExpenses = async (): Promise<number> => {
+    const todayIso = getTodayIsoLocal();
+    const due = data.recurringExpenses.filter((r) => isRecurringExpenseDue(r, todayIso));
+    if (due.length === 0) {
+      showToast('No recurring expenses are due today.');
+      return 0;
+    }
+    for (const rec of due) {
+      await handlePostRecurringExpense(rec);
+    }
+    appendAutomationLog(
+      4,
+      `Recurring Expense Auto-Posting`,
+      `Posted ${due.length} due recurring expense${due.length === 1 ? '' : 's'} to Accounting.`,
+    );
+    return due.length;
+  };
+
+  const handleRunUntouchedLeadReassign = async (): Promise<number> => {
+    const todayIso = getTodayIsoLocal();
+    const candidates = findUntouchedLeadsForReassignment(
+      data.leadContacts ?? [],
+      data.followUpReminders ?? [],
+      activeRepPool,
+      todayIso,
+    );
+    if (candidates.length === 0) {
+      showToast('No untouched New leads need reassignment right now.');
+      return 0;
+    }
+    for (const item of candidates) {
+      const nextNotes = `${item.lead.notes || ''} [Reassigned ${todayIso}: ${item.currentRep} → ${item.nextRep}]`.trim();
+      await handleUpdateLeadContact(item.lead.id, {
+        generatedBy: item.nextRep,
+        notes: nextNotes,
+      });
+    }
+    appendAutomationLog(
+      10,
+      `Untouched-Lead Auto-Reassignment`,
+      `Rotated ${candidates.length} untouched New lead${candidates.length === 1 ? '' : 's'} via Round-Robin.`,
+    );
+    showToast(
+      `Reassigned ${candidates.length} untouched lead${candidates.length === 1 ? '' : 's'} via Round-Robin.`,
+      'Open Lead Datasheet',
+      'crm',
+    );
+    return candidates.length;
+  };
+
+  const handleCreateScopeCreepQuote = async (alert: ScopeCreepAlert) => {
+    const todayIso = getTodayIsoLocal();
+    const rec = buildScopeCreepAddOnQuotation(
+      alert,
+      data.quotations,
+      ownerId,
+      data.profile.defaultTaxRate,
+      todayIso,
+    );
+    const ok = await persistCloud(() => createFirestoreRecord('quotations', rec, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({ ...prev, quotations: [rec, ...prev.quotations] }));
+    appendAutomationLog(
+      6,
+      `Scope-Creep Add-On Quote · ${alert.clientName}`,
+      `Created draft ${rec.quoteNumber} for ${alert.revisionCount} revisions.`,
+    );
+    emitLiveChange(
+      'quotation',
+      rec.id,
+      `${rec.quoteNumber} · ${alert.clientName}`,
+      buildLiveChangeMessage('Added', 'Scope-Creep Add-On Quote', rec.quoteNumber, rec.title),
+    );
+    showToast(
+      `Created paid revision add-on quotation ${rec.quoteNumber} for ${alert.clientName}.`,
+      'Open Sales',
+      'sales',
+    );
+  };
+
+  const handleNudgeStuckDeliverable = async (alert: StuckDeliverableAlert) => {
+    const todayIso = getTodayIsoLocal();
+    const rem: FollowUpReminder = {
+      id: generateSafeId('fup'),
+      ownerId,
+      leadId: '',
+      clientId: alert.task.clientId,
+      businessName: alert.task.clientName || alert.task.title,
+      contactName: alert.task.assignee || 'Creative Team',
+      phone: '',
+      followUpDate: todayIso,
+      followUpTime: '12:00',
+      clientRemarks:
+        alert.reason === 'overdue'
+          ? `Deliverable "${alert.task.title}" is ${alert.daysOverdue}d overdue (due ${alert.task.dueDate}).`
+          : `Deliverable "${alert.task.title}" is waiting in ${alert.task.status.replace('_', ' ')}.`,
+      nextAction: `Unblock review & finalize "${alert.task.title}"`,
+      priority: 'urgent',
+      status: 'upcoming',
+      assignedTo: alert.task.assignee || user?.displayName || data.profile.displayName || 'Manager',
+      createdBy: 'Delivery Automation',
+      notifyAdmin: true,
+    };
+    await handleCreateFollowUpReminder(rem);
+    appendAutomationLog(
+      6,
+      `Delivery Bottleneck Nudge · ${alert.task.title}`,
+      `Scheduled review unblock reminder for ${rem.assignedTo}.`,
+    );
+    showToast(`Scheduled delivery unblock nudge for "${alert.task.title}".`);
+  };
+
+  const handleCreateCampaignOptTask = async (alert: CampaignGuardrailAlert) => {
+    const todayIso = getTodayIsoLocal();
+    const assignee = user?.displayName || data.profile.displayName || 'Media Buyer';
+    const task = buildCampaignOptimizationTask(
+      alert,
+      data.tasks,
+      ownerId,
+      assignee,
+      todayIso,
+    );
+    if (!task) {
+      showToast(`An optimization task is already open for "${alert.campaign.name}".`);
+      return;
+    }
+    await handleCreateTask(task);
+    appendAutomationLog(
+      7,
+      `Ad Guardrail Fix Task · ${alert.campaign.name}`,
+      `Created urgent optimization task (${alert.type.replace('_', ' ')}).`,
+    );
+    showToast(
+      `Created optimization task for "${alert.campaign.name}".`,
+      'Open Projects',
+      'deliverables',
+    );
+  };
+
+  const handleExportBackupNow = () => {
+    const todayIso = getTodayIsoLocal();
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      workspaceOwnerId: ownerId,
+      ...data,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `desi-muchads-erp-backup-${todayIso}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    recordBackupExportedNow(todayIso);
+    setLastBackupIso(todayIso);
+    appendAutomationLog(
+      10,
+      `Owner Agency Backup Export`,
+      `Exported full JSON snapshot (${data.clients.length} clients, ${(data.leadContacts ?? []).length} leads).`,
+    );
+    showToast(`Exported full agency backup snapshot (desi-muchads-erp-backup-${todayIso}.json).`);
+  };
+
+  const handleRunAllDueAutomations = async () => {
+    let total = 0;
+    if (automationConfig.monthlyRetainerAutoInvoice) {
+      total += await handleRunMonthlyRetainers();
+    }
+    if (automationConfig.overdueInvoiceReminders) {
+      total += await handleRunOverdueInvoiceReminders();
+    }
+    if (automationConfig.recurringExpenseAutoPost) {
+      total += await handleRunDueRecurringExpenses();
+    }
+    if (automationConfig.untouchedLeadAutoReassign) {
+      total += await handleRunUntouchedLeadReassign();
+    }
+    showToast(
+      total > 0
+        ? `Completed due automations (${total} record${total === 1 ? '' : 's'} processed).`
+        : 'All due automations are already up to date.',
+    );
+  };
+
+  const handleCreateReminderForDeal = async (deal: Deal) => {
+    const todayIso = getTodayIsoLocal();
+    const repName = user?.displayName || data.profile.displayName || 'Manager';
+    const rem: FollowUpReminder = {
+      id: generateSafeId('fup'),
+      ownerId,
+      leadId: '',
+      clientId: '',
+      businessName: deal.companyName,
+      contactName: deal.contactName,
+      phone: '',
+      followUpDate: todayIso,
+      followUpTime: '11:30',
+      clientRemarks: `Stale deal nudge: "${deal.title}" (${deal.stage}) past close date ${deal.expectedCloseDate}.`,
+      nextAction: 'Follow-up call to unblock proposal',
+      priority: 'urgent',
+      status: 'upcoming',
+      assignedTo: repName,
+      createdBy: 'Sales Automation',
+      notifyAdmin: true,
+    };
+    await handleCreateFollowUpReminder(rem);
+    appendAutomationLog(3, `Stale Deal Nudge · ${deal.companyName}`, `Scheduled follow-up call for "${deal.title}".`);
+    showToast(`Scheduled stale-deal follow-up call for ${deal.companyName}.`);
+  };
+
+  const handleCreateReminderForAlert = async (alert: ClientRenewalHealthAlert) => {
+    const todayIso = getTodayIsoLocal();
+    const repName = user?.displayName || data.profile.displayName || 'Manager';
+    const summaryText =
+      alert.reason === 'at_risk'
+        ? `Client health marked At Risk${
+            alert.daysUntilRenewal !== null ? ` (Renewal in ${alert.daysUntilRenewal}d)` : ''
+          }`
+        : `Retainer renewal due in ${alert.daysUntilRenewal ?? 0} day(s) (${alert.client.renewalDate})`;
+    const rem: FollowUpReminder = {
+      id: generateSafeId('fup'),
+      ownerId,
+      leadId: '',
+      clientId: alert.client.id,
+      businessName: alert.client.name,
+      contactName: alert.client.contactName,
+      phone: alert.client.contactPhone ?? '',
+      followUpDate: todayIso,
+      followUpTime: '15:00',
+      clientRemarks: summaryText,
+      nextAction:
+        alert.reason === 'at_risk'
+          ? 'Client health recovery call'
+          : 'Retainer renewal & upsell review call',
+      priority: alert.reason === 'at_risk' ? 'urgent' : 'normal',
+      status: 'upcoming',
+      assignedTo: alert.client.accountManager || repName,
+      createdBy: 'Client Retention Automation',
+      notifyAdmin: true,
+    };
+    await handleCreateFollowUpReminder(rem);
+    appendAutomationLog(5, `Retention Call · ${alert.client.name}`, summaryText);
+    showToast(`Scheduled retention call for ${alert.client.name}.`);
   };
 
   const handleDeleteFollowUpReminder = async (id: string) => {
@@ -1979,6 +2646,34 @@ export default function App() {
       ),
       status === 'confirmed' ? 'sales-wins' : 'record-note',
     );
+
+    // Category 3 Automation: Confirmed Quotation -> Auto-generate GST Invoice Draft
+    if (
+      status === 'confirmed' &&
+      existing &&
+      existing.status !== 'confirmed' &&
+      automationConfig.quoteConfirmedAutoInvoice
+    ) {
+      const draftInv = buildInvoiceFromConfirmedQuotation(
+        { ...existing, status: 'confirmed' },
+        data.invoices,
+        ownerId,
+        getTodayIsoLocal(),
+      );
+      if (draftInv) {
+        void handleCreateInvoice(draftInv);
+        appendAutomationLog(
+          3,
+          `Confirmed Quote → Invoice · ${existing.quoteNumber}`,
+          `Created GST invoice draft ${draftInv.invoiceNumber} for ${existing.clientName}.`,
+        );
+        showToast(
+          `Auto-created GST Invoice ${draftInv.invoiceNumber} from confirmed quote ${existing.quoteNumber}.`,
+          'Open Accounting',
+          'finance',
+        );
+      }
+    }
   };
 
   const handleDeleteQuotation = (id: string) => {
@@ -2467,6 +3162,20 @@ export default function App() {
         `${record.clientName} · ${record.status} · Due ${record.dueDate}`,
       ),
     );
+    // Category 6: Deliverable-to-Calendar Auto-Sync
+    if (automationConfig.deliverableCalendarAutoSync && record.dueDate) {
+      const syncAction = buildCalendarSyncForDeliverable(record, data.calendarEvents, ownerId);
+      if (syncAction?.mode === 'create') {
+        void handleCreateCalendarEvent(syncAction.event);
+        appendAutomationLog(
+          6,
+          `Calendar Auto-Sync · ${record.title}`,
+          `Added ${syncAction.event.category} slot on ${record.dueDate}.`,
+        );
+      } else if (syncAction?.mode === 'update') {
+        void handleUpdateCalendarEvent(syncAction.id, syncAction.patch);
+      }
+    }
   };
 
   const handleUpdateTask = async (id: string, patch: Partial<DeliverableTask>) => {
@@ -2495,6 +3204,49 @@ export default function App() {
       data.profile.currency,
     );
     emitLiveChange('task', id, label, buildLiveChangeMessage('Updated', 'Deliverable', label, diff));
+
+    const updatedTask: DeliverableTask | null = existing ? { ...existing, ...patch } : null;
+    if (updatedTask) {
+      // Category 6: Deliverable-to-Calendar Auto-Sync on reschedule / status change
+      if (
+        automationConfig.deliverableCalendarAutoSync &&
+        (patch.dueDate !== undefined || patch.status !== undefined || patch.title !== undefined || patch.assignee !== undefined)
+      ) {
+        const syncAction = buildCalendarSyncForDeliverable(updatedTask, data.calendarEvents, ownerId);
+        if (syncAction?.mode === 'create') {
+          void handleCreateCalendarEvent(syncAction.event);
+        } else if (syncAction?.mode === 'update') {
+          void handleUpdateCalendarEvent(syncAction.id, syncAction.patch);
+        }
+      }
+
+      // Category 6: Client Approval Auto-Advance & Notify
+      if (
+        automationConfig.clientApprovalAutoAdvance &&
+        patch.status === 'approved' &&
+        existing?.status !== 'approved'
+      ) {
+        const todayIso = getTodayIsoLocal();
+        const approver = user?.displayName || data.profile.displayName || 'Client Portal';
+        const chatter = buildApprovalChatterLog(updatedTask, ownerId, approver, todayIso);
+        handleAddChatterLog({
+          channel: chatter.channel,
+          recordType: chatter.recordType,
+          recordId: chatter.recordId,
+          recordTitle: chatter.recordTitle,
+          author: chatter.author,
+          message: chatter.message,
+          logType: chatter.logType,
+          activityDueDate: chatter.activityDueDate,
+          done: chatter.done,
+        });
+        appendAutomationLog(
+          6,
+          `Client Approval Auto-Advance · ${updatedTask.title}`,
+          `Marked Calendar completed & posted update to #creative-reviews.`,
+        );
+      }
+    }
   };
 
   const handleDeleteTask = async (id: string) => {
@@ -2644,6 +3396,48 @@ export default function App() {
       existing?.memberName ?? id,
       buildLiveChangeMessage('Updated', 'Leave Request', existing?.memberName ?? id, `Status → ${status}`),
     );
+
+    // Category 10: Leave Approval → Task & Follow-Up Reminder Auto-Handover
+    if (
+      automationConfig.leaveCoverageAutoHandover &&
+      status === 'approved' &&
+      existing &&
+      existing.status !== 'approved'
+    ) {
+      const plan = buildLeaveCoverageHandoverPlan({
+        leave: { ...existing, status: 'approved' },
+        reminders: data.followUpReminders ?? [],
+        tasks: data.tasks,
+        activeRepPool,
+      });
+      if (plan && (plan.reminderUpdates.length > 0 || plan.taskUpdates.length > 0)) {
+        for (const rUpd of plan.reminderUpdates) {
+          void handleUpdateFollowUpReminder(rUpd.id, rUpd.patch);
+        }
+        for (const tUpd of plan.taskUpdates) {
+          void handleUpdateTask(tUpd.id, tUpd.patch);
+        }
+        handleAddChatterLog({
+          channel: 'general',
+          recordType: 'leave',
+          recordId: existing.id,
+          recordTitle: `${existing.memberName} Leave Handover`,
+          author: 'HR Coverage Automation',
+          message: `Approved leave for ${existing.memberName} (${existing.startDate} → ${existing.endDate}). Auto-handed over ${plan.reminderUpdates.length} follow-up call(s) & ${plan.taskUpdates.length} task(s) to ${plan.backupAssignee}.`,
+          logType: 'message',
+          activityDueDate: existing.startDate,
+          done: true,
+        });
+        appendAutomationLog(
+          10,
+          `Leave Coverage Handover · ${existing.memberName}`,
+          `Reassigned ${plan.reminderUpdates.length} reminder(s) & ${plan.taskUpdates.length} task(s) to ${plan.backupAssignee}.`,
+        );
+        showToast(
+          `Auto-handed over ${plan.reminderUpdates.length} reminder(s) & ${plan.taskUpdates.length} task(s) from ${existing.memberName} to ${plan.backupAssignee}.`,
+        );
+      }
+    }
   };
 
   const handleDeleteLeaveRequest = (id: string) => {
@@ -3085,35 +3879,98 @@ export default function App() {
     };
   }, [data]);
 
-  const notifications = useMemo(
-    () =>
-      computeAgencyNotifications({
-        clients: data.clients,
-        invoices: data.invoices,
-        quotations: data.quotations,
-        tickets: data.tickets,
-        leaveRequests: data.leaveRequests,
-        timeEntries: data.timeEntries,
-        calendarEvents: data.calendarEvents,
-        recurringExpenses: data.recurringExpenses,
-        leadContacts: data.leadContacts,
-        followUpReminders: data.followUpReminders ?? [],
-        currency: data.profile.currency,
-      }),
-    [
-      data.clients,
-      data.invoices,
-      data.quotations,
-      data.tickets,
-      data.leaveRequests,
-      data.timeEntries,
-      data.calendarEvents,
-      data.recurringExpenses,
-      data.leadContacts,
-      data.followUpReminders,
-      data.profile.currency,
-    ],
-  );
+  const notifications = useMemo(() => {
+    const base = computeAgencyNotifications({
+      clients: data.clients,
+      invoices: data.invoices,
+      quotations: data.quotations,
+      tickets: data.tickets,
+      leaveRequests: data.leaveRequests,
+      timeEntries: data.timeEntries,
+      calendarEvents: data.calendarEvents,
+      recurringExpenses: data.recurringExpenses,
+      leadContacts: data.leadContacts,
+      followUpReminders: data.followUpReminders ?? [],
+      currency: data.profile.currency,
+    });
+    const extraItems: typeof base = [];
+    const now = new Date();
+    const todayIso = formatIsoDateLocal(now);
+
+    if (automationConfig.adminEscalationEnabled) {
+      const escalated = computeEscalatedReminders(
+        data.followUpReminders ?? [],
+        todayIso,
+        formatNowTimeLocal(now),
+        automationConfig.escalationThresholdMinutes,
+      );
+      for (const e of escalated.slice(0, 4)) {
+        extraItems.push({
+          id: `esc_${e.reminder.id}`,
+          severity: 'critical',
+          category: 'ESCALATED',
+          title: `${e.reminder.businessName} (${e.overdueMinutes}m overdue)`,
+          detail: `${e.reminder.assignedTo}: "${e.reminder.clientRemarks.slice(0, 75) || e.reminder.nextAction}"`,
+          targetSection: 'crm',
+          subTab: 'reminders',
+          phone: e.reminder.phone,
+        });
+      }
+    }
+
+    // Category 7: Ad Spend & ROAS Guardrail alerts
+    const adGuardrails = evaluateCampaignGuardrails(data.campaigns, {
+      budgetAlertEnabled: automationConfig.campaignBudgetPacingAlerts,
+      budgetThresholdPct: automationConfig.budgetAlertThresholdPct,
+      lowRoasEnabled: automationConfig.lowRoasWatchdogEnabled,
+      minRoasThreshold: automationConfig.minRoasThreshold,
+    });
+    for (const alert of adGuardrails.slice(0, 3)) {
+      extraItems.push({
+        id: `camp_guard_${alert.campaign.id}_${alert.type}`,
+        severity: alert.type === 'overspent' ? 'critical' : 'warning',
+        category: 'AD GUARDRAIL',
+        title: `${alert.campaign.name} (${alert.campaign.clientName})`,
+        detail: alert.summary,
+        targetSection: 'campaigns',
+      });
+    }
+
+    // Category 10: Scheduled Owner Backup Reminder
+    if (automationConfig.scheduledBackupReminderEnabled && activeRole === 'owner') {
+      const bStatus = evaluateBackupReminderStatus(
+        lastBackupIso,
+        todayIso,
+        automationConfig.backupReminderIntervalDays,
+      );
+      if (bStatus.isDue && countDatasetRecords(data) > 0) {
+        extraItems.push({
+          id: 'owner_backup_due',
+          severity: 'warning',
+          category: 'BACKUP DUE',
+          title: 'Agency Backup Snapshot Recommended',
+          detail: bStatus.lastBackupIso
+            ? `Last backup was ${bStatus.daysSinceBackup}d ago (${bStatus.lastBackupIso}). Export JSON in Automations.`
+            : 'No JSON backup exported yet. Export 1-click snapshot from Automations Center.',
+          targetSection: 'admin',
+        });
+      }
+    }
+
+    return [...extraItems, ...base];
+  }, [
+    data,
+    activeRole,
+    lastBackupIso,
+    automationConfig.adminEscalationEnabled,
+    automationConfig.escalationThresholdMinutes,
+    automationConfig.campaignBudgetPacingAlerts,
+    automationConfig.budgetAlertThresholdPct,
+    automationConfig.lowRoasWatchdogEnabled,
+    automationConfig.minRoasThreshold,
+    automationConfig.scheduledBackupReminderEnabled,
+    automationConfig.backupReminderIntervalDays,
+  ]);
 
   // Upgraded Universal Command Palette (All 14 ERP Collections + Tools with Smart Ranking)
   const appLabelsMap = useMemo(() => {
@@ -3427,20 +4284,35 @@ export default function App() {
             </button>
           )}
 
-          {canManageTeam && (
+          {canOpenAdminPanel && (
             <button
               type="button"
-              onClick={() => navigateTo('admin')}
+              onClick={() => {
+                setAdminInitialTab(canEditAccess ? 'access' : 'automations');
+                navigateTo('admin');
+              }}
               aria-label="Open Admin Panel"
-              title="Desi Muchads Admin Panel"
+              title={
+                canEditAccess
+                  ? adminSession?.token
+                    ? 'Desi Muchads Admin Panel (Unlocked)'
+                    : 'Desi Muchads Admin Panel (Password Protected)'
+                  : adminSession?.token
+                    ? 'Admin Panel — Automations & Alerts (Unlocked)'
+                    : 'Admin Panel — Password Protected'
+              }
               className={`hidden sm:inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-extrabold transition whitespace-nowrap ${
                 activeNav === 'admin'
                   ? 'border-[#14121E] bg-[#D7FF40] text-[#14121E]'
                   : 'border-white/25 bg-white/10 text-[#D7FF40] hover:bg-white/20'
               }`}
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Admin</span>
+              {adminSession?.token ? (
+                <ShieldCheck className="w-3.5 h-3.5" />
+              ) : (
+                <Lock className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden lg:inline">{canEditAccess ? 'Admin' : 'Ops & Auto'}</span>
               {badgeCounts.adminFollowUpsDue > 0 && (
                 <span className="rounded bg-[#E11D48] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-white">
                   {badgeCounts.adminFollowUpsDue}
@@ -3678,10 +4550,10 @@ export default function App() {
                 {WORKSPACE_ROLES.find((r) => r.value === activeRole)?.label ?? activeRole}
               </strong>
               {activeRole === 'creative_media'
-                ? ' — Agency internal costs & margin rates are masked.'
+                ? ' — Employee view: Lead Datasheet, Call Reminders, Tasks & Sales Competition (margins & Admin hidden).'
                 : activeRole === 'client_viewer'
-                  ? ' — Scoped to Client Portal & Revision approvals.'
-                  : ' — Client account operations mode.'}
+                  ? ' — Client view: Branded Client Portal, Deliverable Approvals & Helpdesk only.'
+                  : ' — Manager view: Operations, CRM, Finance & Automations (Admin Access editing is locked to Owner only).'}
             </span>
           </div>
           <button
@@ -3722,9 +4594,18 @@ export default function App() {
           onChangeMrrGoal={handleChangeMrrGoal}
           activeRole={activeRole}
           allowedSections={allowedSections}
-          canOpenAdmin={canManageTeam}
-          onOpenApp={navigateTo}
+          canOpenAdmin={canOpenAdminPanel}
+          onOpenApp={(sec) => {
+            if (sec === 'admin') {
+              setAdminInitialTab(canEditAccess ? 'access' : 'automations');
+            }
+            navigateTo(sec);
+          }}
           onOpenCrmTab={openCrmTab}
+          onOpenAutomations={() => {
+            setAdminInitialTab('automations');
+            navigateTo('admin');
+          }}
           onJumpToRecord={handleJumpToRecord}
         />
       ) : (
@@ -3870,6 +4751,10 @@ export default function App() {
                   invoices={data.invoices}
                   tickets={data.tickets}
                   chatterLogs={data.chatterLogs}
+                  agencyName={data.profile.agencyName}
+                  automationConfig={automationConfig}
+                  repPool={activeRepPool}
+                  onLogCallClick={handleLogCallClick}
                   initialSubTab={crmSubTab}
                   onCreateClient={handleCreateClient}
                   onUpdateClient={handleUpdateClient}
@@ -4103,7 +4988,7 @@ export default function App() {
                 />
               )}
 
-              {activeNav === 'admin' && canManageTeam && (
+              {activeNav === 'admin' && canOpenAdminPanel && (
                 <AdminPanelView
                   ownerId={ownerId}
                   agencyName={data.profile.agencyName}
@@ -4114,6 +4999,15 @@ export default function App() {
                   adminSession={adminSession}
                   workspaceRoles={data.workspaceRoles}
                   clients={data.clients}
+                  deals={data.deals}
+                  invoices={data.invoices}
+                  recurringExpenses={data.recurringExpenses}
+                  tasks={data.tasks}
+                  campaigns={data.campaigns}
+                  tickets={data.tickets}
+                  leaveRequests={data.leaveRequests}
+                  repPool={activeRepPool}
+                  lastBackupIso={lastBackupIso}
                   leadContacts={data.leadContacts ?? []}
                   employeeProfiles={data.employeeProfiles ?? []}
                   salesPerformance={data.salesPerformance ?? []}
@@ -4123,6 +5017,23 @@ export default function App() {
                   isOnline={isOnline}
                   localPendingCount={localPendingCount}
                   syncingLocal={syncingLocal}
+                  canEditAccess={canEditAccess}
+                  initialTab={adminInitialTab}
+                  automationConfig={automationConfig}
+                  automationLogs={automationLogs}
+                  onUpdateAutomationConfig={handleUpdateAutomationConfig}
+                  onRunMonthlyRetainers={handleRunMonthlyRetainers}
+                  onRunOverdueInvoiceReminders={handleRunOverdueInvoiceReminders}
+                  onRunDueRecurringExpenses={handleRunDueRecurringExpenses}
+                  onRunAllDueAutomations={handleRunAllDueAutomations}
+                  onCreateReminderForDeal={handleCreateReminderForDeal}
+                  onCreateReminderForAlert={handleCreateReminderForAlert}
+                  onCreateScopeCreepQuote={handleCreateScopeCreepQuote}
+                  onNudgeStuckDeliverable={handleNudgeStuckDeliverable}
+                  onCreateCampaignOptTask={handleCreateCampaignOptTask}
+                  onRunUntouchedLeadReassign={handleRunUntouchedLeadReassign}
+                  onExportBackupNow={handleExportBackupNow}
+                  onLogCallClick={handleLogCallClick}
                   onCreateRole={(role) =>
                     handleCreateWorkspaceRole({
                       name: role.name,
@@ -4151,7 +5062,14 @@ export default function App() {
                   }
                   onSyncLocalToCloud={handleSyncLocalToCloud}
                   onRevokeAllAdminSessions={handleRevokeAllAdminSessions}
+                  onLockAdminPanel={handleLockAdminPanel}
                   onLockAndSignOut={handleSignOut}
+                  onAdminUnlocked={handleAdminUnlocked}
+                  onSessionExpired={() => {
+                    setAdminSession(null);
+                    showToast('Admin Panel session expired. Enter your password to unlock.');
+                  }}
+                  onReturnHome={() => navigateTo('home')}
                   onNotify={(msg) => showToast(msg)}
                 />
               )}

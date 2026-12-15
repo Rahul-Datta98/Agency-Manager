@@ -8,6 +8,8 @@ import {
   CheckSquare,
   Cloud,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   LogOut,
@@ -24,15 +26,23 @@ import {
   Users,
   Wifi,
   WifiOff,
+  Zap,
 } from 'lucide-react';
 import type {
+  Campaign,
   Client,
   CurrencyCode,
+  Deal,
+  DeliverableTask,
   EmployeePdfDocument,
   EmployeeProfile,
   FollowUpReminder,
+  HelpdeskTicket,
+  Invoice,
   LeadContact,
+  LeaveRequest,
   NavSection,
+  RecurringExpense,
   SalesPerformanceRecord,
   WorkspaceRole,
   WorkspaceRoleType,
@@ -55,9 +65,19 @@ import {
 import { formatIsoDateLocal, formatNowTimeLocal } from '../utils/calendarUtils';
 import { evaluateFollowUpReminders } from '../utils/employeeAndReminders';
 import { formatRelativeActivityTime } from '../utils/liveActivity';
+import type {
+  AutomationConfig,
+  AutomationExecutionLog,
+  CampaignGuardrailAlert,
+  ClientRenewalHealthAlert,
+  ScopeCreepAlert,
+  StuckDeliverableAlert,
+} from '../utils/automationEngine';
 import { DESI_MUCHADS_LOGO, type AdminSessionInfo } from './LoginView';
+import { AdminPasswordGate } from './AdminPasswordGate';
 import { EmployeeDatabasePanel } from './EmployeeDatabasePanel';
 import { FollowUpRemindersPanel } from './FollowUpRemindersPanel';
+import { AutomationsCenterPanel } from './AutomationsCenterPanel';
 
 interface SecurityAuditResponse {
   adminUsername: string;
@@ -99,6 +119,32 @@ interface AdminPanelViewProps {
   isOnline?: boolean;
   localPendingCount: number;
   syncingLocal: boolean;
+  canEditAccess?: boolean;
+  initialTab?: 'access' | 'automations' | 'employees' | 'reminders';
+  deals?: Deal[];
+  invoices?: Invoice[];
+  recurringExpenses?: RecurringExpense[];
+  tasks?: DeliverableTask[];
+  campaigns?: Campaign[];
+  tickets?: HelpdeskTicket[];
+  leaveRequests?: LeaveRequest[];
+  repPool?: string[];
+  lastBackupIso?: string | null;
+  automationConfig?: AutomationConfig;
+  automationLogs?: AutomationExecutionLog[];
+  onUpdateAutomationConfig?: (patch: Partial<AutomationConfig>) => void;
+  onRunMonthlyRetainers?: () => Promise<number>;
+  onRunOverdueInvoiceReminders?: () => Promise<number>;
+  onRunDueRecurringExpenses?: () => Promise<number>;
+  onRunAllDueAutomations?: () => Promise<void>;
+  onCreateReminderForDeal?: (deal: Deal) => Promise<void>;
+  onCreateReminderForAlert?: (alert: ClientRenewalHealthAlert) => Promise<void>;
+  onCreateScopeCreepQuote?: (alert: ScopeCreepAlert) => Promise<void>;
+  onNudgeStuckDeliverable?: (alert: StuckDeliverableAlert) => Promise<void>;
+  onCreateCampaignOptTask?: (alert: CampaignGuardrailAlert) => Promise<void>;
+  onRunUntouchedLeadReassign?: () => Promise<number>;
+  onExportBackupNow?: () => void;
+  onLogCallClick?: (targetName: string) => void;
   onCreateRole: (role: WorkspaceRole) => void;
   onUpdateRole: (id: string, patch: Partial<WorkspaceRole>) => void;
   onDeleteRole: (id: string) => void;
@@ -123,7 +169,11 @@ interface AdminPanelViewProps {
   onForceRefresh?: () => Promise<void>;
   onSyncLocalToCloud: () => Promise<void>;
   onRevokeAllAdminSessions: () => Promise<void>;
+  onLockAdminPanel: () => Promise<void>;
   onLockAndSignOut: () => Promise<void>;
+  onAdminUnlocked: (session: AdminSessionInfo) => void;
+  onSessionExpired?: () => void;
+  onReturnHome: () => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -146,6 +196,32 @@ export function AdminPanelView({
   isOnline = true,
   localPendingCount,
   syncingLocal,
+  canEditAccess = false,
+  initialTab,
+  deals = [],
+  invoices = [],
+  recurringExpenses = [],
+  tasks = [],
+  campaigns = [],
+  tickets = [],
+  leaveRequests = [],
+  repPool = [],
+  lastBackupIso = null,
+  automationConfig,
+  automationLogs = [],
+  onUpdateAutomationConfig,
+  onRunMonthlyRetainers,
+  onRunOverdueInvoiceReminders,
+  onRunDueRecurringExpenses,
+  onRunAllDueAutomations,
+  onCreateReminderForDeal,
+  onCreateReminderForAlert,
+  onCreateScopeCreepQuote,
+  onNudgeStuckDeliverable,
+  onCreateCampaignOptTask,
+  onRunUntouchedLeadReassign,
+  onExportBackupNow,
+  onLogCallClick,
   onCreateRole,
   onUpdateRole,
   onDeleteRole,
@@ -163,10 +239,19 @@ export function AdminPanelView({
   onForceRefresh,
   onSyncLocalToCloud,
   onRevokeAllAdminSessions,
+  onLockAdminPanel,
   onLockAndSignOut,
+  onAdminUnlocked,
+  onSessionExpired,
+  onReturnHome,
   onNotify,
 }: AdminPanelViewProps) {
-  const [adminTab, setAdminTab] = useState<'access' | 'employees' | 'reminders'>('access');
+  const [adminTab, setAdminTab] = useState<'access' | 'automations' | 'employees' | 'reminders'>(
+    () => initialTab ?? (canEditAccess ? 'access' : 'automations'),
+  );
+  useEffect(() => {
+    if (initialTab) setAdminTab(initialTab);
+  }, [initialTab]);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<WorkspaceRoleType>('account_manager');
@@ -201,6 +286,16 @@ export function AdminPanelView({
   const [auditData, setAuditData] = useState<SecurityAuditResponse | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
   const [revokingAll, setRevokingAll] = useState(false);
+  const [lockingPanel, setLockingPanel] = useState(false);
+
+  // Change Admin Panel Password form state
+  const [currentAdminPassword, setCurrentAdminPassword] = useState('');
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [confirmNewAdminPassword, setConfirmNewAdminPassword] = useState('');
+  const [showChangePasswords, setShowChangePasswords] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [changePasswordError, setChangePasswordError] = useState<string | null>(null);
+  const [changePasswordSuccess, setChangePasswordSuccess] = useState<string | null>(null);
 
   const inviteUrl =
     typeof window !== 'undefined'
@@ -239,6 +334,10 @@ export function AdminPanelView({
       const res = await fetch('/api/auth/security-audit', {
         headers: { Authorization: `Bearer ${adminSession.token}` },
       });
+      if (res.status === 401) {
+        onSessionExpired?.();
+        return;
+      }
       if (res.ok) {
         const data = (await res.json()) as SecurityAuditResponse;
         setAuditData(data);
@@ -248,7 +347,7 @@ export function AdminPanelView({
     } finally {
       setAuditLoading(false);
     }
-  }, [adminSession?.token]);
+  }, [adminSession?.token, onSessionExpired]);
 
   useEffect(() => {
     void fetchAudit();
@@ -377,6 +476,84 @@ export function AdminPanelView({
     }
   };
 
+  const handleLockPanelClick = async () => {
+    setLockingPanel(true);
+    try {
+      await onLockAdminPanel();
+    } finally {
+      setLockingPanel(false);
+    }
+  };
+
+  const handleChangeAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminSession?.token) return;
+    setChangePasswordError(null);
+    setChangePasswordSuccess(null);
+
+    if (!currentAdminPassword) {
+      setChangePasswordError('Enter your current Admin password.');
+      return;
+    }
+    if (newAdminPassword.length < 8 || newAdminPassword.length > 128) {
+      setChangePasswordError('New Admin password must be between 8 and 128 characters.');
+      return;
+    }
+    if (newAdminPassword !== confirmNewAdminPassword) {
+      setChangePasswordError('New password and confirmation do not match.');
+      return;
+    }
+    if (newAdminPassword === currentAdminPassword) {
+      setChangePasswordError('New password must be different from your current password.');
+      return;
+    }
+
+    setChangingPassword(true);
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminSession.token}`,
+        },
+        body: JSON.stringify({
+          currentPassword: currentAdminPassword,
+          newPassword: newAdminPassword,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        token?: string;
+        expiresAt?: string;
+        username?: string;
+        error?: string;
+      };
+      if (res.status === 401 && data.error === 'Admin authentication required.') {
+        onSessionExpired?.();
+        return;
+      }
+      if (!res.ok || !data.token || !data.expiresAt || !data.username) {
+        setChangePasswordError(data.error || 'Could not update Admin Panel password.');
+        return;
+      }
+      onAdminUnlocked({
+        token: data.token,
+        expiresAt: data.expiresAt,
+        username: data.username,
+      });
+      setCurrentAdminPassword('');
+      setNewAdminPassword('');
+      setConfirmNewAdminPassword('');
+      setChangePasswordSuccess(
+        'Admin Panel password updated. Earlier sessions have been invalidated.',
+      );
+      onNotify?.('Admin Panel password updated successfully.');
+    } catch {
+      setChangePasswordError('Network error while updating Admin password.');
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
   const syncBadgeLabel = !isOnline
     ? 'Offline (Queued)'
     : !isFirebaseAuthenticated
@@ -390,6 +567,19 @@ export function AdminPanelView({
             : syncState === 'offline_cached'
               ? 'Offline Cache Mode'
               : 'Sync Attention Needed';
+
+  if (!adminSession?.token) {
+    return (
+      <AdminPasswordGate
+        agencyName={agencyName}
+        onUnlocked={(session) => {
+          onAdminUnlocked(session);
+          onNotify?.('Admin Panel unlocked.');
+        }}
+        onReturnHome={onReturnHome}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -444,11 +634,20 @@ export function AdminPanelView({
             )}
             <button
               type="button"
+              disabled={lockingPanel}
+              onClick={() => void handleLockPanelClick()}
+              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#FBBF24] bg-[#FEF3C7] px-3.5 py-2 text-xs font-extrabold text-[#14121E] hover:brightness-95 transition disabled:opacity-60"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              {lockingPanel ? 'Locking...' : 'Lock Admin Panel'}
+            </button>
+            <button
+              type="button"
               onClick={() => void onLockAndSignOut()}
               className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white/25 bg-white/10 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-[#E11D48] hover:border-[#E11D48] transition"
             >
               <LogOut className="w-3.5 h-3.5" />
-              Lock &amp; Sign Out
+              Sign Out
             </button>
           </div>
         </div>
@@ -542,7 +741,7 @@ export function AdminPanelView({
         </div>
       ) : null}
 
-      {/* Admin Panel Sub-Navigation: Access & Sync | Employee Database (PDF) | Follow-Up Alerts */}
+      {/* Admin Panel Sub-Navigation: Access & Sync | Automations | Employee Database (PDF) | Follow-Up Alerts */}
       <div className="studio-card-sm p-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex flex-wrap items-center gap-1.5">
           <button
@@ -554,8 +753,25 @@ export function AdminPanelView({
                 : 'border-transparent bg-transparent text-[#14121E] hover:bg-[#F5F2EB]'
             }`}
           >
-            <Shield className="w-3.5 h-3.5" />
+            {canEditAccess ? <Shield className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
             Access &amp; Live Sync ({workspaceRoles.length})
+            {!canEditAccess && (
+              <span className="rounded bg-[#FEF3C7] border border-[#14121E] px-1.5 py-0.5 text-[9px] font-extrabold text-[#92400E]">
+                OWNER ONLY
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminTab('automations')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border-2 px-3.5 py-2 text-xs font-extrabold transition ${
+              adminTab === 'automations'
+                ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40] shadow-[2px_2px_0_#14121E]'
+                : 'border-transparent bg-transparent text-[#14121E] hover:bg-[#F5F2EB]'
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5" />
+            Automations (8)
           </button>
           <button
             type="button"
@@ -597,13 +813,53 @@ export function AdminPanelView({
         </div>
 
         <span className="text-[11px] font-bold text-[#5B586B] px-2">
-          {adminTab === 'employees'
-            ? 'Private personal info & PDF vault (Admin-only) + shared Sales Performance Data'
-            : adminTab === 'reminders'
-              ? 'Timed calling reminders with client remarks for Owners & Admins'
-              : 'Live Firebase RBAC & server security controls'}
+          {adminTab === 'automations'
+            ? 'All 8 live automation workflows (1–5 + 6, 7, 10), batch runners & Owner Digest'
+            : adminTab === 'employees'
+              ? 'Private personal info & PDF vault (Admin-only) + shared Sales Performance Data'
+              : adminTab === 'reminders'
+                ? 'Timed calling reminders with client remarks for Owners & Admins'
+                : canEditAccess
+                  ? 'Owner-only live Firebase RBAC & server security controls'
+                  : 'Read-only view — only the Owner can edit Admin Access'}
         </span>
       </div>
+
+      {adminTab === 'automations' && automationConfig && onUpdateAutomationConfig && (
+        <AutomationsCenterPanel
+          config={automationConfig}
+          onUpdateConfig={onUpdateAutomationConfig}
+          currency={currency}
+          agencyName={agencyName}
+          canEditAutomations
+          clients={clients}
+          deals={deals}
+          invoices={invoices}
+          recurringExpenses={recurringExpenses}
+          leadContacts={leadContacts}
+          followUpReminders={followUpReminders}
+          salesPerformance={salesPerformance}
+          tasks={tasks}
+          campaigns={campaigns}
+          tickets={tickets}
+          leaveRequests={leaveRequests}
+          repPool={repPool}
+          lastBackupIso={lastBackupIso}
+          automationLogs={automationLogs}
+          onRunMonthlyRetainers={onRunMonthlyRetainers ?? (async () => 0)}
+          onRunOverdueInvoiceReminders={onRunOverdueInvoiceReminders ?? (async () => 0)}
+          onRunDueRecurringExpenses={onRunDueRecurringExpenses ?? (async () => 0)}
+          onRunAllDueAutomations={onRunAllDueAutomations ?? (async () => undefined)}
+          onCreateReminderForDeal={onCreateReminderForDeal}
+          onCreateReminderForAlert={onCreateReminderForAlert}
+          onCreateScopeCreepQuote={onCreateScopeCreepQuote}
+          onNudgeStuckDeliverable={onNudgeStuckDeliverable}
+          onCreateCampaignOptTask={onCreateCampaignOptTask}
+          onRunUntouchedLeadReassign={onRunUntouchedLeadReassign}
+          onExportBackupNow={onExportBackupNow}
+          onNotify={onNotify}
+        />
+      )}
 
       {adminTab === 'employees' && (
         <EmployeeDatabasePanel
@@ -626,10 +882,13 @@ export function AdminPanelView({
       {adminTab === 'reminders' && (
         <FollowUpRemindersPanel
           ownerId={ownerId}
+          agencyName={agencyName}
           currentUserName={currentUserName}
           reminders={followUpReminders}
           leadContacts={leadContacts}
           clients={clients}
+          automationConfig={automationConfig}
+          onLogCallClick={onLogCallClick}
           adminMode
           onCreateReminder={onCreateFollowUpReminder}
           onUpdateReminder={onUpdateFollowUpReminder}
@@ -641,6 +900,22 @@ export function AdminPanelView({
       {/* Section 1: Grant User Email & Section-Level Access */}
       {adminTab === 'access' && (
       <div className="space-y-6">
+        {!canEditAccess && (
+          <div
+            role="status"
+            className="rounded-2xl border-2 border-[#14121E] bg-[#FEF3C7] p-4 flex items-start gap-3 shadow-[4px_4px_0_#14121E]"
+          >
+            <Lock className="w-5 h-5 text-[#92400E] shrink-0 mt-0.5" />
+            <div>
+              <div className="font-display text-sm font-extrabold text-[#14121E]">
+                Owner-Only Access Control Lock
+              </div>
+              <p className="text-xs text-[#78350F] mt-0.5">
+                Only the <strong>Owner</strong> role can edit Admin Access, invite new users, change roles, modify allowed sections, or revoke permissions. You can review the team directory below in read-only mode.
+              </p>
+            </div>
+          </div>
+        )}
       <div className="studio-card p-5 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
@@ -660,6 +935,7 @@ export function AdminPanelView({
           </span>
         </div>
 
+        {canEditAccess && (
         <form
           onSubmit={handleGrantUser}
           className="rounded-2xl border-2 border-[#14121E] bg-[#FFFDF8] p-4 space-y-4"
@@ -827,6 +1103,7 @@ export function AdminPanelView({
             </button>
           </div>
         </form>
+        )}
 
         {/* Filter & Search Bar for Authorized Team Members */}
         {workspaceRoles.length > 0 && (
@@ -933,36 +1210,44 @@ export function AdminPanelView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setExpandedUserId(isExpanded ? null : member.id)}
-                        className={`rounded-xl border-2 border-[#14121E] px-3 py-1.5 text-xs font-extrabold transition ${
-                          isExpanded
-                            ? 'bg-[#14121E] text-[#D7FF40]'
-                            : 'bg-[#F5F2EB] text-[#14121E] hover:bg-[#D7FF40]'
-                        }`}
-                      >
-                        {isExpanded ? 'Hide Access' : 'Edit Access'}
-                      </button>
+                      {canEditAccess && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedUserId(isExpanded ? null : member.id)}
+                          className={`rounded-xl border-2 border-[#14121E] px-3 py-1.5 text-xs font-extrabold transition ${
+                            isExpanded
+                              ? 'bg-[#14121E] text-[#D7FF40]'
+                              : 'bg-[#F5F2EB] text-[#14121E] hover:bg-[#D7FF40]'
+                          }`}
+                        >
+                          {isExpanded ? 'Hide Access' : 'Edit Access'}
+                        </button>
+                      )}
 
-                      <select
-                        aria-label={`Role for ${member.name}`}
-                        value={member.role}
-                        onChange={(e) => {
-                          const nextRole = e.target.value as WorkspaceRoleType;
-                          onUpdateRole(member.id, {
-                            role: nextRole,
-                            allowedSections: getDefaultSectionsForRole(nextRole),
-                          });
-                        }}
-                        className="studio-input !w-auto !py-1.5 !px-2.5 text-xs font-bold"
-                      >
-                        {WORKSPACE_ROLES.map((r) => (
-                          <option key={r.value} value={r.value}>
-                            {r.label}
-                          </option>
-                        ))}
-                      </select>
+                      {canEditAccess ? (
+                        <select
+                          aria-label={`Role for ${member.name}`}
+                          value={member.role}
+                          onChange={(e) => {
+                            const nextRole = e.target.value as WorkspaceRoleType;
+                            onUpdateRole(member.id, {
+                              role: nextRole,
+                              allowedSections: getDefaultSectionsForRole(nextRole),
+                            });
+                          }}
+                          className="studio-input !w-auto !py-1.5 !px-2.5 text-xs font-bold"
+                        >
+                          {WORKSPACE_ROLES.map((r) => (
+                            <option key={r.value} value={r.value}>
+                              {r.label}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="rounded-lg border-2 border-[#14121E] bg-[#F5F2EB] px-2.5 py-1 text-xs font-extrabold text-[#14121E]">
+                          {roleLabel}
+                        </span>
+                      )}
 
                       <button
                         type="button"
@@ -999,56 +1284,60 @@ export function AdminPanelView({
                         Email
                       </a>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateRole(member.id, {
-                            status: member.status === 'revoked' ? 'active' : 'revoked',
-                          })
-                        }
-                        className={`rounded-xl border-2 border-[#14121E] px-2.5 py-1.5 text-xs font-extrabold transition ${
-                          member.status === 'revoked'
-                            ? 'bg-[#CCFBF1] text-[#0F766E] hover:brightness-95'
-                            : 'bg-white text-[#9F1239] hover:bg-[#FFE4E6]'
-                        }`}
-                      >
-                        {member.status === 'revoked' ? 'Reactivate' : 'Revoke'}
-                      </button>
-
-                      {isConfirmingDelete ? (
-                        <div className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-2 py-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onDeleteRole(member.id);
-                              setConfirmDeleteId(null);
-                            }}
-                            className="rounded-lg border border-[#14121E] bg-[#E11D48] px-2 py-0.5 text-[11px] font-extrabold text-white"
-                          >
-                            Remove
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="rounded-lg border border-[#14121E] bg-white px-2 py-0.5 text-[11px] font-bold text-[#14121E]"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
+                      {canEditAccess && (
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteId(member.id)}
-                          aria-label={`Remove ${member.name}`}
-                          className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[#FFE4E6] hover:text-[#9F1239]"
+                          onClick={() =>
+                            onUpdateRole(member.id, {
+                              status: member.status === 'revoked' ? 'active' : 'revoked',
+                            })
+                          }
+                          className={`rounded-xl border-2 border-[#14121E] px-2.5 py-1.5 text-xs font-extrabold transition ${
+                            member.status === 'revoked'
+                              ? 'bg-[#CCFBF1] text-[#0F766E] hover:brightness-95'
+                              : 'bg-white text-[#9F1239] hover:bg-[#FFE4E6]'
+                          }`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          {member.status === 'revoked' ? 'Reactivate' : 'Revoke'}
                         </button>
+                      )}
+
+                      {canEditAccess && (
+                        isConfirmingDelete ? (
+                          <div className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-2 py-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteRole(member.id);
+                                setConfirmDeleteId(null);
+                              }}
+                              className="rounded-lg border border-[#14121E] bg-[#E11D48] px-2 py-0.5 text-[11px] font-extrabold text-white"
+                            >
+                              Remove
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded-lg border border-[#14121E] bg-white px-2 py-0.5 text-[11px] font-bold text-[#14121E]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(member.id)}
+                            aria-label={`Remove ${member.name}`}
+                            className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[#FFE4E6] hover:text-[#9F1239]"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )
                       )}
                     </div>
                   </div>
 
-                  {isExpanded && (
+                  {isExpanded && canEditAccess && (
                     <div className="border-t-2 border-[#14121E] bg-[#FAF7F0] p-4 space-y-4">
                       <div className="space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1147,7 +1436,9 @@ export function AdminPanelView({
           </div>
         ) : (
           <div className="rounded-xl border-2 border-dashed border-[#14121E]/25 bg-[#F5F2EB]/60 p-5 text-center text-xs text-[#5B586B]">
-            No team emails configured yet. Add your first team member above and choose their exact allowed sections.
+            {canEditAccess
+              ? 'No team emails configured yet. Add your first team member above and choose their exact allowed sections.'
+              : 'No team emails configured yet. Only the Workspace Owner can invite team members and edit Admin Access.'}
           </div>
         )}
       </div>
@@ -1165,7 +1456,7 @@ export function AdminPanelView({
             </h2>
           </div>
 
-          {adminSession && (
+          {adminSession && canEditAccess && (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -1241,6 +1532,131 @@ export function AdminPanelView({
             </div>
           </div>
         </div>
+
+        {/* Change Admin Panel Password Card (Owner Only) */}
+        {canEditAccess && (
+          <div className="rounded-2xl border-2 border-[#14121E] bg-[#F5F2EB] p-4 sm:p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#6D28D9]">
+                  <KeyRound className="w-3.5 h-3.5" />
+                  Admin Panel Password Management
+                </div>
+                <h3 className="font-display text-base font-extrabold text-[#14121E]">
+                  Change Admin Panel Password
+                </h3>
+              </div>
+              {!auditData?.configuredViaEnv && (
+                <button
+                  type="button"
+                  onClick={() => setShowChangePasswords((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
+                >
+                  {showChangePasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  {showChangePasswords ? 'Hide Passwords' : 'Show Passwords'}
+                </button>
+              )}
+            </div>
+
+            {auditData?.configuredViaEnv ? (
+              <div className="rounded-xl border-2 border-[#14121E] bg-white px-3.5 py-3 text-xs text-[#5B586B]">
+                The Admin Panel password is controlled by the server{' '}
+                <code className="font-mono font-bold text-[#14121E]">ADMIN_PASSWORD</code> secret.
+                To set or change it, open <strong>Settings → Secrets</strong>, update{' '}
+                <code className="font-mono font-bold text-[#14121E]">ADMIN_PASSWORD</code>, and
+                refresh the app.
+              </div>
+            ) : (
+              <form onSubmit={handleChangeAdminPassword} className="space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label
+                      htmlFor="admin-current-password"
+                      className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-1"
+                    >
+                      Current Password
+                    </label>
+                    <input
+                      id="admin-current-password"
+                      type={showChangePasswords ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={currentAdminPassword}
+                      onChange={(e) => setCurrentAdminPassword(e.target.value)}
+                      placeholder="Current Admin password"
+                      className="w-full rounded-xl border-2 border-[#14121E] bg-white px-3 py-2 text-xs font-bold text-[#14121E]"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="admin-new-password"
+                      className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-1"
+                    >
+                      New Password (min 8 chars)
+                    </label>
+                    <input
+                      id="admin-new-password"
+                      type={showChangePasswords ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={newAdminPassword}
+                      onChange={(e) => setNewAdminPassword(e.target.value)}
+                      placeholder="New strong password"
+                      className="w-full rounded-xl border-2 border-[#14121E] bg-white px-3 py-2 text-xs font-bold text-[#14121E]"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="admin-confirm-new-password"
+                      className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-1"
+                    >
+                      Confirm New Password
+                    </label>
+                    <input
+                      id="admin-confirm-new-password"
+                      type={showChangePasswords ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={confirmNewAdminPassword}
+                      onChange={(e) => setConfirmNewAdminPassword(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full rounded-xl border-2 border-[#14121E] bg-white px-3 py-2 text-xs font-bold text-[#14121E]"
+                      required
+                    />
+                  </div>
+                </div>
+
+                {changePasswordError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border-2 border-[#E11D48] bg-[#FFE4E6] px-3 py-2 text-xs font-bold text-[#9F1239]"
+                  >
+                    {changePasswordError}
+                  </div>
+                )}
+
+                {changePasswordSuccess && (
+                  <div className="rounded-xl border-2 border-[#0F766E] bg-[#CCFBF1] px-3 py-2 text-xs font-bold text-[#0F766E]">
+                    {changePasswordSuccess}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#5B586B]">
+                    Updating the password automatically invalidates older Admin Panel sessions.
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={changingPassword}
+                    className="studio-btn-primary px-4 py-2 text-xs disabled:opacity-60"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    {changingPassword ? 'Updating...' : 'Update Admin Password'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
 
         {auditData && auditData.events.length > 0 && (
           <div className="rounded-xl border-2 border-[#14121E] overflow-hidden bg-white">

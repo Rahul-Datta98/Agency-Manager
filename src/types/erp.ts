@@ -703,23 +703,23 @@ export interface MediaPlanRow {
 export const WORKSPACE_ROLES: { value: WorkspaceRoleType; label: string; desc: string }[] = [
   {
     value: 'owner',
-    label: 'Owner / Executive',
-    desc: 'Full ERP access including agency margins, payroll costs, RBAC, and billing.',
+    label: 'Owner',
+    desc: 'Full ERP control — the ONLY role allowed to edit Admin Access, invite members, and manage margins & billing.',
   },
   {
     value: 'account_manager',
-    label: 'Account Manager',
-    desc: 'Client accounts, CRM, Sales Quotes, Campaigns, Projects, and Client Portal.',
+    label: 'Manager',
+    desc: 'Operations, CRM, Lead Datasheet, Sales, Projects, Finance & Automations (Admin Access is read-only).',
   },
   {
     value: 'creative_media',
-    label: 'Creative & Media Pod',
-    desc: 'Campaigns, Ad Library, Deliverables, Timesheets & AI Briefs (agency margins hidden).',
+    label: 'Employee',
+    desc: 'Lead Datasheet calling, Follow-Up Reminders, Deliverables, Calendar, Timesheets & My Sales Performance.',
   },
   {
     value: 'client_viewer',
-    label: 'Client Portal Viewer',
-    desc: 'Read-only branded Client Portal scoped to assigned client account.',
+    label: 'Client',
+    desc: 'Branded Client Portal, Deliverable Approvals & Helpdesk scoped to assigned client account only.',
   },
 ];
 

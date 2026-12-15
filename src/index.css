@@ -63,11 +63,11 @@
   body {
     overflow-x: clip;
     -webkit-tap-highlight-color: transparent;
+    background-color: var(--studio-canvas);
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: var(--studio-canvas);
     color: var(--studio-ink);
   }
 

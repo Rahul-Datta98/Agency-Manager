@@ -580,6 +580,7 @@ export function SettingsView({
   }, [profile]);
 
   const effectiveOwnerId = activeWorkspaceOwnerId || ownerId;
+  const canEditAccess = canManageTeam && activeRole === 'owner';
   const activeExternalWorkspaces = useMemo(
     () =>
       sharedWorkspaces.filter(
@@ -870,8 +871,18 @@ export function SettingsView({
           </div>
         )}
 
-        {/* Invite Form (Workspace Owners) */}
-        {canManageTeam && onCreateWorkspaceRole && (
+        {/* Owner-Only Lock Notice for non-Owner views */}
+        {!canEditAccess && (
+          <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-3 flex items-center gap-2.5 text-xs font-bold text-[#14121E]">
+            <Shield className="w-4 h-4 text-[#6D3BFF] shrink-0" />
+            <span>
+              Owner-Only Access Control: Only the <strong>Owner</strong> can add/remove members, edit roles, or change section permissions.
+            </span>
+          </div>
+        )}
+
+        {/* Invite Form (Owner Only) */}
+        {canEditAccess && onCreateWorkspaceRole && (
           <form
             onSubmit={handleInviteTeammate}
             className="rounded-xl border-2 border-[#14121E] bg-[#FFFBF4] p-3.5 space-y-3"
@@ -990,7 +1001,7 @@ export function SettingsView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {canManageTeam && onUpdateWorkspaceRole && (
+                      {canEditAccess && onUpdateWorkspaceRole && (
                         <button
                           type="button"
                           onClick={() =>
@@ -1006,7 +1017,7 @@ export function SettingsView({
                         </button>
                       )}
 
-                      {canManageTeam && onUpdateWorkspaceRole ? (
+                      {canEditAccess && onUpdateWorkspaceRole ? (
                         <select
                           aria-label={`Role for ${member.name}`}
                           value={member.role}
@@ -1064,7 +1075,7 @@ export function SettingsView({
                         Email
                       </a>
 
-                      {canManageTeam && onUpdateWorkspaceRole && (
+                      {canEditAccess && onUpdateWorkspaceRole && (
                         <button
                           type="button"
                           onClick={() =>
@@ -1078,7 +1089,7 @@ export function SettingsView({
                         </button>
                       )}
 
-                      {canManageTeam && onDeleteWorkspaceRole && (
+                      {canEditAccess && onDeleteWorkspaceRole && (
                         isConfirmingRemove ? (
                           <div className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#FFE4E6] px-2 py-1">
                             <button
@@ -1113,7 +1124,7 @@ export function SettingsView({
                     </div>
                   </div>
 
-                  {isExpanded && canManageTeam && onUpdateWorkspaceRole && (
+                  {isExpanded && canEditAccess && onUpdateWorkspaceRole && (
                     <div className="border-t-2 border-[#14121E]/15 bg-[#FAF7F0] p-3.5 space-y-3">
                       <div className="space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">

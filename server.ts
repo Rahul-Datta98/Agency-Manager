@@ -12,6 +12,7 @@ import {
 import {
   checkGeneralApiRateLimit,
   getSecurityHeaders,
+  handleAdminChangePassword,
   handleAdminLogin,
   handleAdminLogout,
   handleAdminSetup,
@@ -106,6 +107,15 @@ async function startServer() {
   app.post('/api/auth/revoke-all', (req, res) => {
     const result = handleRevokeAllSessions(
       req.headers.authorization,
+      req.ip || req.socket.remoteAddress || 'unknown',
+    );
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/auth/change-password', (req, res) => {
+    const result = handleAdminChangePassword(
+      req.headers.authorization,
+      req.body,
       req.ip || req.socket.remoteAddress || 'unknown',
     );
     res.status(result.status).json(result.body);

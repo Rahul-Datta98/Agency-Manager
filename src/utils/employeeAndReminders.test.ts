@@ -6,6 +6,8 @@ import {
   evaluateFollowUpReminders,
   extractPdfTextPreviewAndHints,
   filterVisibleEmployeeProfiles,
+  formatDisplayTime12h,
+  validateDueDateTime,
   validateEmployeePdfUpload,
 } from './employeeAndReminders';
 import type {
@@ -282,14 +284,52 @@ describe('evaluateFollowUpReminders & computeSnoozedFollowUp', () => {
     assert.equal(res.items[2].urgency, 'completed');
   });
 
-  it('computes 1h and tomorrow_11am snooze targets cleanly', () => {
+  it('computes 15m, 30m, 1h, 2h, today_4pm, and tomorrow_11am reschedule targets cleanly', () => {
     const base = new Date(2026, 11, 15, 14, 15, 0);
+    const plus15m = computeSnoozedFollowUp('15m', base);
+    assert.equal(plus15m.followUpDate, '2026-12-15');
+    assert.equal(plus15m.followUpTime, '14:30');
+
+    const plus30m = computeSnoozedFollowUp('30m', base);
+    assert.equal(plus30m.followUpDate, '2026-12-15');
+    assert.equal(plus30m.followUpTime, '14:45');
+
     const plus1h = computeSnoozedFollowUp('1h', base);
     assert.equal(plus1h.followUpDate, '2026-12-15');
     assert.equal(plus1h.followUpTime, '15:15');
 
+    const plus2h = computeSnoozedFollowUp('2h', base);
+    assert.equal(plus2h.followUpDate, '2026-12-15');
+    assert.equal(plus2h.followUpTime, '16:15');
+
+    const today4 = computeSnoozedFollowUp('today_4pm', base);
+    assert.equal(today4.followUpDate, '2026-12-15');
+    assert.equal(today4.followUpTime, '16:00');
+
+    // After 4 PM, today_4pm rolls over to tomorrow 4:00 PM
+    const eveningBase = new Date(2026, 11, 15, 17, 10, 0);
+    const next4 = computeSnoozedFollowUp('today_4pm', eveningBase);
+    assert.equal(next4.followUpDate, '2026-12-16');
+    assert.equal(next4.followUpTime, '16:00');
+
     const tomorrow = computeSnoozedFollowUp('tomorrow_11am', base);
     assert.equal(tomorrow.followUpDate, '2026-12-16');
     assert.equal(tomorrow.followUpTime, '11:00');
+  });
+
+  it('validates due date/time strictly and formats 12-hour display labels', () => {
+    assert.deepEqual(validateDueDateTime('2026-12-15', '9:05'), {
+      valid: true,
+      normalizedDate: '2026-12-15',
+      normalizedTime: '09:05',
+    });
+    assert.equal(validateDueDateTime('', '11:00').valid, false);
+    assert.equal(validateDueDateTime('2026-02-31', '11:00').valid, false);
+    assert.equal(validateDueDateTime('2026-12-15', '25:99').valid, false);
+
+    assert.equal(formatDisplayTime12h('00:05'), '12:05 AM');
+    assert.equal(formatDisplayTime12h('09:30'), '9:30 AM');
+    assert.equal(formatDisplayTime12h('12:00'), '12:00 PM');
+    assert.equal(formatDisplayTime12h('16:45'), '4:45 PM');
   });
 });

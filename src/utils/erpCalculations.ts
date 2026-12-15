@@ -966,11 +966,14 @@ export interface AgencyNotification {
     | 'Sales'
     | 'Calendar'
     | 'Lead Sheet'
-    | 'Follow-Up';
+    | 'Follow-Up'
+    | 'ESCALATED'
+    | 'AD GUARDRAIL'
+    | 'BACKUP DUE';
   title: string;
   detail: string;
   phone?: string;
-  targetSection: 'finance' | 'helpdesk' | 'hr' | 'sales' | 'calendar' | 'crm' | 'admin';
+  targetSection: 'finance' | 'helpdesk' | 'hr' | 'sales' | 'calendar' | 'crm' | 'admin' | 'campaigns';
   subTab?: 'sheet' | 'reminders' | 'pipeline';
 }
 
@@ -1301,7 +1304,7 @@ export function getDefaultSectionsForRole(role: WorkspaceRoleType): NavSection[]
     case 'account_manager':
       return ['copilot', 'calendar', 'overview', 'discuss', 'crm', 'sales', 'campaigns', 'deliverables', 'time', 'finance', 'hr', 'helpdesk', 'knowledge', 'portal'];
     case 'creative_media':
-      return ['copilot', 'calendar', 'discuss', 'campaigns', 'deliverables', 'time', 'hr', 'helpdesk', 'knowledge'];
+      return ['copilot', 'calendar', 'discuss', 'crm', 'campaigns', 'deliverables', 'time', 'hr', 'helpdesk', 'knowledge'];
     case 'client_viewer':
       return ['portal', 'deliverables', 'helpdesk'];
     default:

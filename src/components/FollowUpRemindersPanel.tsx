@@ -5,12 +5,15 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock,
+  Mail,
+  MessageCircle,
   MessageSquareQuote,
   Pencil,
   PhoneCall,
   Plus,
   RotateCcw,
   Search,
+  X,
 } from 'lucide-react';
 import type {
   Client,
@@ -24,8 +27,17 @@ import { generateSafeId, sanitizeText } from '../utils/erpCalculations';
 import {
   computeSnoozedFollowUp,
   evaluateFollowUpReminders,
+  formatDisplayTime12h,
+  validateDueDateTime,
+  type DueTimePresetMode,
   type ReminderUrgency,
 } from '../utils/employeeAndReminders';
+import {
+  buildReminderEmailUrl,
+  buildReminderWhatsAppUrl,
+  computeEscalatedReminders,
+  type AutomationConfig,
+} from '../utils/automationEngine';
 import { buildSafeTelHref } from '../utils/leadSheetUtils';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { Modal } from './Modal';
@@ -40,10 +52,13 @@ export interface FollowUpReminderPrefill {
 
 interface FollowUpRemindersPanelProps {
   ownerId: string;
+  agencyName?: string;
   currentUserName: string;
   reminders: FollowUpReminder[];
   leadContacts: LeadContact[];
   clients: Client[];
+  automationConfig?: AutomationConfig;
+  onLogCallClick?: (targetName: string) => void;
   adminMode?: boolean;
   pendingPrefill?: FollowUpReminderPrefill | null;
   onConsumedPrefill?: () => void;
@@ -69,10 +84,13 @@ const PRIORITY_BADGE: Record<FollowUpPriority, string> = {
 
 export function FollowUpRemindersPanel({
   ownerId,
+  agencyName = 'Desi Muchads',
   currentUserName,
   reminders,
   leadContacts,
   clients,
+  automationConfig,
+  onLogCallClick,
   adminMode = false,
   pendingPrefill = null,
   onConsumedPrefill,
@@ -84,6 +102,7 @@ export function FollowUpRemindersPanel({
   const now = new Date();
   const todayIso = formatIsoDateLocal(now);
   const nowTime = formatNowTimeLocal(now);
+  const [lastCalledReminder, setLastCalledReminder] = useState<FollowUpReminder | null>(null);
 
   const [filter, setFilter] = useState<'active' | 'overdue' | 'today' | 'upcoming' | 'completed'>(
     'active',
@@ -92,6 +111,22 @@ export function FollowUpRemindersPanel({
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<FollowUpReminder | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Inline Due Date & Time Editor state (per reminder card)
+  const [editingDueId, setEditingDueId] = useState<string | null>(null);
+  const [dueDateDraft, setDueDateDraft] = useState(todayIso);
+  const [dueTimeDraft, setDueTimeDraft] = useState('11:00');
+  const [dueTimeError, setDueTimeError] = useState<string | null>(null);
+  const [savingDueTime, setSavingDueTime] = useState(false);
+
+  const DUE_TIME_PRESETS: { mode: DueTimePresetMode; label: string }[] = [
+    { mode: '15m', label: '+15m' },
+    { mode: '30m', label: '+30m' },
+    { mode: '1h', label: '+1h' },
+    { mode: '2h', label: '+2h' },
+    { mode: 'today_4pm', label: 'Today 4 PM' },
+    { mode: 'tomorrow_11am', label: 'Tomorrow 11 AM' },
+  ];
 
   // Modal Form State
   const [leadId, setLeadId] = useState('');
@@ -131,6 +166,33 @@ export function FollowUpRemindersPanel({
     () => evaluateFollowUpReminders(reminders, todayIso, nowTime),
     [reminders, todayIso, nowTime],
   );
+
+  const escalatedById = useMemo(() => {
+    const map = new Map<string, number>();
+    if (automationConfig?.adminEscalationEnabled === false) return map;
+    const escalated = computeEscalatedReminders(
+      reminders,
+      todayIso,
+      nowTime,
+      automationConfig?.escalationThresholdMinutes ?? 30,
+    );
+    for (const item of escalated) {
+      map.set(item.reminder.id, item.overdueMinutes);
+    }
+    return map;
+  }, [reminders, todayIso, nowTime, automationConfig]);
+
+  const emailByReminderKey = useMemo(() => {
+    const leadEmailById = new Map<string, string>();
+    const clientEmailById = new Map<string, string>();
+    for (const l of leadContacts) {
+      if (l.email.trim()) leadEmailById.set(l.id, l.email.trim());
+    }
+    for (const c of clients) {
+      if (c.contactEmail.trim()) clientEmailById.set(c.id, c.contactEmail.trim());
+    }
+    return { leadEmailById, clientEmailById };
+  }, [leadContacts, clients]);
 
   const visibleItems = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -218,8 +280,9 @@ export function FollowUpRemindersPanel({
       setFormError('Enter the client or lead business name.');
       return;
     }
-    if (!followUpDate) {
-      setFormError('Select the next follow-up date.');
+    const dueCheck = validateDueDateTime(followUpDate, followUpTime || '11:00');
+    if (!dueCheck.valid) {
+      setFormError(dueCheck.error ?? 'Select a valid follow-up date and time.');
       return;
     }
 
@@ -229,8 +292,8 @@ export function FollowUpRemindersPanel({
       businessName: cleanBiz,
       contactName: sanitizeText(contactName, 100),
       phone: sanitizeText(phone, 40),
-      followUpDate: sanitizeText(followUpDate, 20),
-      followUpTime: sanitizeText(followUpTime, 10) || '11:00',
+      followUpDate: dueCheck.normalizedDate ?? sanitizeText(followUpDate, 20),
+      followUpTime: dueCheck.normalizedTime ?? (sanitizeText(followUpTime, 10) || '11:00'),
       clientRemarks: sanitizeText(clientRemarks, 1000),
       nextAction: sanitizeText(nextAction, 200) || 'Follow-up call',
       priority,
@@ -250,21 +313,66 @@ export function FollowUpRemindersPanel({
         ...payload,
       });
       onNotify?.(
-        `Scheduled call reminder for ${cleanBiz} on ${payload.followUpDate} at ${payload.followUpTime} (Admin notified).`,
+        `Scheduled call reminder for ${cleanBiz} on ${payload.followUpDate} at ${formatDisplayTime12h(payload.followUpTime)} (Admin notified).`,
       );
     }
     setModalOpen(false);
   };
 
-  const handleSnooze = async (rem: FollowUpReminder, mode: '1h' | 'tomorrow_11am') => {
+  const openInlineDueEditor = (rem: FollowUpReminder) => {
+    if (editingDueId === rem.id) {
+      setEditingDueId(null);
+      setDueTimeError(null);
+      return;
+    }
+    setEditingDueId(rem.id);
+    setDueDateDraft(rem.followUpDate || todayIso);
+    setDueTimeDraft(rem.followUpTime || '11:00');
+    setDueTimeError(null);
+  };
+
+  const handleApplyInlinePreset = (mode: DueTimePresetMode) => {
+    const next = computeSnoozedFollowUp(mode);
+    setDueDateDraft(next.followUpDate);
+    setDueTimeDraft(next.followUpTime);
+    setDueTimeError(null);
+  };
+
+  const handleSaveInlineDueTime = async (rem: FollowUpReminder) => {
+    setDueTimeError(null);
+    const check = validateDueDateTime(dueDateDraft, dueTimeDraft);
+    if (!check.valid || !check.normalizedDate || !check.normalizedTime) {
+      setDueTimeError(check.error ?? 'Enter a valid due date and time.');
+      return;
+    }
+    setSavingDueTime(true);
+    try {
+      await onUpdateReminder(rem.id, {
+        followUpDate: check.normalizedDate,
+        followUpTime: check.normalizedTime,
+        status: rem.status === 'completed' ? 'upcoming' : rem.status,
+      });
+      setEditingDueId(null);
+      onNotify?.(
+        `Updated due time for ${rem.businessName} to ${check.normalizedDate} at ${formatDisplayTime12h(check.normalizedTime)}.`,
+      );
+    } finally {
+      setSavingDueTime(false);
+    }
+  };
+
+  const handleSnooze = async (rem: FollowUpReminder, mode: DueTimePresetMode) => {
     const next = computeSnoozedFollowUp(mode);
     await onUpdateReminder(rem.id, {
       followUpDate: next.followUpDate,
       followUpTime: next.followUpTime,
       status: 'snoozed',
     });
+    if (editingDueId === rem.id) {
+      setEditingDueId(null);
+    }
     onNotify?.(
-      `Rescheduled ${rem.businessName} call to ${next.followUpDate} at ${next.followUpTime}.`,
+      `Rescheduled ${rem.businessName} call to ${next.followUpDate} at ${formatDisplayTime12h(next.followUpTime)}.`,
     );
   };
 
@@ -387,6 +495,57 @@ export function FollowUpRemindersPanel({
         </div>
       </div>
 
+      {/* Category 2: Post-Call Quick Log Prompt */}
+      {lastCalledReminder && (
+        <div
+          role="region"
+          aria-label="Post-call reminder summary prompt"
+          className="rounded-2xl border-2 border-[#14121E] bg-[#D7FF40] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[4px_4px_0_#14121E]"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <PhoneCall className="w-4 h-4 text-[#14121E] shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold text-[#14121E]">
+                Just called {lastCalledReminder.businessName}?
+              </div>
+              <p className="text-[11px] font-semibold text-[#14121E]/80">
+                Update what the client said, set the next due time, or mark this callback done.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                openEditModal(lastCalledReminder);
+                setLastCalledReminder(null);
+              }}
+              className="rounded-xl border-2 border-[#14121E] bg-[#14121E] px-3 py-1.5 text-xs font-extrabold text-[#D7FF40]"
+            >
+              Update Remarks &amp; Time
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void onUpdateReminder(lastCalledReminder.id, { status: 'completed' });
+                setLastCalledReminder(null);
+              }}
+              className="rounded-xl border-2 border-[#14121E] bg-white px-2.5 py-1.5 text-xs font-extrabold text-[#14121E]"
+            >
+              Mark Done
+            </button>
+            <button
+              type="button"
+              onClick={() => setLastCalledReminder(null)}
+              aria-label="Dismiss reminder post-call prompt"
+              className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Reminder Cards */}
       {visibleItems.length === 0 ? (
         <div className="studio-card p-10 text-center space-y-3">
@@ -408,6 +567,18 @@ export function FollowUpRemindersPanel({
             const telHref = buildSafeTelHref(rem.phone);
             const badge = URGENCY_BADGE[urgency];
             const isCompleted = rem.status === 'completed';
+            const escalatedMinutes = escalatedById.get(rem.id);
+            const showTemplates = automationConfig?.whatsappEmailTemplatesEnabled !== false;
+            const waTemplateUrl = showTemplates
+              ? buildReminderWhatsAppUrl(rem, agencyName)
+              : null;
+            const contactEmail =
+              (rem.leadId && emailByReminderKey.leadEmailById.get(rem.leadId)) ||
+              (rem.clientId && emailByReminderKey.clientEmailById.get(rem.clientId)) ||
+              '';
+            const emailTemplateUrl = showTemplates
+              ? buildReminderEmailUrl(rem, agencyName, contactEmail)
+              : null;
 
             return (
               <div
@@ -426,6 +597,11 @@ export function FollowUpRemindersPanel({
                         >
                           {badge.label}
                         </span>
+                        {escalatedMinutes !== undefined && (
+                          <span className="rounded-md border border-[#14121E] bg-[#E11D48] px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">
+                            ESCALATED · {escalatedMinutes >= 60 ? `${Math.floor(escalatedMinutes / 60)}h` : `${escalatedMinutes}m`} OVERDUE
+                          </span>
+                        )}
                         <span
                           className={`rounded-md border px-2 py-0.5 text-[10px] font-extrabold uppercase ${PRIORITY_BADGE[rem.priority]}`}
                         >
@@ -447,17 +623,127 @@ export function FollowUpRemindersPanel({
                       </div>
                     </div>
 
-                    {/* Exact Date & Time Badge */}
-                    <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] px-2.5 py-1.5 text-right shrink-0">
+                    {/* Clickable Exact Date & Time Badge -> Opens Inline Due Time Editor */}
+                    <button
+                      type="button"
+                      onClick={() => openInlineDueEditor(rem)}
+                      aria-label={`Edit due time for ${rem.businessName}`}
+                      aria-expanded={editingDueId === rem.id}
+                      title="Click to edit due date & time"
+                      className={`rounded-xl border-2 border-[#14121E] px-2.5 py-1.5 text-right shrink-0 transition cursor-pointer ${
+                        editingDueId === rem.id
+                          ? 'bg-[#D7FF40] shadow-[2px_2px_0_#14121E]'
+                          : 'bg-[#F5F2EB] hover:bg-[#D7FF40]'
+                      }`}
+                    >
                       <div className="font-mono text-xs font-extrabold text-[#14121E]">
                         {rem.followUpDate}
                       </div>
                       <div className="inline-flex items-center gap-1 font-mono text-[11px] font-extrabold text-[#6D28D9]">
                         <Clock className="w-3 h-3" />
-                        {rem.followUpTime || '11:00'}
+                        <span>{formatDisplayTime12h(rem.followUpTime || '11:00')}</span>
+                        <Pencil className="w-2.5 h-2.5 text-[#14121E]/70 ml-0.5" />
+                      </div>
+                    </button>
+                  </div>
+
+                  {/* Inline Due Date & Time Editor */}
+                  {editingDueId === rem.id && (
+                    <div
+                      role="region"
+                      aria-label={`Due time editor for ${rem.businessName}`}
+                      className="rounded-xl border-2 border-[#14121E] bg-[#FAF6EC] p-3 space-y-2.5 shadow-[2px_2px_0_#14121E]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]">
+                          <Clock className="w-3.5 h-3.5 text-[#6D28D9]" />
+                          Edit Due Date &amp; Time
+                        </span>
+                        <span className="rounded-md border border-[#14121E]/30 bg-white px-2 py-0.5 font-mono text-[11px] font-extrabold text-[#6D28D9]">
+                          {dueDateDraft || '—'} · {formatDisplayTime12h(dueTimeDraft)}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-extrabold uppercase text-[#5B586B] mb-1">
+                            Due Date
+                          </label>
+                          <input
+                            type="date"
+                            aria-label={`Due date for ${rem.businessName}`}
+                            value={dueDateDraft}
+                            onChange={(e) => {
+                              setDueDateDraft(e.target.value);
+                              setDueTimeError(null);
+                            }}
+                            className="studio-input !py-1.5 text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-extrabold uppercase text-[#5B586B] mb-1">
+                            Due Time
+                          </label>
+                          <input
+                            type="time"
+                            aria-label={`Due time for ${rem.businessName}`}
+                            value={dueTimeDraft}
+                            onChange={(e) => {
+                              setDueTimeDraft(e.target.value);
+                              setDueTimeError(null);
+                            }}
+                            className="studio-input !py-1.5 text-xs font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-extrabold uppercase text-[#5B586B] mr-0.5">
+                          Quick Set:
+                        </span>
+                        {DUE_TIME_PRESETS.map((preset) => (
+                          <button
+                            key={preset.mode}
+                            type="button"
+                            onClick={() => handleApplyInlinePreset(preset.mode)}
+                            className="rounded-lg border border-[#14121E] bg-white px-2 py-0.5 text-[11px] font-bold text-[#14121E] hover:bg-[#D7FF40] transition"
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {dueTimeError && (
+                        <div
+                          role="alert"
+                          className="rounded-lg border border-[#E11D48] bg-[#FFE4E6] px-2.5 py-1.5 text-[11px] font-bold text-[#9F1239]"
+                        >
+                          {dueTimeError}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-end gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDueId(null);
+                            setDueTimeError(null);
+                          }}
+                          className="studio-btn-outline px-3 py-1 text-[11px]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingDueTime}
+                          onClick={() => void handleSaveInlineDueTime(rem)}
+                          className="studio-btn-primary px-3.5 py-1 text-[11px] disabled:opacity-60"
+                        >
+                          {savingDueTime ? 'Saving...' : 'Save Due Time'}
+                        </button>
                       </div>
                     </div>
-                  </div>
+                  )}
 
                   {/* What the Client Said Box */}
                   <div className="rounded-xl border-2 border-[#14121E]/20 bg-[#FFFDF7] p-3 space-y-1">
@@ -476,16 +762,46 @@ export function FollowUpRemindersPanel({
                   </div>
                 </div>
 
-                {/* Action Bar: 1-Click Call + Complete + Snooze + Edit + Delete */}
+                {/* Action Bar: 1-Click Call + Complete + Edit Due Time + Snooze + Edit + Delete */}
                 <div className="pt-2 border-t border-[#14121E]/15 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {telHref && (
                       <a
                         href={telHref}
+                        onClick={() => {
+                          onLogCallClick?.(rem.businessName);
+                          if (automationConfig?.postCallSummaryPrompt !== false) {
+                            setLastCalledReminder(rem);
+                          }
+                        }}
                         className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#22C55E] px-3 py-1.5 text-xs font-extrabold text-white shadow-[2px_2px_0_#14121E] hover:brightness-95 transition"
                       >
                         <PhoneCall className="w-3.5 h-3.5" />
                         Call Now
+                      </a>
+                    )}
+                    {waTemplateUrl && (
+                      <a
+                        href={waTemplateUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={`Send pre-filled WhatsApp follow-up to ${rem.businessName}`}
+                        aria-label={`WhatsApp follow-up ${rem.businessName}`}
+                        className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#CCFBF1] px-2.5 py-1.5 text-xs font-extrabold text-[#0F766E] hover:brightness-95 transition"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        WhatsApp
+                      </a>
+                    )}
+                    {emailTemplateUrl && (
+                      <a
+                        href={emailTemplateUrl}
+                        title={`Send pre-filled Email follow-up to ${rem.businessName}`}
+                        aria-label={`Email follow-up ${rem.businessName}`}
+                        className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-white px-2.5 py-1.5 text-xs font-extrabold text-[#14121E] hover:bg-[#F5F2EB] transition"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        Email
                       </a>
                     )}
                     <button
@@ -512,6 +828,19 @@ export function FollowUpRemindersPanel({
                           Mark Done
                         </>
                       )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openInlineDueEditor(rem)}
+                      aria-label={`Change due time for ${rem.businessName}`}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-extrabold transition ${
+                        editingDueId === rem.id
+                          ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40]'
+                          : 'border-[#14121E] bg-[#EDE9FE] text-[#4C1D95] hover:bg-[#D7FF40] hover:text-[#14121E]'
+                      }`}
+                    >
+                      <Clock className="w-3 h-3" />
+                      Due Time
                     </button>
                     {!isCompleted && (
                       <>
@@ -678,7 +1007,10 @@ export function FollowUpRemindersPanel({
             </div>
             <div>
               <label className="block text-xs font-bold text-[#14121E] mb-1">
-                Follow-Up Time *
+                Follow-Up Due Time *{' '}
+                <span className="font-mono font-extrabold text-[#6D28D9]">
+                  ({formatDisplayTime12h(followUpTime)})
+                </span>
               </label>
               <input
                 type="time"
@@ -686,6 +1018,25 @@ export function FollowUpRemindersPanel({
                 onChange={(e) => setFollowUpTime(e.target.value)}
                 className="studio-input text-xs font-mono"
               />
+            </div>
+            <div className="sm:col-span-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-extrabold uppercase text-[#5B586B] mr-0.5">
+                Quick Due Time:
+              </span>
+              {DUE_TIME_PRESETS.map((preset) => (
+                <button
+                  key={preset.mode}
+                  type="button"
+                  onClick={() => {
+                    const next = computeSnoozedFollowUp(preset.mode);
+                    setFollowUpDate(next.followUpDate);
+                    setFollowUpTime(next.followUpTime);
+                  }}
+                  className="rounded-lg border border-[#14121E] bg-[#FAF8F2] px-2.5 py-1 text-[11px] font-bold text-[#14121E] hover:bg-[#D7FF40] transition"
+                >
+                  {preset.label}
+                </button>
+              ))}
             </div>
             <div>
               <label className="block text-xs font-bold text-[#14121E] mb-1">Priority</label>

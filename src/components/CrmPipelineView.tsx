@@ -54,11 +54,16 @@ import {
 import { LeadContactSheetView } from './LeadContactSheetView';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { ClientDetailPanel } from './ClientDetailPanel';
+import type { AutomationConfig } from '../utils/automationEngine';
 
 interface CrmPipelineViewProps {
   ownerId: string;
+  agencyName?: string;
   currency: CurrencyCode;
   currentUserName?: string;
+  automationConfig?: AutomationConfig;
+  repPool?: string[];
+  onLogCallClick?: (targetName: string) => void;
   clients: Client[];
   deals: Deal[];
   leadContacts: LeadContact[];
@@ -109,8 +114,12 @@ const STAGE_ACCENT: Record<DealStage, string> = {
 
 export function CrmPipelineView({
   ownerId,
+  agencyName = 'Desi Muchads',
   currency,
   currentUserName = '',
+  automationConfig,
+  repPool = [],
+  onLogCallClick,
   clients,
   deals,
   leadContacts,
@@ -559,7 +568,7 @@ export function CrmPipelineView({
               : subTab === 'clients'
                 ? 'Track retainer caps, health, and renewal dates'
                 : subTab === 'sheet'
-                  ? 'Upload CSV lead sheets & call any lead directly with 1 click'
+                  ? 'Upload CSV, Excel, PDF, Word & any lead doc — call any lead in 1 click'
                   : 'Timed calling reminders with what the client said — alerts Admins & Owners'}
           </span>
         </div>
@@ -652,6 +661,9 @@ export function CrmPipelineView({
           currentUserName={currentUserName}
           leadContacts={leadContacts}
           existingDeals={deals}
+          automationConfig={automationConfig}
+          repPool={repPool}
+          onLogCallClick={(lead) => onLogCallClick?.(lead.businessName)}
           onCreateLeadContact={onCreateLeadContact}
           onBulkCreateLeadContacts={onBulkCreateLeadContacts}
           onUpdateLeadContact={onUpdateLeadContact}
@@ -669,10 +681,13 @@ export function CrmPipelineView({
       {subTab === 'reminders' && (
         <FollowUpRemindersPanel
           ownerId={ownerId}
+          agencyName={agencyName}
           currentUserName={currentUserName}
           reminders={followUpReminders}
           leadContacts={leadContacts}
           clients={clients}
+          automationConfig={automationConfig}
+          onLogCallClick={onLogCallClick}
           pendingPrefill={pendingReminderPrefill}
           onConsumedPrefill={() => setPendingReminderPrefill(null)}
           onCreateReminder={onCreateFollowUpReminder}

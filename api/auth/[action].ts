@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import {
   checkGeneralApiRateLimit,
   getSecurityHeaders,
+  handleAdminChangePassword,
   handleAdminLogin,
   handleAdminLogout,
   handleAdminSetup,
@@ -63,6 +64,8 @@ export default function handler(req: VercelReq, res: VercelRes) {
     result = handleAdminLogout(authHeader, ip);
   } else if (action === 'revoke-all' && req.method === 'POST') {
     result = handleRevokeAllSessions(authHeader, ip);
+  } else if (action === 'change-password' && req.method === 'POST') {
+    result = handleAdminChangePassword(authHeader, req.body, ip);
   } else {
     res.status(404).json({ error: 'Auth endpoint not found.' });
     return;
