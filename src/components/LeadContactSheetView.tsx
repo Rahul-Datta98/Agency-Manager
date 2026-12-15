@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightCircle,
+  BellRing,
   CalendarClock,
   Check,
   Copy,
@@ -14,11 +15,11 @@ import {
   Plus,
   Search,
   Table2,
-  Trash2,
   Upload,
   UserPlus,
   Users,
 } from 'lucide-react';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import type {
   CurrencyCode,
   Deal,
@@ -61,8 +62,19 @@ interface LeadContactSheetViewProps {
   onUpdateLeadContact: (id: string, patch: Partial<LeadContact>) => Promise<void>;
   onDeleteLeadContact: (id: string) => Promise<void>;
   onCreateDeal: (deal: Deal) => Promise<void>;
+  onScheduleFollowUp?: (prefill: {
+    leadId: string;
+    businessName: string;
+    contactName: string;
+    phone: string;
+    clientRemarks: string;
+  }) => void;
   onNotify?: (msg: string) => void;
 }
+
+const ACTIVE_LEAD_SOURCES = LEAD_CONTACT_SOURCES.filter(
+  (src) => src !== 'Area Lead Search',
+);
 
 const STATUS_STYLE: Record<LeadContactStatus, string> = {
   new: 'bg-white text-[#14121E]',
@@ -147,6 +159,7 @@ export function LeadContactSheetView({
   onUpdateLeadContact,
   onDeleteLeadContact,
   onCreateDeal,
+  onScheduleFollowUp,
   onNotify,
 }: LeadContactSheetViewProps) {
   const todayIso = useMemo(() => formatIsoDateLocal(new Date()), []);
@@ -176,6 +189,7 @@ export function LeadContactSheetView({
     useState<LeadContactSource>('Referral / Partner');
   const [importing, setImporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const directUploadInputRef = useRef<HTMLInputElement | null>(null);
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [promotingId, setPromotingId] = useState<string | null>(null);
@@ -274,6 +288,7 @@ export function LeadContactSheetView({
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setImportText(reader.result);
+        setImportOpen(true);
       }
     };
     reader.readAsText(file);
@@ -459,17 +474,25 @@ export function LeadContactSheetView({
           <div className="min-w-0">
             <h2 className="font-display text-base sm:text-lg font-extrabold text-[#14121E] flex items-center gap-2">
               <Table2 className="w-5 h-5 text-[#0D9488] shrink-0" />
-              <span>Lead Contact Sheet</span>
+              <span>Lead Datasheet &amp; 1-Click Caller</span>
               <span className="rounded-md border border-[#14121E] bg-[#D7FF40] px-2 py-0.5 text-[11px] font-mono font-extrabold text-[#14121E]">
-                Live Sheet
+                Direct Dial
               </span>
             </h2>
             <p className="text-xs text-[#58546B] mt-0.5">
-              Click any cell to edit inline like Google Sheets, track who generated each lead, or paste rows straight from Sheets/Excel.
+              Upload your CSV/TSV lead sheet or paste from Excel/Google Sheets. Employees can call any lead with a single click and log a timed follow-up reminder.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={directUploadInputRef}
+              type="file"
+              accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values"
+              onChange={handleImportFile}
+              className="hidden"
+              aria-label="Upload lead datasheet CSV file"
+            />
             <div className="inline-flex rounded-xl border-2 border-[#14121E] bg-[var(--studio-canvas)] p-0.5">
               <button
                 type="button"
@@ -501,11 +524,20 @@ export function LeadContactSheetView({
 
             <button
               type="button"
+              onClick={() => directUploadInputRef.current?.click()}
+              className="studio-btn-primary px-3.5 py-2 text-xs"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Upload Lead Sheet (.CSV)
+            </button>
+
+            <button
+              type="button"
               onClick={() => setImportOpen(true)}
               className="studio-btn-pop px-3.5 py-2 text-xs"
             >
-              <Upload className="w-3.5 h-3.5" />
-              Paste / Import CSV
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Paste Rows
             </button>
 
             <button
@@ -649,7 +681,7 @@ export function LeadContactSheetView({
             aria-label="New lead source"
             className="studio-input lg:col-span-2 !py-1.5 text-xs font-bold"
           >
-            {LEAD_CONTACT_SOURCES.map((src) => (
+            {ACTIVE_LEAD_SOURCES.map((src) => (
               <option key={src} value={src}>
                 {src}
               </option>
@@ -709,23 +741,31 @@ export function LeadContactSheetView({
           <div className="space-y-1">
             <p className="font-display text-base font-extrabold text-[#14121E]">
               {leadContacts.length === 0
-                ? 'Your Lead Contact Sheet is ready'
+                ? 'Your Lead Datasheet is ready'
                 : 'No sheet rows match your current filters'}
             </p>
             <p className="text-xs text-[#58546B] max-w-md mx-auto">
               {leadContacts.length === 0
-                ? 'Add rows above, paste lead lists directly from Google Sheets or Excel, or save leads from Free Area Leads.'
+                ? 'Upload a CSV lead sheet, paste rows straight from Excel or Google Sheets, or add a lead above for 1-click direct calling.'
                 : 'Clear your search or filter selections to view all saved contacts.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             <button
               type="button"
+              onClick={() => directUploadInputRef.current?.click()}
+              className="studio-btn-primary px-4 py-2 text-xs"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Upload Lead Sheet (.CSV)
+            </button>
+            <button
+              type="button"
               onClick={() => setImportOpen(true)}
               className="studio-btn-pop px-4 py-2 text-xs"
             >
-              <Upload className="w-3.5 h-3.5" />
-              Paste from Google Sheets / CSV
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Paste from Google Sheets / Excel
             </button>
             {leadContacts.length > 0 && (
               <button
@@ -780,8 +820,8 @@ export function LeadContactSheetView({
                   <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[130px]">
                     Contact Person
                   </th>
-                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[195px]">
-                    Phone &amp; Outreach
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[235px]">
+                    Phone &amp; 1-Click Call
                   </th>
                   <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[135px]">
                     Generated By
@@ -862,9 +902,9 @@ export function LeadContactSheetView({
                         />
                       </td>
 
-                      {/* C: Phone + Inline Call/WhatsApp/Copy */}
+                      {/* C: Phone + Prominent 1-Click Call / WhatsApp / Copy */}
                       <td className="border-r border-[#14121E]/15 p-0">
-                        <div className="flex items-center pr-1.5">
+                        <div className="flex items-center gap-1 pr-1.5">
                           <SheetCellInput
                             value={lead.phone}
                             maxLength={40}
@@ -874,15 +914,16 @@ export function LeadContactSheetView({
                             className="font-mono font-semibold"
                           />
                           {lead.phone.trim() && (
-                            <div className="flex items-center gap-0.5 shrink-0">
+                            <div className="flex items-center gap-1 shrink-0">
                               {telHref && (
                                 <a
                                   href={telHref}
-                                  title={`Call ${lead.businessName}`}
+                                  title={`Call ${lead.businessName} now`}
                                   aria-label={`Call ${lead.businessName}`}
-                                  className="rounded border border-[#14121E]/40 bg-white p-1 text-[#14121E] hover:bg-[#D7FF40] transition"
+                                  className="inline-flex items-center gap-1 rounded-md border border-[#14121E] bg-[#16A34A] px-2 py-1 text-[10px] font-extrabold text-white hover:brightness-105 transition whitespace-nowrap"
                                 >
                                   <PhoneCall className="w-3 h-3" />
+                                  Call
                                 </a>
                               )}
                               {waDigits && (
@@ -1073,6 +1114,26 @@ export function LeadContactSheetView({
                       {/* Actions */}
                       <td className="px-2 py-1 text-center">
                         <div className="inline-flex items-center gap-1">
+                          {onScheduleFollowUp && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onScheduleFollowUp({
+                                  leadId: lead.id,
+                                  businessName: lead.businessName,
+                                  contactName: lead.contactPerson,
+                                  phone: lead.phone,
+                                  clientRemarks: lead.notes,
+                                })
+                              }
+                              title={`Schedule timed follow-up reminder for ${lead.businessName}`}
+                              aria-label={`Schedule follow-up for ${lead.businessName}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-[#14121E] bg-[#FEF08A] px-2 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 transition"
+                            >
+                              <BellRing className="w-3 h-3" />
+                              <span>Remind</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={alreadyInPipeline || promotingId === lead.id}
@@ -1096,15 +1157,11 @@ export function LeadContactSheetView({
                             )}
                             <span>{alreadyInPipeline ? 'Sent' : 'Deal'}</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void onDeleteLeadContact(lead.id)}
-                            title="Delete row"
-                            aria-label={`Delete lead ${lead.businessName}`}
-                            className="rounded-md border border-[#14121E]/40 bg-white p-1 text-[#58546B] hover:border-[#14121E] hover:bg-rose-500 hover:text-white transition"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <ConfirmDeleteButton
+                            ariaLabel={`Delete lead ${lead.businessName}`}
+                            onConfirm={() => onDeleteLeadContact(lead.id)}
+                            size="xs"
+                          />
                         </div>
                       </td>
                     </tr>
@@ -1201,10 +1258,10 @@ export function LeadContactSheetView({
                           <a
                             href={telHref}
                             aria-label={`Call ${lead.businessName}`}
-                            className="rounded-md border border-[#14121E] bg-white px-2 py-1 text-[11px] font-extrabold text-[#14121E] inline-flex items-center gap-1"
+                            className="rounded-md border border-[#14121E] bg-[#16A34A] px-2.5 py-1 text-[11px] font-extrabold text-white inline-flex items-center gap-1"
                           >
                             <PhoneCall className="w-3 h-3" />
-                            Call
+                            Call Now
                           </a>
                         )}
                         {waDigits && (
@@ -1230,37 +1287,54 @@ export function LeadContactSheetView({
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-2 border-t-2 border-dashed border-[#14121E]/15">
-                  <button
-                    type="button"
-                    disabled={alreadyInPipeline || promotingId === lead.id}
-                    onClick={() => void handlePromoteToPipeline(lead)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border-2 border-[#14121E] px-3 py-1.5 text-xs font-extrabold transition ${
-                      alreadyInPipeline
-                        ? 'bg-[#CCFBF1] text-[#0F766E] cursor-default'
-                        : 'bg-[#14121E] text-[#D7FF40]'
-                    }`}
-                  >
-                    {alreadyInPipeline ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        In Pipeline
-                      </>
-                    ) : (
-                      <>
-                        <ArrowRightCircle className="w-3.5 h-3.5" />
-                        Send to Pipeline
-                      </>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t-2 border-dashed border-[#14121E]/15">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onScheduleFollowUp && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onScheduleFollowUp({
+                            leadId: lead.id,
+                            businessName: lead.businessName,
+                            contactName: lead.contactPerson,
+                            phone: lead.phone,
+                            clientRemarks: lead.notes,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#FEF08A] px-2.5 py-1.5 text-xs font-extrabold text-[#14121E]"
+                      >
+                        <BellRing className="w-3.5 h-3.5" />
+                        Remind
+                      </button>
                     )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void onDeleteLeadContact(lead.id)}
-                    aria-label={`Delete lead ${lead.businessName}`}
-                    className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-rose-500 hover:text-white transition"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                    <button
+                      type="button"
+                      disabled={alreadyInPipeline || promotingId === lead.id}
+                      onClick={() => void handlePromoteToPipeline(lead)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border-2 border-[#14121E] px-3 py-1.5 text-xs font-extrabold transition ${
+                        alreadyInPipeline
+                          ? 'bg-[#CCFBF1] text-[#0F766E] cursor-default'
+                          : 'bg-[#14121E] text-[#D7FF40]'
+                      }`}
+                    >
+                      {alreadyInPipeline ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          In Pipeline
+                        </>
+                      ) : (
+                        <>
+                          <ArrowRightCircle className="w-3.5 h-3.5" />
+                          Send to Pipeline
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <ConfirmDeleteButton
+                    ariaLabel={`Delete lead ${lead.businessName}`}
+                    onConfirm={() => onDeleteLeadContact(lead.id)}
+                    size="xs"
+                  />
                 </div>
               </article>
             );
@@ -1306,7 +1380,7 @@ export function LeadContactSheetView({
                 onChange={(e) => setImportDefaultSource(e.target.value as LeadContactSource)}
                 className="studio-input w-full !py-2 text-xs font-bold"
               >
-                {LEAD_CONTACT_SOURCES.map((src) => (
+                {ACTIVE_LEAD_SOURCES.map((src) => (
                   <option key={src} value={src}>
                     {src}
                   </option>

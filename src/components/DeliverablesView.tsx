@@ -10,7 +10,6 @@ import {
   Plus,
   Search,
   Sparkles,
-  Trash2,
 } from 'lucide-react';
 import type {
   Campaign,
@@ -23,6 +22,7 @@ import type {
   TeamMember,
 } from '../types/erp';
 import { BLUEPRINT_LIMITS, DELIVERABLE_TYPES, TASK_STATUSES } from '../types/erp';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import {
   buildIcsCalendar,
   generateSafeId,
@@ -582,14 +582,11 @@ export function DeliverablesView({
                           >
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void onDeleteTask(task.id)}
-                            aria-label={`Delete ${task.title}`}
-                            className="p-1 text-[#5B586B] hover:text-[#E11D48]"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <ConfirmDeleteButton
+                            ariaLabel={`Delete ${task.title}`}
+                            onConfirm={() => onDeleteTask(task.id)}
+                            size="xs"
+                          />
                         </div>
                       </div>
                     </div>
@@ -672,14 +669,11 @@ export function DeliverablesView({
                           <MessageSquare className="w-3.5 h-3.5" />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => void onDeleteTask(task.id)}
-                        aria-label={`Delete ${task.title}`}
-                        className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <ConfirmDeleteButton
+                        ariaLabel={`Delete ${task.title}`}
+                        onConfirm={() => onDeleteTask(task.id)}
+                        size="sm"
+                      />
                     </div>
                   </div>
                 ))}

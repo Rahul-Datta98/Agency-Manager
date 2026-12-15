@@ -7,10 +7,10 @@ import {
   Plus,
   Save,
   Search,
-  Trash2,
 } from 'lucide-react';
 import type { KnowledgeCategory, KnowledgeDoc } from '../types/erp';
 import { KNOWLEDGE_CATEGORIES } from '../types/erp';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 
 interface KnowledgeWikiViewProps {
   docs: KnowledgeDoc[];
@@ -382,14 +382,11 @@ export function KnowledgeWikiView({
                         <Edit3 className="w-3.5 h-3.5" />
                         Edit
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteDoc(activeDoc.id)}
-                        aria-label={`Delete ${activeDoc.title}`}
-                        className="p-2 text-[#5B586B] hover:text-[#E11D48]"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <ConfirmDeleteButton
+                        ariaLabel={`Delete ${activeDoc.title}`}
+                        onConfirm={() => onDeleteDoc(activeDoc.id)}
+                        size="sm"
+                      />
                     </div>
                   </div>
 

@@ -164,6 +164,11 @@ export interface Client {
   industry: string;
   contactName: string;
   contactEmail: string;
+  contactPhone?: string;
+  website?: string;
+  gstin?: string;
+  billingAddress?: string;
+  tags?: string[];
   status: ClientStatus;
   health: ClientHealth;
   monthlyRetainer: number;
@@ -172,6 +177,18 @@ export interface Client {
   accountManager: string;
   renewalDate: string;
   notes: string;
+}
+
+export interface ServiceCatalogItem {
+  id: string;
+  sku: string;
+  name: string;
+  category: 'Retainer' | 'Creative & Video' | 'Paid Media' | 'SEO & Web' | 'Strategy';
+  billingUnit: 'per month' | 'one-time' | 'per pack' | 'per sprint';
+  unitPrice: number;
+  taxRate: number;
+  defaultHours: number;
+  description: string;
 }
 
 export interface Deal {
@@ -731,4 +748,95 @@ export const BLUEPRINT_LIMITS = {
   assetUrlMax: 300,
   serviceLinesMax: 8,
   lineSummaryMax: 10,
+  employeePdfMaxBytes: 650 * 1024, // 650 KB raw PDF (~880 KB base64, safely under Firestore 1 MiB limit)
+  employeePdfDataUrlMaxChars: 900000,
 } as const;
+
+export type EmployeeProfileStatus = 'active' | 'probation' | 'on_leave' | 'inactive';
+
+export interface EmployeeProfile {
+  id: string;
+  ownerId: string;
+  employeeCode: string;
+  fullName: string;
+  email: string; // Lowercase login email used for strict self-only employee access
+  phone: string;
+  department: Department;
+  designation: string;
+  dateOfBirth: string;
+  joinDate: string;
+  address: string;
+  emergencyContact: string;
+  govtIdRef: string;
+  monthlySalary: number;
+  status: EmployeeProfileStatus;
+  pdfFileName: string;
+  pdfUploadedAt: string;
+  pdfSizeBytes: number;
+  pdfSummaryText: string;
+  notes: string;
+}
+
+export interface EmployeePdfDocument {
+  id: string; // Same ID as EmployeeProfile.id
+  ownerId: string;
+  employeeEmail: string; // Lowercase email matching EmployeeProfile.email for strict PII rules
+  fileName: string;
+  mimeType: 'application/pdf';
+  sizeBytes: number;
+  pdfDataUrl: string; // data:application/pdf;base64,...
+  uploadedAt: string;
+}
+
+export interface SalesPerformanceRecord {
+  id: string;
+  ownerId: string;
+  employeeId: string;
+  employeeName: string;
+  employeeCode: string;
+  department: Department;
+  leadsCollected: number;
+  leadsWorking: number;
+  leadsCompleted: number;
+  callsMade: number;
+  followUpsDone: number;
+  targetLeads: number;
+  periodLabel: string;
+  updatedNote: string;
+}
+
+export type FollowUpPriority = 'low' | 'normal' | 'urgent';
+export type FollowUpStatus = 'upcoming' | 'completed' | 'snoozed';
+
+export interface FollowUpReminder {
+  id: string;
+  ownerId: string;
+  leadId: string;
+  clientId: string;
+  businessName: string;
+  contactName: string;
+  phone: string;
+  followUpDate: string; // YYYY-MM-DD
+  followUpTime: string; // HH:MM (24h)
+  clientRemarks: string; // What the client said
+  nextAction: string;
+  priority: FollowUpPriority;
+  status: FollowUpStatus;
+  assignedTo: string;
+  createdBy: string;
+  notifyAdmin: boolean;
+}
+
+export const EMPLOYEE_PROFILE_STATUSES: { value: EmployeeProfileStatus; label: string }[] = [
+  { value: 'active', label: 'Active' },
+  { value: 'probation', label: 'Probation' },
+  { value: 'on_leave', label: 'On Leave' },
+  { value: 'inactive', label: 'Inactive' },
+];
+
+export const FOLLOW_UP_PRIORITIES: { value: FollowUpPriority; label: string }[] = [
+  { value: 'urgent', label: 'Urgent Call' },
+  { value: 'normal', label: 'Normal' },
+  { value: 'low', label: 'Low Priority' },
+];
+

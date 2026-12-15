@@ -957,11 +957,21 @@ export function buildTimeToInvoiceDraft(
 export interface AgencyNotification {
   id: string;
   severity: 'critical' | 'warning' | 'info';
-  category: 'Retainer' | 'Invoice' | 'Recurring' | 'Helpdesk' | 'HR' | 'Sales' | 'Calendar' | 'Lead Sheet';
+  category:
+    | 'Retainer'
+    | 'Invoice'
+    | 'Recurring'
+    | 'Helpdesk'
+    | 'HR'
+    | 'Sales'
+    | 'Calendar'
+    | 'Lead Sheet'
+    | 'Follow-Up';
   title: string;
   detail: string;
-  targetSection: 'finance' | 'helpdesk' | 'hr' | 'sales' | 'calendar' | 'crm';
-  subTab?: 'sheet' | 'leads' | 'pipeline';
+  phone?: string;
+  targetSection: 'finance' | 'helpdesk' | 'hr' | 'sales' | 'calendar' | 'crm' | 'admin';
+  subTab?: 'sheet' | 'reminders' | 'pipeline';
 }
 
 export function computeAgencyNotifications(input: {
@@ -974,11 +984,50 @@ export function computeAgencyNotifications(input: {
   calendarEvents?: CalendarEvent[];
   recurringExpenses?: RecurringExpense[];
   leadContacts?: LeadContact[];
+  followUpReminders?: {
+    id: string;
+    businessName: string;
+    contactName: string;
+    phone: string;
+    followUpDate: string;
+    followUpTime: string;
+    clientRemarks: string;
+    priority: string;
+    status: string;
+    assignedTo: string;
+    notifyAdmin: boolean;
+  }[];
   currency?: CurrencyCode;
 }): AgencyNotification[] {
   const items: AgencyNotification[] = [];
   const notifCurrency: CurrencyCode = input.currency ?? 'INR';
-  const todayIso = formatIsoDateLocal(new Date());
+  const now = new Date();
+  const todayIso = formatIsoDateLocal(now);
+  const nowTime = formatNowTimeLocal(now);
+
+  // Follow-Up & Calling Reminders (Admin / Owner priority alerts with what client said)
+  if (input.followUpReminders && input.followUpReminders.length > 0) {
+    for (const rem of input.followUpReminders) {
+      if (rem.status === 'completed') continue;
+      const isDueOrOverdue = rem.followUpDate < todayIso || (rem.followUpDate === todayIso && (!rem.followUpTime || rem.followUpTime <= nowTime));
+      const isDueToday = rem.followUpDate === todayIso;
+      if (isDueOrOverdue || isDueToday || rem.priority === 'urgent') {
+        const remarkPreview = rem.clientRemarks.trim()
+          ? `“${rem.clientRemarks.trim().slice(0, 110)}${rem.clientRemarks.trim().length > 110 ? '…' : ''}”`
+          : 'Follow-up call scheduled.';
+        items.push({
+          id: `notif_followup_${rem.id}`,
+          severity: isDueOrOverdue || rem.priority === 'urgent' ? 'critical' : 'warning',
+          category: 'Follow-Up',
+          title: `${isDueOrOverdue ? 'CALL NOW' : 'Call Reminder'}: ${rem.businessName}${rem.contactName ? ` (${rem.contactName})` : ''}`,
+          detail: `${rem.followUpDate}${rem.followUpTime ? ` at ${rem.followUpTime}` : ''} · ${remarkPreview}${rem.assignedTo ? ` · Rep: ${rem.assignedTo}` : ''}`,
+          phone: rem.phone || undefined,
+          targetSection: 'crm',
+          subTab: 'reminders',
+        });
+      }
+    }
+  }
 
   for (const alert of computeRetainerAlerts(input.clients, input.timeEntries)) {
     items.push({
@@ -1032,6 +1081,7 @@ export function computeAgencyNotifications(input: {
           category: 'Lead Sheet',
           title: `${isOverdue ? 'Overdue' : 'Today'} follow-up: ${lead.businessName}`,
           detail: `${lead.contactPerson || lead.phone || 'Contact'} · Due ${lead.followUpDate}${lead.generatedBy ? ` · By ${lead.generatedBy}` : ''}`,
+          phone: lead.phone || undefined,
           targetSection: 'crm',
           subTab: 'sheet',
         });
@@ -1249,9 +1299,9 @@ export function getDefaultSectionsForRole(role: WorkspaceRoleType): NavSection[]
     case 'owner':
       return ALL_ASSIGNABLE_SECTIONS.map((s) => s.id);
     case 'account_manager':
-      return ['copilot', 'calendar', 'overview', 'discuss', 'crm', 'sales', 'campaigns', 'deliverables', 'time', 'finance', 'helpdesk', 'knowledge', 'portal'];
+      return ['copilot', 'calendar', 'overview', 'discuss', 'crm', 'sales', 'campaigns', 'deliverables', 'time', 'finance', 'hr', 'helpdesk', 'knowledge', 'portal'];
     case 'creative_media':
-      return ['copilot', 'calendar', 'discuss', 'campaigns', 'deliverables', 'time', 'helpdesk', 'knowledge'];
+      return ['copilot', 'calendar', 'discuss', 'campaigns', 'deliverables', 'time', 'hr', 'helpdesk', 'knowledge'];
     case 'client_viewer':
       return ['portal', 'deliverables', 'helpdesk'];
     default:

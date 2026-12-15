@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   assessPwaPlatform,
+  buildAndroidChromeIntentUrl,
   buildCleanInstallUrl,
   type PwaPlatformAssessment,
 } from '../utils/pwaPlatform';
@@ -9,6 +10,8 @@ export interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
+
+export type PwaInstallOutcome = 'accepted' | 'dismissed' | 'unavailable';
 
 declare global {
   interface Window {
@@ -53,10 +56,11 @@ export interface UsePWAInstallResult {
   isSecureContext: boolean;
   assessment: PwaPlatformAssessment;
   installUrl: string;
+  chromeIntentUrl: string;
   swReady: boolean;
   manifestReady: boolean;
   installing: boolean;
-  install: () => Promise<boolean>;
+  install: () => Promise<PwaInstallOutcome>;
 }
 
 export function usePWAInstall(): UsePWAInstallResult {
@@ -78,10 +82,14 @@ export function usePWAInstall(): UsePWAInstallResult {
     return buildCleanInstallUrl(window.location.href);
   }, []);
 
+  const chromeIntentUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '/';
+    return buildAndroidChromeIntentUrl(installUrl);
+  }, [installUrl]);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    // Pick up any prompt captured before React mounted
     if (window.__deferredPWAInstallPrompt) {
       setDeferredPrompt(window.__deferredPWAInstallPrompt);
     }
@@ -132,7 +140,6 @@ export function usePWAInstall(): UsePWAInstallResult {
     let cancelled = false;
 
     const checkReadiness = async () => {
-      // Check Service Worker registration
       try {
         if ('serviceWorker' in navigator) {
           const reg = await navigator.serviceWorker.getRegistration();
@@ -152,14 +159,21 @@ export function usePWAInstall(): UsePWAInstallResult {
         // ignore
       }
 
-      // Verify manifest link resolves to valid Web App Manifest JSON
       try {
         const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
         const manifestHref = manifestLink?.getAttribute('href') || '/manifest.webmanifest';
-        const res = await fetch(manifestHref, { cache: 'no-store' });
+        const res = await fetch(manifestHref, {
+          cache: 'no-store',
+          credentials: 'include',
+        });
         if (res.ok) {
           const json = (await res.json()) as { name?: string; icons?: unknown[] };
-          if (!cancelled && Boolean(json?.name) && Array.isArray(json?.icons) && json.icons.length > 0) {
+          if (
+            !cancelled &&
+            Boolean(json?.name) &&
+            Array.isArray(json?.icons) &&
+            json.icons.length > 0
+          ) {
             setManifestReady(true);
           }
         }
@@ -174,6 +188,10 @@ export function usePWAInstall(): UsePWAInstallResult {
     };
   }, []);
 
+  const hasPromptAvailable = Boolean(
+    deferredPrompt ?? (typeof window !== 'undefined' ? window.__deferredPWAInstallPrompt : null),
+  );
+
   const assessment = useMemo<PwaPlatformAssessment>(() => {
     const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : '';
     const maxTouchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0;
@@ -182,33 +200,38 @@ export function usePWAInstall(): UsePWAInstallResult {
       maxTouchPoints,
       isStandalone: isInstalled,
       inIframe,
-      hasInstallPrompt: Boolean(deferredPrompt),
+      hasInstallPrompt: hasPromptAvailable,
       isSecureContext,
     });
-  }, [isInstalled, inIframe, deferredPrompt, isSecureContext]);
+  }, [isInstalled, inIframe, hasPromptAvailable, isSecureContext]);
 
-  const install = useCallback(async (): Promise<boolean> => {
-    const promptEvent = deferredPrompt ?? window.__deferredPWAInstallPrompt ?? null;
-    if (!promptEvent) return false;
+  const install = useCallback(async (): Promise<PwaInstallOutcome> => {
+    const promptEvent =
+      deferredPrompt ??
+      (typeof window !== 'undefined' ? window.__deferredPWAInstallPrompt : null) ??
+      null;
+    if (!promptEvent) return 'unavailable';
     setInstalling(true);
     try {
       await promptEvent.prompt();
       const { outcome } = await promptEvent.userChoice;
       if (outcome === 'accepted') {
-        window.__deferredPWAInstallPrompt = null;
+        if (typeof window !== 'undefined') {
+          window.__deferredPWAInstallPrompt = null;
+        }
         setDeferredPrompt(null);
-        return true;
+        return 'accepted';
       }
-      return false;
+      return 'dismissed';
     } catch {
-      return false;
+      return 'unavailable';
     } finally {
       setInstalling(false);
     }
   }, [deferredPrompt]);
 
   return {
-    canInstall: Boolean(deferredPrompt) && !inIframe,
+    canInstall: hasPromptAvailable && !inIframe,
     isInstalled,
     isIOS: assessment.isIOS,
     isAndroid: assessment.isAndroid,
@@ -218,9 +241,11 @@ export function usePWAInstall(): UsePWAInstallResult {
     isSecureContext,
     assessment,
     installUrl,
+    chromeIntentUrl,
     swReady,
     manifestReady,
     installing,
     install,
   };
 }
+

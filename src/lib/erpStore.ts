@@ -25,7 +25,10 @@ import type {
   CreativeAsset,
   Deal,
   DeliverableTask,
+  EmployeePdfDocument,
+  EmployeeProfile,
   Expense,
+  FollowUpReminder,
   HelpdeskTicket,
   Invoice,
   KnowledgeDoc,
@@ -35,6 +38,7 @@ import type {
   QuotaCounters,
   Quotation,
   RecurringExpense,
+  SalesPerformanceRecord,
   StudioThemeId,
   TeamMember,
   TimeEntry,
@@ -69,7 +73,10 @@ export type CollectionKey =
   | 'mediaPlans'
   | 'calendarEvents'
   | 'recurringExpenses'
-  | 'leadContacts';
+  | 'leadContacts'
+  | 'employeeProfiles'
+  | 'salesPerformance'
+  | 'followUpReminders';
 
 export const ALL_COLLECTIONS: CollectionKey[] = [
   'clients',
@@ -93,6 +100,9 @@ export const ALL_COLLECTIONS: CollectionKey[] = [
   'calendarEvents',
   'recurringExpenses',
   'leadContacts',
+  'employeeProfiles',
+  'salesPerformance',
+  'followUpReminders',
 ];
 
 export interface LoadedWorkspaceResult {
@@ -256,6 +266,7 @@ export async function loadWorkspaceFromFirestore(
   callerEmail: string,
   callerDisplayName: string,
   onQuota: (delta: Partial<QuotaCounters>) => void,
+  canReadAllEmployeeProfiles = true,
 ): Promise<LoadedWorkspaceResult> {
   const isOwnWorkspace = workspaceOwnerId === callerUid;
   const safeCallerEmail =
@@ -367,14 +378,27 @@ export async function loadWorkspaceFromFirestore(
     }
   }
 
-  // 3. Load all 18 ERP collections scoped to workspaceOwnerId
+  // 3. Load all ERP collections scoped to workspaceOwnerId
+  const callerEmailLower = normalizeEmail(callerEmail);
   const fetchCollection = async <T extends { id: string }>(colName: CollectionKey): Promise<T[]> => {
     try {
-      const q = query(
-        collection(db, colName),
-        where('ownerId', '==', workspaceOwnerId),
-        limit(MAX_DOCS_PER_COLLECTION),
-      );
+      // Strict PII query compliance: non-admin employees query ONLY their own email on employeeProfiles
+      const q =
+        colName === 'employeeProfiles' && !canReadAllEmployeeProfiles
+          ? isValidEmailAddress(callerEmailLower)
+            ? query(
+                collection(db, colName),
+                where('ownerId', '==', workspaceOwnerId),
+                where('email', '==', callerEmailLower),
+                limit(5),
+              )
+            : null
+          : query(
+              collection(db, colName),
+              where('ownerId', '==', workspaceOwnerId),
+              limit(MAX_DOCS_PER_COLLECTION),
+            );
+      if (!q) return [];
       const snap = await getDocs(q);
       onQuota({ reads: Math.max(1, snap.size) });
       const nowFallback = Date.now();
@@ -392,6 +416,10 @@ export async function loadWorkspaceFromFirestore(
         .sort((a, b) => b.sortMs - a.sortMs)
         .map((entry) => entry.record);
     } catch (error) {
+      if (colName === 'employeeProfiles') {
+        // Non-fatal fallback if caller is not an admin and has no employee profile yet
+        return [];
+      }
       handleFirestoreError(error, OperationType.LIST, colName);
     }
   };
@@ -418,6 +446,9 @@ export async function loadWorkspaceFromFirestore(
     calendarEvents,
     recurringExpenses,
     leadContacts,
+    employeeProfiles,
+    salesPerformance,
+    followUpReminders,
   ] = await Promise.all([
     fetchCollection<Client>('clients'),
     fetchCollection<Deal>('deals'),
@@ -440,6 +471,9 @@ export async function loadWorkspaceFromFirestore(
     fetchCollection<CalendarEvent>('calendarEvents'),
     fetchCollection<RecurringExpense>('recurringExpenses'),
     fetchCollection<LeadContact>('leadContacts'),
+    fetchCollection<EmployeeProfile>('employeeProfiles'),
+    fetchCollection<SalesPerformanceRecord>('salesPerformance'),
+    fetchCollection<FollowUpReminder>('followUpReminders'),
   ]);
 
   return {
@@ -467,6 +501,9 @@ export async function loadWorkspaceFromFirestore(
       calendarEvents,
       recurringExpenses,
       leadContacts,
+      employeeProfiles,
+      salesPerformance,
+      followUpReminders,
     },
   };
 }
@@ -494,15 +531,29 @@ export interface RealtimeWorkspaceCallbacks {
 export function subscribeToWorkspaceRealtime(
   workspaceOwnerId: string,
   callbacks: RealtimeWorkspaceCallbacks,
+  options?: { callerEmail?: string; canReadAllEmployeeProfiles?: boolean },
 ): () => void {
   const unsubscribers: Unsubscribe[] = [];
+  const callerEmailLower = normalizeEmail(options?.callerEmail ?? '');
+  const canReadAllEmp = options?.canReadAllEmployeeProfiles ?? true;
 
   for (const colName of ALL_COLLECTIONS) {
-    const q = query(
-      collection(db, colName),
-      where('ownerId', '==', workspaceOwnerId),
-      limit(MAX_DOCS_PER_COLLECTION),
-    );
+    if (colName === 'employeeProfiles' && !canReadAllEmp && !isValidEmailAddress(callerEmailLower)) {
+      continue;
+    }
+    const q =
+      colName === 'employeeProfiles' && !canReadAllEmp
+        ? query(
+            collection(db, colName),
+            where('ownerId', '==', workspaceOwnerId),
+            where('email', '==', callerEmailLower),
+            limit(5),
+          )
+        : query(
+            collection(db, colName),
+            where('ownerId', '==', workspaceOwnerId),
+            limit(MAX_DOCS_PER_COLLECTION),
+          );
     const unsub = onSnapshot(
       q,
       { includeMetadataChanges: true },
@@ -899,6 +950,19 @@ export async function syncLocalWorkspaceToFirestore(
     calendarEvents: (localData.calendarEvents ?? []).map((r) => ({ ...r, ownerId: targetOwnerId })),
     recurringExpenses: (localData.recurringExpenses ?? []).map((r) => ({ ...r, ownerId: targetOwnerId })),
     leadContacts: (localData.leadContacts ?? []).map((r) => ({ ...r, ownerId: targetOwnerId })),
+    employeeProfiles: (localData.employeeProfiles ?? []).map((r) => ({
+      ...r,
+      ownerId: targetOwnerId,
+      email: normalizeEmail(r.email),
+    })),
+    salesPerformance: (localData.salesPerformance ?? []).map((r) => ({
+      ...r,
+      ownerId: targetOwnerId,
+    })),
+    followUpReminders: (localData.followUpReminders ?? []).map((r) => ({
+      ...r,
+      ownerId: targetOwnerId,
+    })),
   };
 
   // Ordered so clients & teamMembers commit first (satisfying relational rules)
@@ -934,6 +998,8 @@ export async function syncLocalWorkspaceToFirestore(
   pushCol('chatterLogs', scoped.chatterLogs);
   if (canWriteAdminCollections) {
     pushCol('workspaceRoles', scoped.workspaceRoles);
+    pushCol('employeeProfiles', scoped.employeeProfiles);
+    pushCol('salesPerformance', scoped.salesPerformance);
   }
   pushCol('utmLinks', scoped.utmLinks);
   pushCol('creativeAssets', scoped.creativeAssets);
@@ -941,6 +1007,7 @@ export async function syncLocalWorkspaceToFirestore(
   pushCol('calendarEvents', scoped.calendarEvents);
   pushCol('recurringExpenses', scoped.recurringExpenses);
   pushCol('leadContacts', scoped.leadContacts);
+  pushCol('followUpReminders', scoped.followUpReminders);
 
   const accessUpdates: { id: string; data: Record<string, unknown> }[] = [];
   if (canWriteAdminCollections) {
@@ -1112,3 +1179,76 @@ export async function clearWorkspaceInFirestore(
     seededDemo: false,
   });
 }
+
+// --- On-Demand Employee PDF Document Storage (Strict PII Isolated) ---
+
+export async function saveEmployeePdfDocument(
+  pdfDoc: EmployeePdfDocument,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<void> {
+  const ref = doc(db, 'employeeDocuments', pdfDoc.id);
+  const { id: _id, ...fields } = pdfDoc;
+  try {
+    const existingSnap = await getDoc(ref);
+    onQuota({ reads: 1 });
+    if (existingSnap.exists()) {
+      await updateDoc(ref, {
+        employeeEmail: normalizeEmail(fields.employeeEmail),
+        fileName: fields.fileName,
+        mimeType: 'application/pdf',
+        sizeBytes: fields.sizeBytes,
+        pdfDataUrl: fields.pdfDataUrl,
+        uploadedAt: fields.uploadedAt,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ...fields,
+        employeeEmail: normalizeEmail(fields.employeeEmail),
+        mimeType: 'application/pdf',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    onQuota({ writes: 1 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `employeeDocuments/${pdfDoc.id}`);
+  }
+}
+
+export async function fetchEmployeePdfDocument(
+  empId: string,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<EmployeePdfDocument | null> {
+  try {
+    const snap = await getDoc(doc(db, 'employeeDocuments', empId));
+    onQuota({ reads: 1 });
+    if (!snap.exists()) return null;
+    const raw = snap.data();
+    return {
+      id: snap.id,
+      ownerId: String(raw.ownerId ?? ''),
+      employeeEmail: String(raw.employeeEmail ?? ''),
+      fileName: String(raw.fileName ?? 'employee.pdf'),
+      mimeType: 'application/pdf',
+      sizeBytes: Number(raw.sizeBytes ?? 0),
+      pdfDataUrl: String(raw.pdfDataUrl ?? ''),
+      uploadedAt: String(raw.uploadedAt ?? ''),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `employeeDocuments/${empId}`);
+  }
+}
+
+export async function deleteEmployeePdfDocument(
+  empId: string,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'employeeDocuments', empId));
+    onQuota({ deletes: 1 });
+  } catch {
+    // Non-fatal if employee had no uploaded PDF
+  }
+}
+

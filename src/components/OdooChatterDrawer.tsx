@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { CalendarClock, CheckCircle2, MessageSquarePlus, Send, StickyNote, X } from 'lucide-react';
 import type { ChatterLog, ChatterLogType } from '../types/erp';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 
 export interface ChatterRecordContext {
   recordType: string;
@@ -32,6 +33,7 @@ interface OdooChatterDrawerProps {
     done: boolean;
   }) => void;
   onToggleDone: (logId: string, done: boolean) => void;
+  onDeleteLog?: (logId: string) => void;
 }
 
 export const OdooChatterDrawer: React.FC<OdooChatterDrawerProps> = ({
@@ -41,6 +43,7 @@ export const OdooChatterDrawer: React.FC<OdooChatterDrawerProps> = ({
   onClose,
   onAddLog,
   onToggleDone,
+  onDeleteLog,
 }) => {
   const [composerTab, setComposerTab] = useState<ChatterLogType>('note');
   const [message, setMessage] = useState('');
@@ -260,10 +263,19 @@ export const OdooChatterDrawer: React.FC<OdooChatterDrawerProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-[#14121E]">{item.author}</span>
-                      <span className="rounded border border-[#14121E] bg-[var(--studio-soft)] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#14121E]">
-                        {item.logType}
-                        {item.activityDueDate ? ` · ${item.activityDueDate}` : ''}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded border border-[#14121E] bg-[var(--studio-soft)] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#14121E]">
+                          {item.logType}
+                          {item.activityDueDate ? ` · ${item.activityDueDate}` : ''}
+                        </span>
+                        {onDeleteLog && (
+                          <ConfirmDeleteButton
+                            ariaLabel={`Delete chatter log by ${item.author}`}
+                            onConfirm={() => onDeleteLog(item.id)}
+                            size="xs"
+                          />
+                        )}
+                      </div>
                     </div>
                     <p
                       className={`mt-1.5 leading-relaxed text-[#14121E] ${

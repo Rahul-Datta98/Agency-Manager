@@ -12,7 +12,7 @@ import {
   LogIn,
   LogOut,
   MessageSquare,
-  Palette,
+  PhoneCall,
   Receipt,
   RefreshCw,
   Search,
@@ -36,10 +36,13 @@ import {
   createFirestoreRecord,
   createFirestoreRecordsBatch,
   createWorkspaceRoleWithAccess,
+  deleteEmployeePdfDocument,
   deleteFirestoreRecord,
   deleteWorkspaceRoleWithAccess,
   fetchAccessibleWorkspaces,
+  fetchEmployeePdfDocument,
   loadWorkspaceFromFirestore,
+  saveEmployeePdfDocument,
   saveWorkspaceSettingsInFirestore,
   subscribeToUserWorkspaceAccess,
   subscribeToWorkspaceRealtime,
@@ -77,7 +80,10 @@ import type {
   CreativeStatus,
   Deal,
   DeliverableTask,
+  EmployeePdfDocument,
+  EmployeeProfile,
   Expense,
+  FollowUpReminder,
   HelpdeskTicket,
   Invoice,
   KnowledgeDoc,
@@ -90,6 +96,7 @@ import type {
   Quotation,
   QuotationStatus,
   RecurringExpense,
+  SalesPerformanceRecord,
   StudioThemeId,
   TeamMember,
   TicketStage,
@@ -129,7 +136,11 @@ import { KnowledgeWikiView } from './components/KnowledgeWikiView';
 import { ClientPortalView, SettingsView } from './components/PortalAndSettingsView';
 import { AiCopilotView } from './components/AiCopilotView';
 import { CalendarView } from './components/CalendarView';
-import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import {
+  AndroidDirectInstallBanner,
+  OfflineIndicator,
+  PWAInstallButton,
+} from './components/PWAInstallButton';
 import { DESI_MUCHADS_LOGO, LoginView, type AdminSessionInfo } from './components/LoginView';
 import { AdminPanelView } from './components/AdminPanelView';
 import {
@@ -144,14 +155,49 @@ import {
 } from './utils/recurringExpenses';
 import { parseShortcutSectionParam } from './utils/pwaPlatform';
 import { buildCommandPaletteItems, type CommandPaletteItem } from './utils/commandPalette';
+import { buildRetainerInvoiceForClient } from './utils/odooFeatures';
+import { evaluateFollowUpReminders } from './utils/employeeAndReminders';
+import { buildSafeTelHref } from './utils/leadSheetUtils';
 import type { ParsedBackupSummary } from './utils/backupRestore';
 
 const LEGACY_SANDBOX_KEY = 'meridian_erp_sandbox_v3';
 const WORKSPACE_STORAGE_KEY = 'meridian_erp_workspace_v4';
-const STUDIO_THEME_KEY = 'meridian_studio_theme_v1';
+const EMPLOYEE_PDFS_LOCAL_KEY = 'meridian_erp_emp_pdfs_v1';
+const DEFAULT_STUDIO_THEME: StudioThemeId = 'pop';
 const MRR_GOAL_KEY = 'meridian_mrr_goal_v1';
 const ACTIVE_ROLE_KEY = 'meridian_active_role_v1';
 const LAST_WORKSPACE_KEY_PREFIX = 'meridian_last_workspace_v1_';
+
+function readLocalEmployeePdfMap(): Record<string, EmployeePdfDocument> {
+  try {
+    const raw = window.localStorage.getItem(EMPLOYEE_PDFS_LOCAL_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, EmployeePdfDocument>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalEmployeePdf(doc: EmployeePdfDocument): void {
+  try {
+    const map = readLocalEmployeePdfMap();
+    map[doc.id] = doc;
+    window.localStorage.setItem(EMPLOYEE_PDFS_LOCAL_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function removeLocalEmployeePdf(empId: string): void {
+  try {
+    const map = readLocalEmployeePdfMap();
+    delete map[empId];
+    window.localStorage.setItem(EMPLOYEE_PDFS_LOCAL_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
 
 function loadSavedWorkspaceId(uid: string): string | null {
   try {
@@ -190,12 +236,6 @@ const APP_META: Record<NavSection, { label: string; peers: NavSection[] }> = {
   admin: { label: 'Admin Panel', peers: ['calendar', 'overview', 'crm', 'finance', 'settings'] },
 };
 
-const THEME_OPTIONS: { id: StudioThemeId; label: string; swatch: string }[] = [
-  { id: 'pop', label: 'Pop Studio', swatch: '#7C3AED' },
-  { id: 'acid', label: 'Acid Mint', swatch: '#0D9488' },
-  { id: 'sunset', label: 'Sunset Pop', swatch: '#FF5C35' },
-];
-
 function loadLocalWorkspace(): ErpDataset {
   const defaults = createEmptyDataset('local_workspace');
   try {
@@ -204,10 +244,22 @@ function loadLocalWorkspace(): ErpDataset {
     const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<ErpDataset>;
-      if (parsed && parsed.profile && Array.isArray(parsed.clients)) {
+      if (parsed && typeof parsed === 'object') {
         const merged: ErpDataset = {
           ...defaults,
           ...parsed,
+          profile:
+            parsed.profile && typeof parsed.profile === 'object'
+              ? { ...defaults.profile, ...parsed.profile }
+              : defaults.profile,
+          clients: Array.isArray(parsed.clients) ? parsed.clients : [],
+          deals: Array.isArray(parsed.deals) ? parsed.deals : [],
+          campaigns: Array.isArray(parsed.campaigns) ? parsed.campaigns : [],
+          tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
+          timeEntries: Array.isArray(parsed.timeEntries) ? parsed.timeEntries : [],
+          invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
+          expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+          teamMembers: Array.isArray(parsed.teamMembers) ? parsed.teamMembers : [],
           quotations: Array.isArray(parsed.quotations) ? parsed.quotations : [],
           automations: Array.isArray(parsed.automations) ? parsed.automations : [],
           leaveRequests: Array.isArray(parsed.leaveRequests) ? parsed.leaveRequests : [],
@@ -221,6 +273,9 @@ function loadLocalWorkspace(): ErpDataset {
           calendarEvents: Array.isArray(parsed.calendarEvents) ? parsed.calendarEvents : [],
           recurringExpenses: Array.isArray(parsed.recurringExpenses) ? parsed.recurringExpenses : [],
           leadContacts: Array.isArray(parsed.leadContacts) ? parsed.leadContacts : [],
+          employeeProfiles: Array.isArray(parsed.employeeProfiles) ? parsed.employeeProfiles : [],
+          salesPerformance: Array.isArray(parsed.salesPerformance) ? parsed.salesPerformance : [],
+          followUpReminders: Array.isArray(parsed.followUpReminders) ? parsed.followUpReminders : [],
         };
         // Auto-upgrade empty legacy default profile to Desi Muchads + INR + 18% GST
         if (countDatasetRecords(merged) === 0) {
@@ -242,16 +297,6 @@ function loadLocalWorkspace(): ErpDataset {
     // ignore storage errors
   }
   return defaults;
-}
-
-function loadStudioTheme(): StudioThemeId {
-  try {
-    const raw = window.localStorage.getItem(STUDIO_THEME_KEY);
-    if (raw === 'pop' || raw === 'acid' || raw === 'sunset') return raw;
-  } catch {
-    // ignore
-  }
-  return 'pop';
 }
 
 function loadMrrGoal(): number {
@@ -315,8 +360,9 @@ export default function App() {
   const [activeNav, setActiveNav] = useState<NavSection>(
     initialUrl.portalClientId ? 'portal' : initialUrl.shortcutSection ?? 'home',
   );
-  const [crmSubTab, setCrmSubTab] = useState<'pipeline' | 'clients' | 'sheet' | 'leads'>('pipeline');
-  const [studioTheme, setStudioTheme] = useState<StudioThemeId>(() => loadStudioTheme());
+  const [crmSubTab, setCrmSubTab] = useState<'pipeline' | 'clients' | 'sheet' | 'reminders'>(
+    'pipeline',
+  );
   const [mrrGoal, setMrrGoal] = useState<number>(() => loadMrrGoal());
   const [activeRole, setActiveRole] = useState<WorkspaceRoleType>(() =>
     loadActiveRole(initialUrl.forceClientView),
@@ -333,7 +379,7 @@ export default function App() {
     subtitle?: string;
     actionLabel?: string;
     actionNav?: NavSection;
-    actionCrmTab?: 'pipeline' | 'clients' | 'sheet' | 'leads';
+    actionCrmTab?: 'pipeline' | 'clients' | 'sheet' | 'reminders';
     isRemoteLive?: boolean;
   } | null>(null);
   const seenLogIdsRef = useRef<Set<string>>(new Set());
@@ -470,7 +516,7 @@ export default function App() {
       actionNav?: NavSection,
       extra?: {
         subtitle?: string;
-        actionCrmTab?: 'pipeline' | 'clients' | 'sheet' | 'leads';
+        actionCrmTab?: 'pipeline' | 'clients' | 'sheet' | 'reminders';
         isRemoteLive?: boolean;
       },
     ) => {
@@ -555,7 +601,7 @@ export default function App() {
   );
 
   const openCrmTab = useCallback(
-    (subTab: 'pipeline' | 'clients' | 'sheet' | 'leads') => {
+    (subTab: 'pipeline' | 'clients' | 'sheet' | 'reminders') => {
       setCrmSubTab(subTab);
       navigateTo('crm');
     },
@@ -658,37 +704,6 @@ export default function App() {
     [user],
   );
 
-  const handleChangeTheme = useCallback(
-    (next: StudioThemeId) => {
-      setStudioTheme(next);
-      try {
-        window.localStorage.setItem(STUDIO_THEME_KEY, next);
-      } catch {
-        // ignore
-      }
-      if (user && canManageTeam) {
-        void persistCloud(
-          () =>
-            saveWorkspaceSettingsInFirestore(
-              ownerId,
-              {
-                ownerId,
-                agencyName: data.profile.agencyName,
-                currency: data.profile.currency,
-                defaultTaxRate: data.profile.defaultTaxRate,
-                targetUtilization: data.profile.targetUtilization,
-                mrrGoal,
-                studioTheme: next,
-              },
-              bumpQuota,
-            ),
-          'Could not save studio theme to Firebase.',
-        );
-      }
-    },
-    [user, canManageTeam, ownerId, data.profile, mrrGoal, bumpQuota, persistCloud],
-  );
-
   const handleChangeMrrGoal = useCallback(
     (nextGoal: number) => {
       const safe = Math.max(1000, Math.round(nextGoal));
@@ -710,7 +725,7 @@ export default function App() {
                 defaultTaxRate: data.profile.defaultTaxRate,
                 targetUtilization: data.profile.targetUtilization,
                 mrrGoal: safe,
-                studioTheme,
+                studioTheme: DEFAULT_STUDIO_THEME,
               },
               bumpQuota,
             ),
@@ -718,7 +733,7 @@ export default function App() {
         );
       }
     },
-    [user, canManageTeam, ownerId, data.profile, studioTheme, bumpQuota, persistCloud],
+    [user, canManageTeam, ownerId, data.profile, bumpQuota, persistCloud],
   );
 
   // Persist local workspace whenever signed out
@@ -799,9 +814,9 @@ export default function App() {
           firebaseUser.email ?? '',
           firebaseUser.displayName ?? 'Agency Owner',
           bumpQuota,
+          resolvedPerms.canManageTeam,
         );
         setData(loaded.dataset);
-        setStudioTheme(loaded.settings.studioTheme);
         if (loaded.settings.mrrGoal >= 1000) {
           setMrrGoal(loaded.settings.mrrGoal);
         }
@@ -1020,7 +1035,6 @@ export default function App() {
         );
       },
       onSettingsData: (settings, meta) => {
-        setStudioTheme(settings.studioTheme);
         if (settings.mrrGoal >= 1000) {
           setMrrGoal(settings.mrrGoal);
         }
@@ -1051,12 +1065,26 @@ export default function App() {
         setSyncState(classified.kind === 'offline' ? 'offline_cached' : 'error');
         setAuthError(classified.message);
       },
+    },
+    {
+      callerEmail: userEmail ?? '',
+      canReadAllEmployeeProfiles: canManageTeam,
     });
 
     return () => {
       unsubscribeRealtime();
     };
-  }, [authReady, userUid, userEmailVerified, activeWorkspaceOwnerId, isRevoked, bumpQuota, showToast]);
+  }, [
+    authReady,
+    userUid,
+    userEmail,
+    userEmailVerified,
+    activeWorkspaceOwnerId,
+    isRevoked,
+    canManageTeam,
+    bumpQuota,
+    showToast,
+  ]);
 
   const handleCheckEmailVerification = async () => {
     if (!auth.currentUser) return;
@@ -1235,7 +1263,7 @@ export default function App() {
         ownerId,
         localSnap,
         mrrGoal,
-        studioTheme,
+        DEFAULT_STUDIO_THEME,
         bumpQuota,
         canManageTeam,
       );
@@ -1307,7 +1335,7 @@ export default function App() {
           ownerId,
           restoredDataset,
           mrrGoal,
-          studioTheme,
+          DEFAULT_STUDIO_THEME,
           bumpQuota,
           canManageTeam,
         );
@@ -1317,6 +1345,7 @@ export default function App() {
           user.email ?? restoredDataset.profile.email,
           user.displayName ?? restoredDataset.profile.displayName,
           bumpQuota,
+          canManageTeam,
         );
         setData(refreshed.dataset);
         showToast(
@@ -1592,6 +1621,294 @@ export default function App() {
     }));
     const leadName = existing?.businessName ?? id;
     emitLiveChange('lead', id, leadName, buildLiveChangeMessage('Deleted', 'Lead', leadName));
+  };
+
+  // Employee Database (Admin-Managed Personal Info + PDF Vault)
+  const handleCreateEmployeeProfile = async (
+    profile: EmployeeProfile,
+    pdfDoc?: EmployeePdfDocument | null,
+  ) => {
+    const record: EmployeeProfile = {
+      ...profile,
+      ownerId,
+      email: normalizeEmail(profile.email),
+    };
+    const ok = await persistCloud(async () => {
+      await createFirestoreRecord('employeeProfiles', record, bumpQuota);
+      if (pdfDoc) {
+        await saveEmployeePdfDocument(
+          { ...pdfDoc, id: record.id, ownerId, employeeEmail: record.email },
+          bumpQuota,
+        );
+      }
+    }, 'Could not save employee profile to Firebase.');
+    if (!ok) return;
+    if (pdfDoc) {
+      writeLocalEmployeePdf({ ...pdfDoc, id: record.id, ownerId, employeeEmail: record.email });
+    }
+    setData((prev) => ({
+      ...prev,
+      employeeProfiles: [
+        record,
+        ...(prev.employeeProfiles ?? []).filter((e) => e.id !== record.id),
+      ],
+    }));
+    emitLiveChange(
+      'employee',
+      record.id,
+      record.fullName,
+      buildLiveChangeMessage(
+        'Added',
+        'Employee Profile',
+        record.fullName,
+        `${record.designation || record.department}${record.pdfFileName ? ' · PDF attached' : ''}`,
+      ),
+    );
+  };
+
+  const handleUpdateEmployeeProfile = async (
+    id: string,
+    patch: Partial<EmployeeProfile>,
+    pdfDoc?: EmployeePdfDocument | null,
+  ) => {
+    const existing = (data.employeeProfiles ?? []).find((e) => e.id === id);
+    const cleanPatch: Partial<EmployeeProfile> = {
+      ...patch,
+      ...(patch.email !== undefined ? { email: normalizeEmail(patch.email) } : {}),
+    };
+    const resolvedEmail = normalizeEmail(
+      cleanPatch.email ?? existing?.email ?? pdfDoc?.employeeEmail ?? '',
+    );
+    const ok = await persistCloud(async () => {
+      await updateFirestoreRecord(
+        'employeeProfiles',
+        id,
+        cleanPatch as Record<string, unknown>,
+        bumpQuota,
+      );
+      if (pdfDoc) {
+        await saveEmployeePdfDocument(
+          {
+            ...pdfDoc,
+            id,
+            ownerId,
+            employeeEmail: resolvedEmail,
+          },
+          bumpQuota,
+        );
+      }
+    }, 'Could not update employee profile in Firebase.');
+    if (!ok) return;
+    if (pdfDoc) {
+      writeLocalEmployeePdf({
+        ...pdfDoc,
+        id,
+        ownerId,
+        employeeEmail: resolvedEmail,
+      });
+    }
+    setData((prev) => ({
+      ...prev,
+      employeeProfiles: (prev.employeeProfiles ?? []).map((e) =>
+        e.id === id ? { ...e, ...cleanPatch } : e,
+      ),
+    }));
+    emitLiveChange(
+      'employee',
+      id,
+      cleanPatch.fullName ?? existing?.fullName ?? id,
+      buildLiveChangeMessage(
+        'Updated',
+        'Employee Profile',
+        cleanPatch.fullName ?? existing?.fullName ?? id,
+        pdfDoc ? 'Updated profile & PDF document' : 'Updated employee details',
+      ),
+    );
+  };
+
+  const handleDeleteEmployeeProfile = async (id: string) => {
+    const existing = (data.employeeProfiles ?? []).find((e) => e.id === id);
+    const ok = await persistCloud(async () => {
+      await deleteFirestoreRecord('employeeProfiles', id, bumpQuota);
+      await deleteEmployeePdfDocument(id, bumpQuota);
+    }, 'Could not delete employee profile from Firebase.');
+    if (!ok) return;
+    removeLocalEmployeePdf(id);
+    setData((prev) => ({
+      ...prev,
+      employeeProfiles: (prev.employeeProfiles ?? []).filter((e) => e.id !== id),
+    }));
+    emitLiveChange(
+      'employee',
+      id,
+      existing?.fullName ?? id,
+      buildLiveChangeMessage('Deleted', 'Employee Profile', existing?.fullName ?? id),
+    );
+  };
+
+  const handleFetchEmployeePdf = async (empId: string): Promise<EmployeePdfDocument | null> => {
+    if (user && user.emailVerified) {
+      try {
+        const cloudDoc = await fetchEmployeePdfDocument(empId, bumpQuota);
+        if (cloudDoc) return cloudDoc;
+      } catch {
+        // fall through to local cache
+      }
+    }
+    const localMap = readLocalEmployeePdfMap();
+    return localMap[empId] ?? null;
+  };
+
+  // Sales Performance Competition Records (Shared Leaderboard)
+  const handleCreateSalesPerformance = async (rec: SalesPerformanceRecord) => {
+    const record: SalesPerformanceRecord = {
+      ...rec,
+      ownerId,
+    };
+    const ok = await persistCloud(() =>
+      createFirestoreRecord('salesPerformance', record, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      salesPerformance: [
+        record,
+        ...(prev.salesPerformance ?? []).filter((s) => s.id !== record.id),
+      ],
+    }));
+    emitLiveChange(
+      'sales_performance',
+      record.id,
+      record.employeeName,
+      buildLiveChangeMessage(
+        'Updated',
+        'Sales Performance',
+        record.employeeName,
+        `${record.leadsCollected} collected · ${record.leadsWorking} working · ${record.leadsCompleted} completed`,
+      ),
+    );
+  };
+
+  const handleUpdateSalesPerformance = async (
+    id: string,
+    patch: Partial<SalesPerformanceRecord>,
+  ) => {
+    const existing = (data.salesPerformance ?? []).find((s) => s.id === id);
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord(
+        'salesPerformance',
+        id,
+        patch as Record<string, unknown>,
+        bumpQuota,
+      ),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      salesPerformance: (prev.salesPerformance ?? []).map((s) =>
+        s.id === id ? { ...s, ...patch } : s,
+      ),
+    }));
+    emitLiveChange(
+      'sales_performance',
+      id,
+      patch.employeeName ?? existing?.employeeName ?? id,
+      buildLiveChangeMessage(
+        'Updated',
+        'Sales Performance',
+        patch.employeeName ?? existing?.employeeName ?? id,
+        'Leaderboard metrics updated',
+      ),
+    );
+  };
+
+  const handleDeleteSalesPerformance = async (id: string) => {
+    const existing = (data.salesPerformance ?? []).find((s) => s.id === id);
+    const ok = await persistCloud(() => deleteFirestoreRecord('salesPerformance', id, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      salesPerformance: (prev.salesPerformance ?? []).filter((s) => s.id !== id),
+    }));
+    emitLiveChange(
+      'sales_performance',
+      id,
+      existing?.employeeName ?? id,
+      buildLiveChangeMessage('Deleted', 'Sales Performance', existing?.employeeName ?? id),
+    );
+  };
+
+  // Timed Follow-Up & Calling Reminders (with Client Remarks + Admin Alerts)
+  const handleCreateFollowUpReminder = async (reminder: FollowUpReminder) => {
+    const record: FollowUpReminder = { ...reminder, ownerId };
+    const ok = await persistCloud(() =>
+      createFirestoreRecord('followUpReminders', record, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      followUpReminders: [
+        record,
+        ...(prev.followUpReminders ?? []).filter((r) => r.id !== record.id),
+      ],
+    }));
+    emitLiveChange(
+      'followup_reminder',
+      record.id,
+      record.businessName,
+      buildLiveChangeMessage(
+        'Added',
+        'Follow-Up Reminder',
+        record.businessName,
+        `${record.followUpDate} ${record.followUpTime} · "${record.clientRemarks.slice(0, 80)}"`,
+      ),
+    );
+  };
+
+  const handleUpdateFollowUpReminder = async (
+    id: string,
+    patch: Partial<FollowUpReminder>,
+  ) => {
+    const existing = (data.followUpReminders ?? []).find((r) => r.id === id);
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord('followUpReminders', id, patch as Record<string, unknown>, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      followUpReminders: (prev.followUpReminders ?? []).map((r) =>
+        r.id === id ? { ...r, ...patch } : r,
+      ),
+    }));
+    emitLiveChange(
+      'followup_reminder',
+      id,
+      patch.businessName ?? existing?.businessName ?? id,
+      buildLiveChangeMessage(
+        'Updated',
+        'Follow-Up Reminder',
+        patch.businessName ?? existing?.businessName ?? id,
+        patch.status === 'completed'
+          ? 'Marked Done'
+          : `${patch.followUpDate ?? existing?.followUpDate ?? ''} ${patch.followUpTime ?? existing?.followUpTime ?? ''}`.trim(),
+      ),
+    );
+  };
+
+  const handleDeleteFollowUpReminder = async (id: string) => {
+    const existing = (data.followUpReminders ?? []).find((r) => r.id === id);
+    const ok = await persistCloud(() => deleteFirestoreRecord('followUpReminders', id, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      followUpReminders: (prev.followUpReminders ?? []).filter((r) => r.id !== id),
+    }));
+    emitLiveChange(
+      'followup_reminder',
+      id,
+      existing?.businessName ?? id,
+      buildLiveChangeMessage('Deleted', 'Follow-Up Reminder', existing?.businessName ?? id),
+    );
   };
 
   // Quotations (Sales)
@@ -2682,7 +2999,7 @@ export default function App() {
             defaultTaxRate: nextProfile.defaultTaxRate,
             targetUtilization: nextProfile.targetUtilization,
             mrrGoal,
-            studioTheme,
+            studioTheme: DEFAULT_STUDIO_THEME,
           },
           bumpQuota,
         );
@@ -2728,13 +3045,23 @@ export default function App() {
         (ev.date === todayIso || isCalendarEventOverdue(ev, todayIso, nowTime)),
     ).length;
     const leadContacts = data.leadContacts ?? [];
-    const leadFollowUpsDue = leadContacts.filter(
+    const leadSheetFollowUpsDue = leadContacts.filter(
       (l) =>
         l.followUpDate &&
         l.status !== 'converted' &&
         l.status !== 'not_interested' &&
         l.followUpDate <= todayIso,
     ).length;
+    const followUpEval = evaluateFollowUpReminders(
+      data.followUpReminders ?? [],
+      todayIso,
+      nowTime,
+    );
+    const adminFollowUpEval = evaluateFollowUpReminders(
+      (data.followUpReminders ?? []).filter((r) => r.notifyAdmin),
+      todayIso,
+      nowTime,
+    );
     const recurringDueCount = data.recurringExpenses.filter((r) =>
       isRecurringExpenseDue(r, todayIso),
     ).length;
@@ -2743,7 +3070,9 @@ export default function App() {
       openActivities: data.chatterLogs.filter((l) => l.logType === 'activity' && !l.done).length,
       openDeals: data.deals.filter((d) => d.stage !== 'won' && d.stage !== 'lost').length,
       leadSheetCount: leadContacts.length,
-      leadFollowUpsDue,
+      leadFollowUpsDue:
+        leadSheetFollowUpsDue + followUpEval.overdueCount + followUpEval.dueNowCount + followUpEval.todayCount,
+      adminFollowUpsDue: adminFollowUpEval.overdueCount + adminFollowUpEval.dueNowCount,
       draftQuotes: data.quotations.filter((q) => q.status === 'draft' || q.status === 'sent').length,
       activeCampaigns: data.campaigns.filter((c) => c.status === 'active').length,
       pendingReviews: data.tasks.filter((t) => t.status === 'client_review').length,
@@ -2768,6 +3097,7 @@ export default function App() {
         calendarEvents: data.calendarEvents,
         recurringExpenses: data.recurringExpenses,
         leadContacts: data.leadContacts,
+        followUpReminders: data.followUpReminders ?? [],
         currency: data.profile.currency,
       }),
     [
@@ -2780,6 +3110,7 @@ export default function App() {
       data.calendarEvents,
       data.recurringExpenses,
       data.leadContacts,
+      data.followUpReminders,
       data.profile.currency,
     ],
   );
@@ -2851,7 +3182,7 @@ export default function App() {
 
   return (
     <div
-      data-studio-theme={studioTheme}
+      data-studio-theme={DEFAULT_STUDIO_THEME}
       className="min-h-screen studio-grid-bg flex flex-col text-[#14121E] overflow-x-clip"
     >
       {/* Neo-Pop Deep Studio Ink Top Application Ribbon (iOS Notch Safe-Area Aware) */}
@@ -2933,29 +3264,6 @@ export default function App() {
             </div>
           )}
 
-          {/* Compact Theme Palette Switcher (2xl+ only; also available on Home masthead) */}
-          <div
-            className="hidden 2xl:flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2 py-1"
-            title="Switch Studio Color Theme"
-          >
-            <Palette className="w-3.5 h-3.5 text-white/75 mr-0.5" />
-            {THEME_OPTIONS.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => handleChangeTheme(t.id)}
-                aria-label={`Switch to ${t.label} theme`}
-                title={t.label}
-                className={`h-4 w-4 rounded-full border-2 transition ${
-                  studioTheme === t.id
-                    ? 'border-[var(--studio-pop)] scale-110'
-                    : 'border-white/50 opacity-75 hover:opacity-100'
-                }`}
-                style={{ backgroundColor: t.swatch }}
-              />
-            ))}
-          </div>
-
           <button
             type="button"
             onClick={() => setCommandOpen(true)}
@@ -3030,42 +3338,74 @@ export default function App() {
                       All retainers, invoices, SLAs, and approvals are clear.
                     </div>
                   ) : (
-                    notifications.map((n) => (
-                      <button
-                        key={n.id}
-                        type="button"
-                        onClick={() => {
-                          if (n.targetSection === 'crm' && n.subTab) {
-                            openCrmTab(n.subTab);
-                          } else {
-                            navigateTo(n.targetSection);
-                          }
-                        }}
-                        className="w-full px-4 py-3 text-left hover:bg-[#FFFBF4] transition flex items-start gap-2.5"
-                      >
-                        <span
-                          className={`mt-0.5 shrink-0 rounded border border-[#14121E] px-1.5 py-0.5 text-[9px] font-extrabold uppercase ${
-                            n.severity === 'critical'
-                              ? 'bg-[#FFE4E6] text-[#9F1239]'
-                              : n.severity === 'warning'
-                                ? 'bg-[#FEF3C7] text-[#92400E]'
-                                : 'bg-[#E0E7FF] text-[#3730A3]'
-                          }`}
+                    notifications.map((n) => {
+                      const telHref = n.phone ? buildSafeTelHref(n.phone) : '';
+                      return (
+                        <div
+                          key={n.id}
+                          className="w-full px-4 py-3 hover:bg-[#FFFBF4] transition flex items-start justify-between gap-2.5"
                         >
-                          {n.category}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="font-display text-xs font-extrabold text-[#14121E] leading-snug">
-                            {n.title}
-                          </div>
-                          <div className="text-[11px] text-[#5B586B] mt-0.5 leading-snug">
-                            {n.detail}
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (n.targetSection === 'crm' && n.subTab) {
+                                openCrmTab(n.subTab);
+                              } else {
+                                navigateTo(n.targetSection);
+                              }
+                            }}
+                            className="flex-1 min-w-0 text-left flex items-start gap-2.5"
+                          >
+                            <span
+                              className={`mt-0.5 shrink-0 rounded border border-[#14121E] px-1.5 py-0.5 text-[9px] font-extrabold uppercase ${
+                                n.severity === 'critical'
+                                  ? 'bg-[#FFE4E6] text-[#9F1239]'
+                                  : n.severity === 'warning'
+                                    ? 'bg-[#FEF3C7] text-[#92400E]'
+                                    : 'bg-[#E0E7FF] text-[#3730A3]'
+                              }`}
+                            >
+                              {n.category}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="font-display text-xs font-extrabold text-[#14121E] leading-snug">
+                                {n.title}
+                              </div>
+                              <div className="text-[11px] text-[#5B586B] mt-0.5 leading-snug">
+                                {n.detail}
+                              </div>
+                            </div>
+                          </button>
+                          {telHref && (
+                            <a
+                              href={telHref}
+                              onClick={(e) => e.stopPropagation()}
+                              aria-label={`Call ${n.title}`}
+                              className="shrink-0 mt-0.5 inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#16A34A] px-2 py-1 text-[10px] font-extrabold text-white hover:brightness-105 transition"
+                            >
+                              <PhoneCall className="w-3 h-3" />
+                              Call
+                            </a>
+                          )}
                         </div>
-                      </button>
-                    ))
+                      );
+                    })
                   )}
                 </div>
+                {canManageTeam && (
+                  <div className="border-t-2 border-[#14121E]/15 bg-[#F5F2EB] px-4 py-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[#5B586B]">
+                      Owner &amp; Admin Call Alerts
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => openCrmTab('reminders')}
+                      className="text-[11px] font-extrabold text-[#6D28D9] hover:underline"
+                    >
+                      Open Call Reminders →
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -3101,6 +3441,11 @@ export default function App() {
             >
               <ShieldCheck className="w-3.5 h-3.5" />
               <span className="hidden lg:inline">Admin</span>
+              {badgeCounts.adminFollowUpsDue > 0 && (
+                <span className="rounded bg-[#E11D48] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-white">
+                  {badgeCounts.adminFollowUpsDue}
+                </span>
+              )}
             </button>
           )}
 
@@ -3373,8 +3718,6 @@ export default function App() {
           counts={badgeCounts}
           chatterLogs={data.chatterLogs}
           syncState={syncState}
-          studioTheme={studioTheme}
-          onChangeTheme={handleChangeTheme}
           mrrGoal={mrrGoal}
           onChangeMrrGoal={handleChangeMrrGoal}
           activeRole={activeRole}
@@ -3515,11 +3858,18 @@ export default function App() {
                 <CrmPipelineView
                   ownerId={ownerId}
                   currency={data.profile.currency}
-                  currentUserName={data.profile.displayName}
+                  currentUserName={user?.displayName || data.profile.displayName}
                   clients={data.clients}
                   deals={data.deals}
                   leadContacts={data.leadContacts ?? []}
+                  followUpReminders={data.followUpReminders ?? []}
                   timeEntries={data.timeEntries}
+                  quotations={data.quotations}
+                  campaigns={data.campaigns}
+                  tasks={data.tasks}
+                  invoices={data.invoices}
+                  tickets={data.tickets}
+                  chatterLogs={data.chatterLogs}
                   initialSubTab={crmSubTab}
                   onCreateClient={handleCreateClient}
                   onUpdateClient={handleUpdateClient}
@@ -3527,10 +3877,50 @@ export default function App() {
                   onCreateDeal={handleCreateDeal}
                   onUpdateDeal={handleUpdateDeal}
                   onDeleteDeal={handleDeleteDeal}
+                  onDeleteQuotation={handleDeleteQuotation}
+                  onDeleteTask={handleDeleteTask}
+                  onDeleteInvoice={handleDeleteInvoice}
+                  onDeleteTicket={handleDeleteTicket}
+                  onDeleteChatterLog={handleDeleteChatterLog}
+                  onAddClientNote={(client, noteText) =>
+                    handleAddChatterLog({
+                      channel: 'record-note',
+                      recordType: 'client',
+                      recordId: client.id,
+                      recordTitle: client.name,
+                      author: actorLabel,
+                      message: noteText,
+                      logType: 'note',
+                      activityDueDate: '',
+                      done: false,
+                    })
+                  }
+                  onQuickCreateInvoiceForClient={async (client) => {
+                    const inv = buildRetainerInvoiceForClient(
+                      client,
+                      ownerId,
+                      data.profile.defaultTaxRate,
+                      getTodayIsoLocal(),
+                      1046 + data.invoices.length,
+                    );
+                    await handleCreateInvoice(inv);
+                    showToast(
+                      `Generated retainer invoice ${inv.invoiceNumber} for ${client.name}.`,
+                      'Open Accounting',
+                      'finance',
+                    );
+                  }}
+                  onOpenPortal={(clientId) => {
+                    setPortalClientId(clientId);
+                    navigateTo('portal');
+                  }}
                   onCreateLeadContact={handleCreateLeadContact}
                   onBulkCreateLeadContacts={handleBulkCreateLeadContacts}
                   onUpdateLeadContact={handleUpdateLeadContact}
                   onDeleteLeadContact={handleDeleteLeadContact}
+                  onCreateFollowUpReminder={handleCreateFollowUpReminder}
+                  onUpdateFollowUpReminder={handleUpdateFollowUpReminder}
+                  onDeleteFollowUpReminder={handleDeleteFollowUpReminder}
                   onConvertDealToClient={handleConvertDealToClient}
                   onCreateQuotationFromDeal={handleCreateQuotationFromDeal}
                   onOpenChatter={setChatterCtx}
@@ -3644,6 +4034,14 @@ export default function App() {
                   ownerId={ownerId}
                   agencyName={data.profile.agencyName}
                   canManageTeam={canManageTeam}
+                  viewerEmail={user?.email ?? data.profile.email ?? null}
+                  viewerName={user?.displayName || data.profile.displayName || 'Team Member'}
+                  employeeProfiles={data.employeeProfiles ?? []}
+                  salesPerformance={data.salesPerformance ?? []}
+                  leadContacts={data.leadContacts ?? []}
+                  onFetchEmployeePdf={handleFetchEmployeePdf}
+                  onOpenAdminPanel={canManageTeam ? () => navigateTo('admin') : undefined}
+                  onNotify={(msg) => showToast(msg)}
                   teamMembers={data.teamMembers}
                   leaveRequests={data.leaveRequests}
                   clients={data.clients}
@@ -3653,6 +4051,7 @@ export default function App() {
                   onChangeActiveRole={handleChangeActiveRole}
                   onAddTeamMember={handleAddMemberFromHr}
                   onUpdateTeamMember={handleUpdateMember}
+                  onDeleteTeamMember={handleDeleteMember}
                   onAddLeaveRequest={handleAddLeaveRequest}
                   onUpdateLeaveStatus={handleUpdateLeaveStatus}
                   onDeleteLeaveRequest={handleDeleteLeaveRequest}
@@ -3708,11 +4107,17 @@ export default function App() {
                 <AdminPanelView
                   ownerId={ownerId}
                   agencyName={data.profile.agencyName}
+                  currency={data.profile.currency}
+                  currentUserName={user?.displayName || data.profile.displayName || 'Admin'}
                   isFirebaseAuthenticated={Boolean(user)}
                   firebaseEmail={user?.email ?? null}
                   adminSession={adminSession}
                   workspaceRoles={data.workspaceRoles}
                   clients={data.clients}
+                  leadContacts={data.leadContacts ?? []}
+                  employeeProfiles={data.employeeProfiles ?? []}
+                  salesPerformance={data.salesPerformance ?? []}
+                  followUpReminders={data.followUpReminders ?? []}
                   syncState={syncState}
                   lastSyncedAt={lastSyncedAt}
                   isOnline={isOnline}
@@ -3730,6 +4135,16 @@ export default function App() {
                   }
                   onUpdateRole={handleUpdateWorkspaceRole}
                   onDeleteRole={handleDeleteWorkspaceRole}
+                  onCreateEmployeeProfile={handleCreateEmployeeProfile}
+                  onUpdateEmployeeProfile={handleUpdateEmployeeProfile}
+                  onDeleteEmployeeProfile={handleDeleteEmployeeProfile}
+                  onFetchEmployeePdf={handleFetchEmployeePdf}
+                  onCreateSalesPerformance={handleCreateSalesPerformance}
+                  onUpdateSalesPerformance={handleUpdateSalesPerformance}
+                  onDeleteSalesPerformance={handleDeleteSalesPerformance}
+                  onCreateFollowUpReminder={handleCreateFollowUpReminder}
+                  onUpdateFollowUpReminder={handleUpdateFollowUpReminder}
+                  onDeleteFollowUpReminder={handleDeleteFollowUpReminder}
                   onConnectFirebase={handleSignIn}
                   onForceRefresh={
                     user ? () => refreshCloudWorkspace(user, ownerId) : undefined
@@ -3737,6 +4152,7 @@ export default function App() {
                   onSyncLocalToCloud={handleSyncLocalToCloud}
                   onRevokeAllAdminSessions={handleRevokeAllAdminSessions}
                   onLockAndSignOut={handleSignOut}
+                  onNotify={(msg) => showToast(msg)}
                 />
               )}
 
@@ -3798,6 +4214,7 @@ export default function App() {
         onClose={() => setChatterCtx(null)}
         onAddLog={handleAddChatterLog}
         onToggleDone={handleToggleChatterDone}
+        onDeleteLog={handleDeleteChatterLog}
       />
 
       {/* Global Studio Command Palette (Ctrl+K / /) */}
@@ -4019,7 +4436,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Offline PWA Banner */}
+      {/* Android 1-Tap Direct Install Banner & Offline Indicator */}
+      <AndroidDirectInstallBanner />
       <OfflineIndicator />
     </div>
   );

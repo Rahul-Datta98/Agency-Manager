@@ -19,10 +19,10 @@ import {
   Pencil,
   Plus,
   Search,
-  Trash2,
   User,
   X,
 } from 'lucide-react';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import type {
   CalendarEvent,
   CalendarEventCategory,
@@ -589,17 +589,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           >
             <Pencil className="h-3.5 w-3.5" />
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              void onDeleteEvent(ev.id);
+          <ConfirmDeleteButton
+            ariaLabel={`Delete ${ev.title}`}
+            onConfirm={async () => {
+              await onDeleteEvent(ev.id);
               onNotify(`Deleted "${ev.title}" from calendar.`);
             }}
-            aria-label={`Delete ${ev.title}`}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border-2 border-[#14121E] bg-white text-[#9F1239] hover:bg-[#FFE4E6] transition"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
+            size="xs"
+          />
         </div>
       </div>
     );

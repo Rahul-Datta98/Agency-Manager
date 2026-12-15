@@ -279,8 +279,8 @@ export function LoginView({
           </h1>
 
           <p className="text-sm sm:text-base text-[#5B586B] max-w-lg leading-relaxed">
-            Run CRM, Google-Sheets lead tracking, free GPS local lead search, Studio Calendar,
-            INR (₹) accounting, recurring expenses, and client portals in one real-time workspace.
+            Run CRM, upload lead datasheets with 1-click direct calling, follow-up call reminders,
+            employee performance tracking, INR (₹) accounting, and client portals in one real-time workspace.
           </p>
 
           <div className="hidden sm:grid grid-cols-2 gap-3 pt-1">
@@ -290,17 +290,17 @@ export function LoginView({
                 15-Module Access Control
               </div>
               <p className="text-xs text-[#5B586B] mt-1 leading-relaxed">
-                Admin grants each team email exact module access across all 15 agency sections.
+                Admin grants each team email exact module access and manages private employee records.
               </p>
             </div>
 
             <div className="studio-card-sm p-3.5 bg-white">
               <div className="flex items-center gap-2 font-display text-xs font-extrabold text-[#14121E]">
                 <FileSpreadsheet className="w-4 h-4 text-[#FF5C35] shrink-0" />
-                Lead Sheet &amp; Area Search
+                Lead Datasheet &amp; 1-Click Call
               </div>
               <p className="text-xs text-[#5B586B] mt-1 leading-relaxed">
-                Track partner leads in a live sheet and discover local cafes &amp; shops via GPS.
+                Upload lead CSV sheets, dial leads in one click, and schedule timed follow-up call alerts.
               </p>
             </div>
 

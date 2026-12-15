@@ -11,10 +11,8 @@ import {
   Globe,
   KanbanSquare,
   LifeBuoy,
-  MapPin,
   Megaphone,
   MessageSquare,
-  Palette,
   Pencil,
   PhoneCall,
   Radio,
@@ -26,6 +24,7 @@ import {
   Sparkles,
   Table2,
   Target,
+  Trophy,
   Users,
   Zap,
 } from 'lucide-react';
@@ -62,6 +61,7 @@ interface OdooHomeViewProps {
     openDeals: number;
     leadSheetCount?: number;
     leadFollowUpsDue?: number;
+    followUpRemindersDue?: number;
     draftQuotes: number;
     activeCampaigns: number;
     pendingReviews: number;
@@ -74,23 +74,15 @@ interface OdooHomeViewProps {
   };
   chatterLogs?: ChatterLog[];
   syncState?: CloudSyncState;
-  studioTheme: StudioThemeId;
-  onChangeTheme: (theme: StudioThemeId) => void;
   mrrGoal: number;
   onChangeMrrGoal: (nextGoal: number) => void;
   activeRole?: WorkspaceRoleType;
   allowedSections?: Set<NavSection>;
   canOpenAdmin?: boolean;
   onOpenApp: (section: NavSection) => void;
-  onOpenCrmTab?: (subTab: 'pipeline' | 'clients' | 'sheet' | 'leads') => void;
+  onOpenCrmTab?: (subTab: 'pipeline' | 'clients' | 'sheet' | 'reminders') => void;
   onJumpToRecord?: (recordType: string) => void;
 }
-
-const THEME_OPTIONS: { id: StudioThemeId; label: string; swatch: string }[] = [
-  { id: 'pop', label: 'Pop Studio', swatch: 'bg-[#7C3AED]' },
-  { id: 'acid', label: 'Acid Ink', swatch: 'bg-[#0F766E]' },
-  { id: 'sunset', label: 'Sunset', swatch: 'bg-[#E11D48]' },
-];
 
 const CATEGORY_TABS: { id: AppCategory; label: string }[] = [
   { id: 'all', label: 'All Apps' },
@@ -106,8 +98,6 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   counts,
   chatterLogs = [],
   syncState = 'local_only',
-  studioTheme,
-  onChangeTheme,
   mrrGoal,
   onChangeMrrGoal,
   activeRole = 'owner',
@@ -152,7 +142,7 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
       {
         id: 'crm',
         label: 'CRM',
-        subtitle: 'Pipeline, Lead Sheet & GPS',
+        subtitle: 'Pipeline, Datasheet & Calls',
         category: 'growth',
         icon: Briefcase,
         iconBoxClass: 'bg-[#C8FF2E] text-[#14121E]',
@@ -322,16 +312,16 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
       onClick: () => onOpenApp('calendar'),
     },
     canSee('crm') && {
-      key: 'leads',
+      key: 'reminders',
       label: 'Follow-Ups',
-      value: counts.leadFollowUpsDue ?? 0,
+      value: (counts.followUpRemindersDue ?? 0) + (counts.leadFollowUpsDue ?? 0),
       hint:
-        (counts.leadFollowUpsDue ?? 0) > 0
-          ? 'Due in sheet'
-          : `${counts.leadSheetCount ?? 0} in sheet`,
+        (counts.followUpRemindersDue ?? 0) > 0
+          ? 'Call reminders due'
+          : `${counts.leadSheetCount ?? 0} in datasheet`,
       icon: PhoneCall,
       accent: 'text-[#7C3AED]',
-      onClick: () => (onOpenCrmTab ? onOpenCrmTab('sheet') : onOpenApp('crm')),
+      onClick: () => (onOpenCrmTab ? onOpenCrmTab('reminders') : onOpenApp('crm')),
     },
     canSee('finance') && {
       key: 'recurring',
@@ -398,33 +388,6 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
                       <span className="sm:hidden">Tap search above to jump anywhere.</span>
                     </p>
                   </div>
-                </div>
-
-                {/* Live Studio Palette Switcher */}
-                <div
-                  className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[var(--studio-canvas)] p-1"
-                  role="group"
-                  aria-label="Studio color palette"
-                >
-                  <Palette className="ml-1.5 mr-1 h-3.5 w-3.5 text-[#58546B]" />
-                  {THEME_OPTIONS.map((opt) => {
-                    const active = studioTheme === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => onChangeTheme(opt.id)}
-                        className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold transition whitespace-nowrap ${
-                          active
-                            ? 'bg-[#14121E] text-white'
-                            : 'text-[#14121E] hover:bg-white'
-                        }`}
-                      >
-                        <span className={`h-2.5 w-2.5 rounded-full border border-white/60 ${opt.swatch}`} />
-                        <span className="hidden sm:inline">{opt.label}</span>
-                      </button>
-                    );
-                  })}
                 </div>
               </div>
 
@@ -704,17 +667,27 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               className="studio-btn-pop px-3 py-1.5 text-xs shrink-0"
             >
               <Table2 className="h-3.5 w-3.5" />
-              Lead Sheet
+              Lead Datasheet
             </button>
           )}
           {canSee('crm') && (
             <button
               type="button"
-              onClick={() => (onOpenCrmTab ? onOpenCrmTab('leads') : onOpenApp('crm'))}
+              onClick={() => (onOpenCrmTab ? onOpenCrmTab('reminders') : onOpenApp('crm'))}
               className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
             >
-              <MapPin className="h-3.5 w-3.5 text-[#FF5C35]" />
-              Area Leads (GPS)
+              <PhoneCall className="h-3.5 w-3.5 text-[#FF5C35]" />
+              Call Reminders
+            </button>
+          )}
+          {canSee('hr') && (
+            <button
+              type="button"
+              onClick={() => onOpenApp('hr')}
+              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
+            >
+              <Trophy className="h-3.5 w-3.5 text-[#7C3AED]" />
+              Sales Competition
             </button>
           )}
           {canSee('calendar') && (

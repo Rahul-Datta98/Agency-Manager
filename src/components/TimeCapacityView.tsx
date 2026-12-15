@@ -6,10 +6,10 @@ import {
   Plus,
   Square,
   Timer,
-  Trash2,
   UserPlus,
   Zap,
 } from 'lucide-react';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import type {
   Client,
   CurrencyCode,
@@ -443,14 +443,11 @@ export function TimeCapacityView({
                   >
                     {u.utilizationPct}%
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => void onDeleteMember(u.memberId)}
-                    aria-label={`Remove ${u.memberName}`}
-                    className="p-1 text-[#5B586B] hover:text-[#E11D48]"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <ConfirmDeleteButton
+                    ariaLabel={`Remove ${u.memberName}`}
+                    onConfirm={() => onDeleteMember(u.memberId)}
+                    size="xs"
+                  />
                 </div>
               </div>
 
@@ -585,14 +582,11 @@ export function TimeCapacityView({
                     )}
                   </td>
                   <td className="py-3 px-4 text-right">
-                    <button
-                      type="button"
-                      onClick={() => void onDeleteTimeEntry(entry.id)}
-                      aria-label={`Delete time entry ${entry.taskTitle}`}
-                      className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <ConfirmDeleteButton
+                      ariaLabel={`Delete time entry ${entry.taskTitle}`}
+                      onConfirm={() => onDeleteTimeEntry(entry.id)}
+                      size="sm"
+                    />
                   </td>
                 </tr>
               ))}

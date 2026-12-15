@@ -8,24 +8,33 @@ import {
   Kanban,
   List,
   MessageSquare,
+  Package,
   Pencil,
   Plus,
   Printer,
   Receipt,
   Search,
   Send,
-  Trash2,
 } from 'lucide-react';
 import { Modal } from './Modal';
 import type { ChatterRecordContext } from './OdooChatterDrawer';
-import type { Client, CurrencyCode, Quotation, QuotationStatus } from '../types/erp';
+import type {
+  Client,
+  CurrencyCode,
+  Quotation,
+  QuotationStatus,
+  ServiceCatalogItem,
+} from '../types/erp';
 import { QUOTATION_STATUSES } from '../types/erp';
 import {
   computeQuotationTotal,
   formatCurrency,
   formatCurrencyExact,
+  generateSafeId,
   sanitizeText,
 } from '../utils/erpCalculations';
+import { loadServiceCatalog, saveServiceCatalog } from '../utils/odooFeatures';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 
 interface SalesQuotationsViewProps {
   agencyName: string;
@@ -62,6 +71,7 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
   onCreateInvoiceFromQuotation,
   onOpenChatter,
 }) => {
+  const [salesTab, setSalesTab] = useState<'quotations' | 'catalog'>('quotations');
   const [viewMode, setViewMode] = useState<'list' | 'kanban'>('list');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | QuotationStatus>('all');
@@ -71,13 +81,26 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
   const [dragQuoteId, setDragQuoteId] = useState<string | null>(null);
   const [dragOverStatus, setDragOverStatus] = useState<QuotationStatus | null>(null);
 
+  // Odoo Products & Services Rate Card state
+  const [catalog, setCatalog] = useState<ServiceCatalogItem[]>(() => loadServiceCatalog());
+  const [catalogModalOpen, setCatalogModalOpen] = useState(false);
+  const [editingSvc, setEditingSvc] = useState<ServiceCatalogItem | null>(null);
+  const [svcSku, setSvcSku] = useState('');
+  const [svcName, setSvcName] = useState('');
+  const [svcCat, setSvcCat] = useState<ServiceCatalogItem['category']>('Retainer');
+  const [svcUnit, setSvcUnit] = useState<ServiceCatalogItem['billingUnit']>('per month');
+  const [svcPrice, setSvcPrice] = useState('35000');
+  const [svcTax, setSvcTax] = useState(String(defaultTaxRate));
+  const [svcHours, setSvcHours] = useState('30');
+  const [svcDesc, setSvcDesc] = useState('');
+
   // Modal state
   const [selectedClientId, setSelectedClientId] = useState('');
   const [prospectName, setProspectName] = useState('');
   const [title, setTitle] = useState('');
   const [validUntil, setValidUntil] = useState('2027-01-31');
-  const [retainerAmount, setRetainerAmount] = useState('14000');
-  const [setupFee, setSetupFee] = useState('3500');
+  const [retainerAmount, setRetainerAmount] = useState('45000');
+  const [setupFee, setSetupFee] = useState('10000');
   const [discountPct, setDiscountPct] = useState('0');
   const [taxRate, setTaxRate] = useState(String(defaultTaxRate));
   const [lineItemsText, setLineItemsText] = useState(
@@ -85,6 +108,79 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
   );
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
+
+  const persistCatalog = (next: ServiceCatalogItem[]) => {
+    setCatalog(next);
+    saveServiceCatalog(next);
+  };
+
+  const openNewCatalogItem = () => {
+    setEditingSvc(null);
+    setSvcSku(`DM-SVC-${String(catalog.length + 1).padStart(2, '0')}`);
+    setSvcName('');
+    setSvcCat('Retainer');
+    setSvcUnit('per month');
+    setSvcPrice('35000');
+    setSvcTax(String(defaultTaxRate));
+    setSvcHours('30');
+    setSvcDesc('');
+    setCatalogModalOpen(true);
+  };
+
+  const openEditCatalogItem = (item: ServiceCatalogItem) => {
+    setEditingSvc(item);
+    setSvcSku(item.sku);
+    setSvcName(item.name);
+    setSvcCat(item.category);
+    setSvcUnit(item.billingUnit);
+    setSvcPrice(String(item.unitPrice));
+    setSvcTax(String(item.taxRate));
+    setSvcHours(String(item.defaultHours));
+    setSvcDesc(item.description);
+    setCatalogModalOpen(true);
+  };
+
+  const handleSaveCatalogItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!svcName.trim()) return;
+    const item: ServiceCatalogItem = {
+      id: editingSvc?.id ?? generateSafeId('svc'),
+      sku: sanitizeText(svcSku || 'DM-SVC', 24).toUpperCase(),
+      name: sanitizeText(svcName, 120),
+      category: svcCat,
+      billingUnit: svcUnit,
+      unitPrice: Math.max(0, Number(svcPrice) || 0),
+      taxRate: Math.max(0, Math.min(50, Number(svcTax) || defaultTaxRate)),
+      defaultHours: Math.max(0, Number(svcHours) || 0),
+      description: sanitizeText(svcDesc, 300),
+    };
+    const next = editingSvc
+      ? catalog.map((c) => (c.id === editingSvc.id ? item : c))
+      : [item, ...catalog];
+    persistCatalog(next);
+    setCatalogModalOpen(false);
+  };
+
+  const handleDeleteCatalogItem = (id: string) => {
+    persistCatalog(catalog.filter((c) => c.id !== id));
+  };
+
+  const openQuoteFromService = (item: ServiceCatalogItem) => {
+    setEditingQuote(null);
+    setSelectedClientId(clients[0]?.id ?? '');
+    setProspectName('');
+    setTitle(item.name);
+    setValidUntil('2027-01-31');
+    setRetainerAmount(item.billingUnit === 'per month' ? String(item.unitPrice) : '0');
+    setSetupFee(item.billingUnit === 'per month' ? '0' : String(item.unitPrice));
+    setDiscountPct('0');
+    setTaxRate(String(item.taxRate));
+    setLineItemsText(`${item.name} (${item.sku}) — ${item.description || item.billingUnit}`);
+    setNotes(`Prepared from Desi Muchads Service Catalog (${item.sku}).`);
+    setError('');
+    setSalesTab('quotations');
+    setShowModal(true);
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -252,73 +348,172 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Control Panel */}
-      <div className="studio-card-sm px-5 py-3.5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="studio-card-sm px-5 py-3.5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={openNewQuoteModal}
-            className="studio-btn-primary px-4 py-2 text-xs"
-          >
-            <Plus className="h-4 w-4" />
-            New Quotation
-          </button>
-          <div>
-            <h1 className="font-display text-lg font-extrabold text-[#14121E]">
-              Quotations &amp; Sales Orders
-            </h1>
-            <p className="text-xs font-medium text-[#58546B]">
-              {metrics.openCount} open quotes · {metrics.readyToInvoiceCount} confirmed ready to invoice
-            </p>
+          <div className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[var(--studio-canvas)] p-1">
+            <button
+              type="button"
+              onClick={() => setSalesTab('quotations')}
+              className={`px-3 py-1.5 text-xs font-extrabold rounded-lg transition whitespace-nowrap ${
+                salesTab === 'quotations'
+                  ? 'bg-[#14121E] text-[var(--studio-pop)]'
+                  : 'text-[#14121E] hover:bg-white'
+              }`}
+            >
+              Quotations ({quotations.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSalesTab('catalog')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold rounded-lg transition whitespace-nowrap ${
+                salesTab === 'catalog'
+                  ? 'bg-[#14121E] text-[var(--studio-pop)]'
+                  : 'text-[#14121E] hover:bg-white'
+              }`}
+            >
+              <Package className="w-3.5 h-3.5" />
+              Services &amp; Rate Card ({catalog.length})
+            </button>
           </div>
+          {salesTab === 'quotations' ? (
+            <button
+              type="button"
+              onClick={openNewQuoteModal}
+              className="studio-btn-primary px-4 py-2 text-xs"
+            >
+              <Plus className="h-4 w-4" />
+              New Quotation
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={openNewCatalogItem}
+              className="studio-btn-primary px-4 py-2 text-xs"
+            >
+              <Plus className="h-4 w-4" />
+              Add Service Package
+            </button>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#58546B]" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search S00041, client..."
-              className="studio-input !pl-8 !py-1.5 !w-48 !text-xs"
-            />
-          </div>
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'all' | QuotationStatus)}
-            className="studio-input !w-auto !py-1.5 !text-xs font-bold"
-          >
-            <option value="all">All Statuses</option>
-            {QUOTATION_STATUSES.map((st) => (
-              <option key={st.value} value={st.value}>
-                {st.label}
-              </option>
-            ))}
-          </select>
-          <div className="inline-flex rounded-xl border-2 border-[#14121E] bg-[var(--studio-canvas)] p-0.5">
-            <button
-              type="button"
-              onClick={() => setViewMode('list')}
-              aria-label="List view"
-              className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
-                viewMode === 'list' ? 'bg-[#14121E] text-[var(--studio-pop)]' : 'text-[#14121E]'
-              }`}
+        {salesTab === 'quotations' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#58546B]" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search S00041, client..."
+                className="studio-input !pl-8 !py-1.5 !w-48 !text-xs"
+              />
+            </div>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | QuotationStatus)}
+              className="studio-input !w-auto !py-1.5 !text-xs font-bold"
             >
-              <List className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('kanban')}
-              aria-label="Kanban view"
-              className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
-                viewMode === 'kanban' ? 'bg-[#14121E] text-[var(--studio-pop)]' : 'text-[#14121E]'
-              }`}
-            >
-              <Kanban className="h-3.5 w-3.5" />
-            </button>
+              <option value="all">All Statuses</option>
+              {QUOTATION_STATUSES.map((st) => (
+                <option key={st.value} value={st.value}>
+                  {st.label}
+                </option>
+              ))}
+            </select>
+            <div className="inline-flex rounded-xl border-2 border-[#14121E] bg-[var(--studio-canvas)] p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                aria-label="List view"
+                className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+                  viewMode === 'list' ? 'bg-[#14121E] text-[var(--studio-pop)]' : 'text-[#14121E]'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('kanban')}
+                aria-label="Kanban view"
+                className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+                  viewMode === 'kanban' ? 'bg-[#14121E] text-[var(--studio-pop)]' : 'text-[#14121E]'
+                }`}
+              >
+                <Kanban className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
+
+      {/* Odoo Products & Services Rate Card Tab */}
+      {salesTab === 'catalog' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {catalog.map((svc) => (
+            <div
+              key={svc.id}
+              className="studio-card p-5 flex flex-col justify-between gap-4 bg-white"
+            >
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="rounded-md border border-[#14121E] bg-[#F5F2EB] px-2 py-0.5 font-mono text-[11px] font-extrabold text-[#7C3AED]">
+                    {svc.sku}
+                  </span>
+                  <span className="rounded-md border border-[#14121E] bg-[#D7FF40] px-2 py-0.5 text-[10px] font-extrabold text-[#14121E]">
+                    {svc.category}
+                  </span>
+                </div>
+                <h3 className="font-display text-base font-extrabold text-[#14121E]">
+                  {svc.name}
+                </h3>
+                <p className="text-xs text-[#5B586B] leading-relaxed">{svc.description}</p>
+              </div>
+
+              <div className="space-y-3 pt-3 border-t-2 border-dashed border-[#14121E]/15">
+                <div className="flex items-baseline justify-between">
+                  <div>
+                    <span className="font-mono text-lg font-extrabold text-[#14121E] tabular-nums">
+                      {formatCurrency(svc.unitPrice, currency)}
+                    </span>
+                    <span className="ml-1 text-xs font-bold text-[#5B586B]">
+                      {svc.billingUnit}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono font-bold text-[#5B586B]">
+                    +{svc.taxRate}% GST · {svc.defaultHours}h
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openQuoteFromService(svc)}
+                    className="studio-btn-primary px-3 py-1.5 text-xs flex-1 justify-center"
+                  >
+                    <FilePlus2 className="w-3.5 h-3.5" />
+                    Build Quote
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openEditCatalogItem(svc)}
+                    aria-label={`Edit service ${svc.name}`}
+                    className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[#D7FF40]"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                  <ConfirmDeleteButton
+                    ariaLabel={`Delete service ${svc.name}`}
+                    onConfirm={() => handleDeleteCatalogItem(svc.id)}
+                  />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {salesTab === 'quotations' && (
+        <>
 
       {/* KPI Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -463,14 +658,10 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
                           >
                             <MessageSquare className="h-3.5 w-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteQuotation(q.id)}
-                            title="Delete quotation"
-                            className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-rose-500 hover:text-white transition"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          <ConfirmDeleteButton
+                            ariaLabel={`Delete quotation ${q.quoteNumber}`}
+                            onConfirm={() => onDeleteQuotation(q.id)}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -564,23 +755,30 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
                             Chatter
                           </button>
                         </div>
-                        {q.status === 'confirmed' ? (
-                          <button
-                            type="button"
-                            onClick={() => onCreateInvoiceFromQuotation(q)}
-                            className="studio-btn-primary px-2 py-0.5 text-[11px]"
-                          >
-                            Invoice
-                          </button>
-                        ) : q.status !== 'invoiced' ? (
-                          <button
-                            type="button"
-                            onClick={() => onUpdateQuotationStatus(q.id, 'confirmed')}
-                            className="studio-btn-pop px-2 py-0.5 text-[11px]"
-                          >
-                            Confirm
-                          </button>
-                        ) : null}
+                        <div className="flex items-center gap-1.5">
+                          {q.status === 'confirmed' ? (
+                            <button
+                              type="button"
+                              onClick={() => onCreateInvoiceFromQuotation(q)}
+                              className="studio-btn-primary px-2 py-0.5 text-[11px]"
+                            >
+                              Invoice
+                            </button>
+                          ) : q.status !== 'invoiced' ? (
+                            <button
+                              type="button"
+                              onClick={() => onUpdateQuotationStatus(q.id, 'confirmed')}
+                              className="studio-btn-pop px-2 py-0.5 text-[11px]"
+                            >
+                              Confirm
+                            </button>
+                          ) : null}
+                          <ConfirmDeleteButton
+                            size="xs"
+                            ariaLabel={`Delete quotation ${q.quoteNumber}`}
+                            onConfirm={() => onDeleteQuotation(q.id)}
+                          />
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -595,6 +793,132 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
           })}
         </div>
       )}
+        </>
+      )}
+
+      {/* Service Catalog Create / Edit Modal */}
+      <Modal
+        open={catalogModalOpen}
+        title={editingSvc ? `Edit Service — ${editingSvc.sku}` : 'Add Agency Service Package'}
+        subtitle="Reusable rate card item for 1-click Odoo Quotations & Sales Orders."
+        onClose={() => setCatalogModalOpen(false)}
+      >
+        <form onSubmit={handleSaveCatalogItem} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">SKU Code</label>
+              <input
+                type="text"
+                value={svcSku}
+                onChange={(e) => setSvcSku(e.target.value)}
+                className="studio-input font-mono uppercase"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Service Name *</label>
+              <input
+                type="text"
+                required
+                value={svcName}
+                onChange={(e) => setSvcName(e.target.value)}
+                placeholder="e.g., Performance Reels + Meta Ads Pack"
+                className="studio-input"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Category</label>
+              <select
+                value={svcCat}
+                onChange={(e) => setSvcCat(e.target.value as ServiceCatalogItem['category'])}
+                className="studio-input"
+              >
+                <option value="Retainer">Retainer</option>
+                <option value="Creative & Video">Creative &amp; Video</option>
+                <option value="Paid Media">Paid Media</option>
+                <option value="SEO & Web">SEO &amp; Web</option>
+                <option value="Strategy">Strategy</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Billing Unit</label>
+              <select
+                value={svcUnit}
+                onChange={(e) => setSvcUnit(e.target.value as ServiceCatalogItem['billingUnit'])}
+                className="studio-input"
+              >
+                <option value="per month">Per Month (Retainer)</option>
+                <option value="one-time">One-Time Setup / Project</option>
+                <option value="per pack">Per Creative Pack</option>
+                <option value="per sprint">Per Sprint</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">
+                Unit Price ({currency})
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="500"
+                value={svcPrice}
+                onChange={(e) => setSvcPrice(e.target.value)}
+                className="studio-input font-mono tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">GST / Tax (%)</label>
+              <input
+                type="number"
+                min="0"
+                max="50"
+                value={svcTax}
+                onChange={(e) => setSvcTax(e.target.value)}
+                className="studio-input font-mono tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Est. Hours</label>
+              <input
+                type="number"
+                min="0"
+                value={svcHours}
+                onChange={(e) => setSvcHours(e.target.value)}
+                className="studio-input font-mono tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-[#14121E] mb-1">Scope Description</label>
+            <textarea
+              rows={2}
+              value={svcDesc}
+              onChange={(e) => setSvcDesc(e.target.value)}
+              placeholder="Deliverables included in this package..."
+              className="studio-input"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCatalogModalOpen(false)}
+              className="studio-btn-outline px-4 py-2 text-xs"
+            >
+              Cancel
+            </button>
+            <button type="submit" className="studio-btn-primary px-5 py-2 text-xs">
+              {editingSvc ? 'Update Service' : 'Save to Catalog'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Create / Edit Quotation Modal */}
       <Modal

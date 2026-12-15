@@ -7,8 +7,8 @@ import {
   Link2,
   Plus,
   Table2,
-  Trash2,
 } from 'lucide-react';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import type {
   CampaignChannel,
   Client,
@@ -290,14 +290,11 @@ export function UtmBuilderPanel({
                       </>
                     )}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteUtmLink(item.id)}
-                    aria-label={`Delete ${item.label}`}
-                    className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <ConfirmDeleteButton
+                    ariaLabel={`Delete ${item.label}`}
+                    onConfirm={() => onDeleteUtmLink(item.id)}
+                    size="sm"
+                  />
                 </div>
               </div>
               <div className="rounded-lg border border-[#14121E]/15 bg-[#F5F2EB] px-2.5 py-1.5 font-mono text-[11px] text-[#14121E] break-all">
@@ -497,14 +494,11 @@ export function CreativeLibraryPanel({
                     </a>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onDeleteCreativeAsset(asset.id)}
-                  aria-label={`Delete ${asset.title}`}
-                  className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <ConfirmDeleteButton
+                  ariaLabel={`Delete ${asset.title}`}
+                  onConfirm={() => onDeleteCreativeAsset(asset.id)}
+                  size="sm"
+                />
               </div>
             </div>
           </div>
@@ -798,14 +792,11 @@ export function MediaPlanGridPanel({
                       {row.targetRoas}x
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onDeleteMediaPlan(row.id)}
-                        aria-label={`Delete media plan for ${row.clientName}`}
-                        className="p-1 text-[#5B586B] hover:text-[#E11D48]"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <ConfirmDeleteButton
+                        ariaLabel={`Delete media plan for ${row.clientName}`}
+                        onConfirm={() => onDeleteMediaPlan(row.id)}
+                        size="sm"
+                      />
                     </td>
                   </tr>
                 );

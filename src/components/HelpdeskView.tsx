@@ -7,7 +7,6 @@ import {
   Pencil,
   Plus,
   Search,
-  Trash2,
 } from 'lucide-react';
 import type {
   Client,
@@ -19,6 +18,7 @@ import type {
 } from '../types/erp';
 import { TICKET_CATEGORIES, TICKET_STAGES } from '../types/erp';
 import { Modal } from './Modal';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import type { ChatterRecordContext } from './OdooChatterDrawer';
 
 interface HelpdeskViewProps {
@@ -364,14 +364,11 @@ export function HelpdeskView({
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => onDeleteTicket(t.id)}
-                          aria-label={`Delete ${t.ticketNumber}`}
-                          className="p-1 text-[#5B586B] hover:text-[#E11D48]"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <ConfirmDeleteButton
+                          ariaLabel={`Delete ${t.ticketNumber}`}
+                          onConfirm={() => onDeleteTicket(t.id)}
+                          size="xs"
+                        />
                       </div>
                     </div>
                   </div>

@@ -12,6 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        useCredentials: true,
         devOptions: {
           enabled: true,
           type: 'module',
@@ -38,6 +39,9 @@ export default defineConfig(() => {
           theme_color: '#14121E',
           background_color: '#14121E',
           prefer_related_applications: false,
+          launch_handler: {
+            client_mode: 'navigate-existing',
+          },
           categories: ['business', 'productivity'],
           icons: [
             {

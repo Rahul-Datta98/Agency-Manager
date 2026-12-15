@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   assessPwaPlatform,
+  buildAndroidChromeIntentUrl,
   buildCleanInstallUrl,
   parseShortcutSectionParam,
 } from './pwaPlatform';
@@ -105,7 +106,7 @@ test('assessPwaPlatform handles standalone installed mode and embedded iframe pr
   assert.equal(iframePreview.flow, 'iframe_open_direct');
 });
 
-test('parseShortcutSectionParam and buildCleanInstallUrl sanitize shortcut URLs', () => {
+test('parseShortcutSectionParam, buildCleanInstallUrl, and buildAndroidChromeIntentUrl sanitize URLs', () => {
   assert.equal(parseShortcutSectionParam('crm'), 'crm');
   assert.equal(parseShortcutSectionParam('CALENDAR'), 'calendar');
   assert.equal(parseShortcutSectionParam('invalid_section'), null);
@@ -115,4 +116,9 @@ test('parseShortcutSectionParam and buildCleanInstallUrl sanitize shortcut URLs'
     buildCleanInstallUrl('https://ais-pre-example.run.app/foo?workspace=123#hash'),
     'https://ais-pre-example.run.app/',
   );
+
+  const intentUrl = buildAndroidChromeIntentUrl('https://ais-pre-example.run.app/');
+  assert.ok(intentUrl.startsWith('intent://ais-pre-example.run.app/#Intent;'));
+  assert.ok(intentUrl.includes('package=com.android.chrome'));
+  assert.ok(intentUrl.includes('S.browser_fallback_url=https%3A%2F%2Fais-pre-example.run.app%2F'));
 });

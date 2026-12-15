@@ -14,7 +14,7 @@ import {
   CheckCircle2,
   Filter,
   Flame,
-  MapPin,
+  PhoneCall,
   Radio,
   Table2,
   TrendingUp,
@@ -64,7 +64,7 @@ interface OverviewViewProps {
   syncState?: CloudSyncState;
   activeRole?: WorkspaceRoleType;
   onNavigate: (section: NavSection) => void;
-  onOpenCrmTab?: (subTab: 'pipeline' | 'clients' | 'sheet' | 'leads') => void;
+  onOpenCrmTab?: (subTab: 'pipeline' | 'clients' | 'sheet' | 'reminders') => void;
   onJumpToRecord?: (recordType: string) => void;
   onQuickApproveTask?: (taskId: string) => void;
   onQuickMarkInvoicePaid?: (invoiceId: string) => void;
@@ -408,15 +408,15 @@ export function OverviewView({
               className="studio-btn-pop px-3 py-1.5 text-xs"
             >
               <Table2 className="w-3.5 h-3.5" />
-              Open Lead Sheet
+              Lead Datasheet
             </button>
             <button
               type="button"
-              onClick={() => (onOpenCrmTab ? onOpenCrmTab('leads') : onNavigate('crm'))}
+              onClick={() => (onOpenCrmTab ? onOpenCrmTab('reminders') : onNavigate('crm'))}
               className="studio-btn-outline px-3 py-1.5 text-xs"
             >
-              <MapPin className="w-3.5 h-3.5 text-[#FF5C35]" />
-              Find Area Leads
+              <PhoneCall className="w-3.5 h-3.5 text-[#FF5C35]" />
+              Call Reminders
             </button>
           </div>
         </div>

@@ -283,6 +283,7 @@ service cloud.firestore {
           ]) &&
           data.keys().hasOnly([
             'ownerId', 'name', 'industry', 'contactName', 'contactEmail',
+            'contactPhone', 'website', 'gstin', 'billingAddress', 'tags',
             'status', 'health', 'monthlyRetainer', 'retainerHours',
             'billingCycle', 'accountManager', 'renewalDate', 'notes',
             'createdAt', 'updatedAt'
@@ -292,6 +293,11 @@ service cloud.firestore {
           isStringBounds(data.industry, 1, 80) &&
           isStringBounds(data.contactName, 1, 100) &&
           isStringBounds(data.contactEmail, 0, 160) &&
+          (!('contactPhone' in data) || isStringBounds(data.contactPhone, 0, 40)) &&
+          (!('website' in data) || isStringBounds(data.website, 0, 240)) &&
+          (!('gstin' in data) || isStringBounds(data.gstin, 0, 40)) &&
+          (!('billingAddress' in data) || isStringBounds(data.billingAddress, 0, 300)) &&
+          (!('tags' in data) || (data.tags is list && data.tags.size() <= 10)) &&
           data.status in ['active', 'onboarding', 'paused', 'churned'] &&
           data.health in ['healthy', 'at_risk', 'expansion'] &&
           isNonNegNumber(data.monthlyRetainer) && data.monthlyRetainer <= 10000000 &&
@@ -318,13 +324,14 @@ service cloud.firestore {
           isAdmin() || (
             canEditOperations(existing().ownerId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'industry', 'contactName', 'contactEmail', 'status',
-              'health', 'monthlyRetainer', 'retainerHours', 'billingCycle',
+              'name', 'industry', 'contactName', 'contactEmail',
+              'contactPhone', 'website', 'gstin', 'billingAddress', 'tags',
+              'status', 'health', 'monthlyRetainer', 'retainerHours', 'billingCycle',
               'accountManager', 'renewalDate', 'notes', 'updatedAt'
             ])
           )
         );
-      allow delete: if isVerified() && isValidId(clientId) && canEditFinance(existing().ownerId);
+      allow delete: if isVerified() && isValidId(clientId) && canEditOperations(existing().ownerId);
     }
 
     // 3. Deals
@@ -376,7 +383,7 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isVerified() && isValidId(dealId) && canEditFinance(existing().ownerId);
+      allow delete: if isVerified() && isValidId(dealId) && canEditOperations(existing().ownerId);
     }
 
     // 4. Quotations (Sales Orders)
@@ -817,7 +824,7 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(invoiceId) && (
-        isAdmin() || (canEditFinance(existing().ownerId) && existing().status == 'draft')
+        isAdmin() || canEditFinance(existing().ownerId)
       );
     }
 
@@ -1405,6 +1412,247 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(leadId) && canEditOperations(existing().ownerId);
+    }
+
+    // 23. Employee Profiles (Admin-Managed Personal DB with Strict Self-Only PII Isolation)
+    match /employeeProfiles/{empId} {
+      function isValidEmployeeProfile(data) {
+        return data.keys().hasAll([
+            'ownerId', 'employeeCode', 'fullName', 'email', 'phone',
+            'department', 'designation', 'dateOfBirth', 'joinDate', 'address',
+            'emergencyContact', 'govtIdRef', 'monthlySalary', 'status',
+            'pdfFileName', 'pdfUploadedAt', 'pdfSizeBytes', 'pdfSummaryText',
+            'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'employeeCode', 'fullName', 'email', 'phone',
+            'department', 'designation', 'dateOfBirth', 'joinDate', 'address',
+            'emergencyContact', 'govtIdRef', 'monthlySalary', 'status',
+            'pdfFileName', 'pdfUploadedAt', 'pdfSizeBytes', 'pdfSummaryText',
+            'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.employeeCode, 0, 40) &&
+          isStringBounds(data.fullName, 1, 120) &&
+          isStringBounds(data.email, 3, 160) &&
+          isStringBounds(data.phone, 0, 40) &&
+          data.department in ['Strategy', 'Paid Media', 'Creative', 'SEO & Content', 'Account Management', 'Analytics', 'Development'] &&
+          isStringBounds(data.designation, 0, 100) &&
+          isStringBounds(data.dateOfBirth, 0, 20) &&
+          isStringBounds(data.joinDate, 0, 20) &&
+          isStringBounds(data.address, 0, 300) &&
+          isStringBounds(data.emergencyContact, 0, 160) &&
+          isStringBounds(data.govtIdRef, 0, 80) &&
+          isNonNegNumber(data.monthlySalary) && data.monthlySalary <= 100000000 &&
+          data.status in ['active', 'probation', 'on_leave', 'inactive'] &&
+          isStringBounds(data.pdfFileName, 0, 180) &&
+          isStringBounds(data.pdfUploadedAt, 0, 40) &&
+          isNonNegNumber(data.pdfSizeBytes) && data.pdfSizeBytes <= 665600 &&
+          isStringBounds(data.pdfSummaryText, 0, 1500) &&
+          isStringBounds(data.notes, 0, 1000) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(empId) && (
+        isWorkspaceOwner(existing().ownerId) ||
+        (canReadWorkspace(existing().ownerId) &&
+          request.auth.token.email is string &&
+          existing().email == request.auth.token.email.lower())
+      );
+      allow list: if isVerified() && (
+        isWorkspaceOwner(resource.data.ownerId) ||
+        (canReadWorkspace(resource.data.ownerId) &&
+          request.auth.token.email is string &&
+          resource.data.email == request.auth.token.email.lower())
+      );
+      allow create: if isVerified() && isValidId(empId) &&
+        isValidEmployeeProfile(incoming()) &&
+        isWorkspaceOwner(incoming().ownerId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(empId) && isValidEmployeeProfile(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isWorkspaceOwner(existing().ownerId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'employeeCode', 'fullName', 'email', 'phone', 'department',
+              'designation', 'dateOfBirth', 'joinDate', 'address',
+              'emergencyContact', 'govtIdRef', 'monthlySalary', 'status',
+              'pdfFileName', 'pdfUploadedAt', 'pdfSizeBytes', 'pdfSummaryText',
+              'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(empId) && isWorkspaceOwner(existing().ownerId);
+    }
+
+    // 24. Employee PDF Documents (Private On-Demand PDF Blobs, Strict Self-Only PII Isolation)
+    match /employeeDocuments/{empId} {
+      function isValidEmployeePdfDocument(data) {
+        return data.keys().hasAll([
+            'ownerId', 'employeeEmail', 'fileName', 'mimeType', 'sizeBytes',
+            'pdfDataUrl', 'uploadedAt', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'employeeEmail', 'fileName', 'mimeType', 'sizeBytes',
+            'pdfDataUrl', 'uploadedAt', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.employeeEmail, 3, 160) &&
+          isStringBounds(data.fileName, 1, 180) &&
+          data.mimeType == 'application/pdf' &&
+          isNonNegNumber(data.sizeBytes) && data.sizeBytes >= 1 && data.sizeBytes <= 665600 &&
+          isStringBounds(data.pdfDataUrl, 20, 900000) &&
+          isStringBounds(data.uploadedAt, 1, 40) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(empId) && (
+        isWorkspaceOwner(existing().ownerId) ||
+        (canReadWorkspace(existing().ownerId) &&
+          request.auth.token.email is string &&
+          existing().employeeEmail == request.auth.token.email.lower())
+      );
+      allow list: if false;
+      allow create: if isVerified() && isValidId(empId) &&
+        isValidEmployeePdfDocument(incoming()) &&
+        isWorkspaceOwner(incoming().ownerId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(empId) && isValidEmployeePdfDocument(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isWorkspaceOwner(existing().ownerId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'employeeEmail', 'fileName', 'mimeType', 'sizeBytes',
+              'pdfDataUrl', 'uploadedAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(empId) && isWorkspaceOwner(existing().ownerId);
+    }
+
+    // 25. Sales Performance Competition Data (Non-PII Leaderboard Readable by All Employees, Managed by Admin)
+    match /salesPerformance/{perfId} {
+      function isValidSalesPerformance(data) {
+        return data.keys().hasAll([
+            'ownerId', 'employeeId', 'employeeName', 'employeeCode', 'department',
+            'leadsCollected', 'leadsWorking', 'leadsCompleted', 'callsMade',
+            'followUpsDone', 'targetLeads', 'periodLabel', 'updatedNote',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'employeeId', 'employeeName', 'employeeCode', 'department',
+            'leadsCollected', 'leadsWorking', 'leadsCompleted', 'callsMade',
+            'followUpsDone', 'targetLeads', 'periodLabel', 'updatedNote',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.employeeId, 0, 128) &&
+          isStringBounds(data.employeeName, 1, 120) &&
+          isStringBounds(data.employeeCode, 0, 40) &&
+          data.department in ['Strategy', 'Paid Media', 'Creative', 'SEO & Content', 'Account Management', 'Analytics', 'Development'] &&
+          isNonNegNumber(data.leadsCollected) && data.leadsCollected <= 1000000 &&
+          isNonNegNumber(data.leadsWorking) && data.leadsWorking <= 1000000 &&
+          isNonNegNumber(data.leadsCompleted) && data.leadsCompleted <= 1000000 &&
+          isNonNegNumber(data.callsMade) && data.callsMade <= 1000000 &&
+          isNonNegNumber(data.followUpsDone) && data.followUpsDone <= 1000000 &&
+          isNonNegNumber(data.targetLeads) && data.targetLeads <= 1000000 &&
+          isStringBounds(data.periodLabel, 0, 40) &&
+          isStringBounds(data.updatedNote, 0, 400) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(perfId) && canReadWorkspace(existing().ownerId);
+      allow list: if isVerified() && canReadWorkspace(resource.data.ownerId);
+      allow create: if isVerified() && isValidId(perfId) &&
+        isValidSalesPerformance(incoming()) &&
+        isWorkspaceOwner(incoming().ownerId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(perfId) && isValidSalesPerformance(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isWorkspaceOwner(existing().ownerId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'employeeId', 'employeeName', 'employeeCode', 'department',
+              'leadsCollected', 'leadsWorking', 'leadsCompleted', 'callsMade',
+              'followUpsDone', 'targetLeads', 'periodLabel', 'updatedNote', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(perfId) && isWorkspaceOwner(existing().ownerId);
+    }
+
+    // 26. Follow-Up & Lead Calling Reminders (Date/Time, Client Remarks & Owner/Admin Notifications)
+    match /followUpReminders/{remId} {
+      function isValidFollowUpReminder(data) {
+        return data.keys().hasAll([
+            'ownerId', 'leadId', 'clientId', 'businessName', 'contactName',
+            'phone', 'followUpDate', 'followUpTime', 'clientRemarks',
+            'nextAction', 'priority', 'status', 'assignedTo', 'createdBy',
+            'notifyAdmin', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'leadId', 'clientId', 'businessName', 'contactName',
+            'phone', 'followUpDate', 'followUpTime', 'clientRemarks',
+            'nextAction', 'priority', 'status', 'assignedTo', 'createdBy',
+            'notifyAdmin', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.leadId, 0, 128) &&
+          isStringBounds(data.clientId, 0, 128) &&
+          isStringBounds(data.businessName, 1, 140) &&
+          isStringBounds(data.contactName, 0, 100) &&
+          isStringBounds(data.phone, 0, 40) &&
+          isStringBounds(data.followUpDate, 10, 20) &&
+          isStringBounds(data.followUpTime, 0, 10) &&
+          isStringBounds(data.clientRemarks, 0, 1000) &&
+          isStringBounds(data.nextAction, 0, 200) &&
+          data.priority in ['low', 'normal', 'urgent'] &&
+          data.status in ['upcoming', 'completed', 'snoozed'] &&
+          isStringBounds(data.assignedTo, 0, 100) &&
+          isStringBounds(data.createdBy, 0, 100) &&
+          data.notifyAdmin is bool &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(remId) && canReadWorkspace(existing().ownerId);
+      allow list: if isVerified() && canReadWorkspace(resource.data.ownerId);
+      allow create: if isVerified() && isValidId(remId) &&
+        isValidFollowUpReminder(incoming()) &&
+        canEditOperations(incoming().ownerId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(remId) && isValidFollowUpReminder(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            canEditOperations(existing().ownerId) && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'followUpDate', 'followUpTime', 'status', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'leadId', 'clientId', 'businessName', 'contactName', 'phone',
+                'followUpDate', 'followUpTime', 'clientRemarks', 'nextAction',
+                'priority', 'status', 'assignedTo', 'createdBy', 'notifyAdmin', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(remId) && canEditOperations(existing().ownerId);
     }
   }
 }

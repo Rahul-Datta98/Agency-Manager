@@ -5,7 +5,7 @@ export type ActivityScopeFilter = 'all' | 'crm' | 'finance' | 'delivery' | 'ops'
 
 export interface ActivityNavTarget {
   nav: NavSection;
-  crmSubTab?: 'pipeline' | 'clients' | 'sheet' | 'leads';
+  crmSubTab?: 'pipeline' | 'clients' | 'sheet' | 'reminders';
   label: string;
   scope: Exclude<ActivityScopeFilter, 'all'>;
 }
@@ -171,6 +171,12 @@ export function mapRecordTypeToNav(recordType: string): ActivityNavTarget {
     case 'lead':
     case 'lead_contact':
       return { nav: 'crm', crmSubTab: 'sheet', label: 'Lead Sheet', scope: 'crm' };
+    case 'follow_up':
+    case 'follow_up_reminder':
+      return { nav: 'crm', crmSubTab: 'reminders', label: 'Call Reminder', scope: 'crm' };
+    case 'employee_profile':
+    case 'sales_performance':
+      return { nav: 'hr', label: 'Sales Performance', scope: 'ops' };
     case 'quotation':
       return { nav: 'sales', label: 'Sales Quote', scope: 'crm' };
     case 'invoice':

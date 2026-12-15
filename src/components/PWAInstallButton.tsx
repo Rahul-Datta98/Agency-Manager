@@ -56,12 +56,14 @@ export function PWAInstallButton({
     canInstall,
     isInstalled,
     isIOS,
+    isAndroid,
     isIOSSafari,
     isInAppBrowser,
     inIframe,
     isSecureContext,
     assessment,
     installUrl,
+    chromeIntentUrl,
     swReady,
     manifestReady,
     installing,
@@ -99,9 +101,9 @@ export function PWAInstallButton({
   }
 
   const handleClick = async () => {
-    if (canInstall) {
-      const accepted = await install();
-      if (!accepted) setShowGuide(true);
+    // Directly invoke native Android / Desktop 1-tap WebAPK install prompt when available
+    const outcome = await install();
+    if (outcome === 'accepted' || outcome === 'dismissed') {
       return;
     }
     setShowGuide(true);
@@ -130,14 +132,14 @@ export function PWAInstallButton({
         className={`inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] font-extrabold text-[#14121E] shadow-[2px_2px_0_#14121E] transition-transform hover:-translate-y-0.5 shrink-0 disabled:opacity-60 ${
           compact ? 'h-9 px-2 sm:px-2.5 text-[11px]' : 'px-3.5 py-2 text-xs'
         }`}
-        title={assessment.headline}
+        title={canInstall ? 'Tap to install app directly' : assessment.headline}
       >
         {isIOS ? (
           <Share className="h-3.5 w-3.5 shrink-0" />
         ) : (
           <Download className="h-3.5 w-3.5 shrink-0" />
         )}
-        <span>{compact ? assessment.compactLabel : assessment.buttonLabel}</span>
+        <span>{installing ? 'Installing...' : compact ? assessment.compactLabel : assessment.buttonLabel}</span>
       </button>
 
       {showGuide &&
@@ -242,14 +244,24 @@ export function PWAInstallButton({
                       type="button"
                       disabled={installing}
                       onClick={async () => {
-                        const accepted = await install();
-                        if (accepted) setShowGuide(false);
+                        const outcome = await install();
+                        if (outcome === 'accepted') setShowGuide(false);
                       }}
                       className="w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-4 py-3 text-sm font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E] hover:-translate-y-0.5 transition disabled:opacity-60"
                     >
                       <Download className="h-4 w-4" />
                       <span>{installing ? 'Opening Installer...' : 'Install Android App Now (1-Tap)'}</span>
                     </button>
+                  )}
+
+                  {!canInstall && isAndroid && (inIframe || isInAppBrowser) && (
+                    <a
+                      href={chromeIntentUrl}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-4 py-3 text-sm font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E] hover:-translate-y-0.5 transition"
+                    >
+                      <ExternalLink className="h-4 w-4" />
+                      <span>Open Directly in Chrome to Install</span>
+                    </a>
                   )}
 
                   <div className="rounded-xl border-2 border-[#14121E] bg-[#ECFDF5] p-3.5 space-y-2.5">
@@ -386,8 +398,8 @@ export function PWAInstallButton({
                     type="button"
                     disabled={installing}
                     onClick={async () => {
-                      const accepted = await install();
-                      if (accepted) setShowGuide(false);
+                      const outcome = await install();
+                      if (outcome === 'accepted') setShowGuide(false);
                     }}
                     className="studio-btn-primary px-4 py-2 text-xs"
                   >
@@ -408,6 +420,71 @@ export function PWAInstallButton({
           document.body,
         )}
     </>
+  );
+}
+
+/**
+ * Floating 1-tap native Android WebAPK install bar shown automatically on Android
+ * browsers as soon as `beforeinstallprompt` is ready.
+ */
+export function AndroidDirectInstallBanner() {
+  const { canInstall, isInstalled, isAndroid, installing, install } = usePWAInstall();
+  const [dismissed, setDismissed] = useState(false);
+
+  if (dismissed || isInstalled || !canInstall || !isAndroid) return null;
+
+  return (
+    <div
+      role="region"
+      aria-label="Direct Android App Installer"
+      data-testid="android-direct-install-banner"
+      className="fixed bottom-20 md:bottom-4 left-3 right-3 sm:left-auto sm:right-4 sm:w-[380px] z-[55] rounded-2xl border-2 border-[#14121E] bg-[#14121E] p-3.5 text-white shadow-[5px_5px_0_#D7FF40]"
+    >
+      <div className="flex items-center gap-3">
+        <img
+          src="/pwa-192x192.png"
+          alt="Desi Muchads"
+          className="h-11 w-11 rounded-xl border-2 border-[#D7FF40] object-cover shrink-0"
+        />
+        <div className="min-w-0 flex-1">
+          <p className="font-display text-xs font-extrabold text-[#D7FF40] truncate">
+            Install Desi Muchads App
+          </p>
+          <p className="text-[11px] text-white/80 leading-snug">
+            1-tap Android app install — full-screen &amp; instant Firebase sync.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setDismissed(true)}
+          aria-label="Dismiss install banner"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/25 text-white/80 hover:bg-white/10 shrink-0"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <div className="mt-2.5 flex items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={() => setDismissed(true)}
+          className="rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-white/70 hover:text-white"
+        >
+          Later
+        </button>
+        <button
+          type="button"
+          disabled={installing}
+          onClick={async () => {
+            const outcome = await install();
+            if (outcome === 'accepted') setDismissed(true);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3.5 py-1.5 text-xs font-extrabold text-[#14121E] hover:brightness-95 transition disabled:opacity-60"
+        >
+          <Download className="h-3.5 w-3.5" />
+          <span>{installing ? 'Installing...' : 'Install Now'}</span>
+        </button>
+      </div>
+    </div>
   );
 }
 

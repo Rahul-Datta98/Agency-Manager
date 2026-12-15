@@ -2,7 +2,7 @@ import type { ErpDataset } from '../data/demoSeed';
 import type { NavSection } from '../types/erp';
 import { isSectionAllowed } from './erpCalculations';
 
-export type CrmSubTab = 'pipeline' | 'clients' | 'sheet' | 'leads';
+export type CrmSubTab = 'pipeline' | 'clients' | 'sheet' | 'reminders';
 
 export interface CommandPaletteItem {
   id: string;
@@ -51,20 +51,28 @@ export function buildCommandPaletteItems(
     {
       id: 'tool-lead-sheet',
       kind: 'Tool',
-      label: 'Lead Contact Sheet',
-      sub: 'Google-Sheets-style tracker for partner & team leads',
+      label: 'Lead Datasheet (Upload & 1-Click Call)',
+      sub: 'Upload CSV lead sheets and call leads directly with a single click',
       nav: 'crm',
       crmTab: 'sheet',
-      keywords: 'sheet spreadsheet leads contacts csv paste partner',
+      keywords: 'datasheet sheet spreadsheet leads contacts csv upload call dial phone',
     },
     {
-      id: 'tool-area-search',
+      id: 'tool-follow-up-reminders',
       kind: 'Tool',
-      label: 'Free Area Lead Search (GPS & Phone)',
-      sub: 'Find nearby cafes, shops & local businesses for free',
+      label: 'Follow-Up & Calling Reminders',
+      sub: 'Timed client call reminders with what the client said & Admin alerts',
       nav: 'crm',
-      crmTab: 'leads',
-      keywords: 'gps location map nearby cafe shop phone openstreetmap',
+      crmTab: 'reminders',
+      keywords: 'follow up reminder call alert client remarks schedule callback',
+    },
+    {
+      id: 'tool-sales-leaderboard',
+      kind: 'Tool',
+      label: 'Sales Performance Data & Leaderboard',
+      sub: 'Live team lead collection, active leads & completion competition',
+      nav: 'hr',
+      keywords: 'employee sales performance competition leaderboard leads collected completed',
     },
     {
       id: 'tool-recurring-bills',

@@ -22,7 +22,6 @@ import {
   Search,
   Send,
   Sparkles,
-  Trash2,
   TrendingUp,
   Zap,
 } from 'lucide-react';
@@ -79,7 +78,12 @@ import {
   isRecurringExpenseDue,
   validateRecurringExpenseInput,
 } from '../utils/recurringExpenses';
+import {
+  buildRetainerInvoiceForClient,
+  computeSubscriptionBillingQueue,
+} from '../utils/odooFeatures';
 import { Modal } from './Modal';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 
 interface FinanceViewProps {
   ownerId: string;
@@ -148,7 +152,9 @@ export function FinanceView({
   onCreateChangeOrderQuote,
   onNotify,
 }: FinanceViewProps) {
-  const [tab, setTab] = useState<'invoices' | 'expenses' | 'recurring' | 'profitability' | 'forecast'>('invoices');
+  const [tab, setTab] = useState<
+    'invoices' | 'subscriptions' | 'expenses' | 'recurring' | 'profitability' | 'forecast'
+  >('invoices');
   const [invSearch, setInvSearch] = useState('');
   const [invClientFilter, setInvClientFilter] = useState('all');
 
@@ -161,10 +167,50 @@ export function FinanceView({
   const [recError, setRecError] = useState<string | null>(null);
   const [recCategoryFilter, setRecCategoryFilter] = useState<'all' | ExpenseCategory>('all');
   const [postingAllDue, setPostingAllDue] = useState(false);
+  const [billingAllRetainers, setBillingAllRetainers] = useState(false);
   const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
+
+  const subscriptionQueue = useMemo(
+    () => computeSubscriptionBillingQueue(clients, invoices, todayIso.slice(0, 7), defaultTaxRate),
+    [clients, invoices, todayIso, defaultTaxRate],
+  );
+  const unbilledSubscriptions = useMemo(
+    () => subscriptionQueue.filter((row) => !row.alreadyInvoicedThisMonth),
+    [subscriptionQueue],
+  );
+
+  const handleGenerateRetainerInvoice = async (client: Client, offset = 0) => {
+    const seq = 1046 + invoices.length + offset;
+    const inv = buildRetainerInvoiceForClient(client, ownerId, defaultTaxRate, todayIso, seq);
+    await onCreateInvoice(inv);
+    onNotify?.(`Generated retainer invoice ${inv.invoiceNumber} for ${client.name}.`);
+  };
+
+  const handleBillAllUnbilledRetainers = async () => {
+    if (unbilledSubscriptions.length === 0) return;
+    setBillingAllRetainers(true);
+    try {
+      let idx = 0;
+      for (const row of unbilledSubscriptions) {
+        const inv = buildRetainerInvoiceForClient(
+          row.client,
+          ownerId,
+          defaultTaxRate,
+          todayIso,
+          1046 + invoices.length + idx,
+        );
+        await onCreateInvoice(inv);
+        idx += 1;
+      }
+      onNotify?.(`Generated ${idx} monthly GST retainer invoice(s) in Accounting.`);
+      setTab('invoices');
+    } finally {
+      setBillingAllRetainers(false);
+    }
+  };
 
   const [invForm, setInvForm] = useState({
     clientId: clients[0]?.id ?? '',
@@ -637,6 +683,11 @@ export function FinanceView({
           <div className="inline-flex flex-wrap rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-1">
             {[
               { id: 'invoices' as const, label: `Invoices (${invoices.length})` },
+              {
+                id: 'subscriptions' as const,
+                label: `Subscriptions (${subscriptionQueue.length})`,
+                dueCount: unbilledSubscriptions.length,
+              },
               { id: 'expenses' as const, label: `Expenses (${expenses.length})` },
               {
                 id: 'recurring' as const,
@@ -665,6 +716,20 @@ export function FinanceView({
               </button>
             ))}
           </div>
+
+          {tab === 'subscriptions' && unbilledSubscriptions.length > 0 && (
+            <button
+              type="button"
+              disabled={billingAllRetainers}
+              onClick={() => void handleBillAllUnbilledRetainers()}
+              className="studio-btn-primary px-4 py-2 text-xs disabled:opacity-60"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              {billingAllRetainers
+                ? 'Generating...'
+                : `Bill All Unbilled (${unbilledSubscriptions.length})`}
+            </button>
+          )}
 
           {tab === 'invoices' && (
             <>
@@ -996,16 +1061,11 @@ export function FinanceView({
                                 <Ban className="w-3.5 h-3.5" />
                               </button>
                             )}
-                            {inv.status === 'draft' && (
-                              <button
-                                type="button"
-                                onClick={() => void onDeleteInvoice(inv.id)}
-                                aria-label={`Delete draft ${inv.invoiceNumber}`}
-                                className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )}
+                            <ConfirmDeleteButton
+                              size="xs"
+                              ariaLabel={`Delete invoice ${inv.invoiceNumber}`}
+                              onConfirm={() => onDeleteInvoice(inv.id)}
+                            />
                           </div>
                         </td>
                       </tr>
@@ -1014,6 +1074,134 @@ export function FinanceView({
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ODOO SUBSCRIPTIONS / MONTHLY RETAINER BILLING TAB */}
+      {tab === 'subscriptions' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="studio-card-sm p-4">
+              <div className="text-[11px] font-extrabold uppercase text-[#5B586B]">
+                Active Subscriptions
+              </div>
+              <div className="mt-1 font-mono text-2xl font-extrabold text-[#14121E] tabular-nums">
+                {subscriptionQueue.length}
+              </div>
+              <div className="text-xs text-[#5B586B] mt-0.5">
+                Recurring monthly &amp; quarterly retainers
+              </div>
+            </div>
+            <div className="studio-card-sm p-4 bg-[#FEF3C7]">
+              <div className="text-[11px] font-extrabold uppercase text-[#92400E]">
+                Unbilled ({todayIso.slice(0, 7)})
+              </div>
+              <div className="mt-1 font-mono text-2xl font-extrabold text-[#92400E] tabular-nums">
+                {unbilledSubscriptions.length}
+              </div>
+              <div className="text-xs text-[#92400E]/80 mt-0.5">
+                {formatCurrency(
+                  unbilledSubscriptions.reduce((s, r) => s + r.totalWithTax, 0),
+                  currency,
+                )}{' '}
+                ready to invoice incl. GST
+              </div>
+            </div>
+            <div className="studio-card-sm p-4 bg-[#ECFDF5]">
+              <div className="text-[11px] font-extrabold uppercase text-[#065F46]">
+                Already Billed This Month
+              </div>
+              <div className="mt-1 font-mono text-2xl font-extrabold text-[#065F46] tabular-nums">
+                {subscriptionQueue.length - unbilledSubscriptions.length}
+              </div>
+              <div className="text-xs text-[#065F46]/80 mt-0.5">
+                Tracked automatically against invoice ledger
+              </div>
+            </div>
+          </div>
+
+          <div className="studio-card overflow-hidden">
+            {subscriptionQueue.length === 0 ? (
+              <div className="p-10 text-center space-y-1.5">
+                <p className="font-display text-base font-extrabold text-[#14121E]">
+                  No active retainer subscriptions yet
+                </p>
+                <p className="text-xs text-[#5B586B]">
+                  Add active monthly or quarterly clients in CRM to auto-generate GST retainer invoices here.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b-2 border-[#14121E] bg-[#F5F2EB] text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]">
+                      <th className="py-3 px-4">Client Subscription</th>
+                      <th className="py-3 px-4">Cycle</th>
+                      <th className="py-3 px-4 text-right">Base Fee</th>
+                      <th className="py-3 px-4 text-right">GST ({defaultTaxRate}%)</th>
+                      <th className="py-3 px-4 text-right">Invoice Total</th>
+                      <th className="py-3 px-4">{todayIso.slice(0, 7)} Status</th>
+                      <th className="py-3 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y-2 divide-[#14121E]/10">
+                    {subscriptionQueue.map((row) => (
+                      <tr key={row.client.id} className="hover:bg-[#FFFBF4]">
+                        <td className="py-3.5 px-4">
+                          <div className="font-display font-bold text-[#14121E]">
+                            {row.client.name}
+                          </div>
+                          <div className="text-xs text-[#5B586B]">
+                            {row.client.retainerHours}h/mo · Renews {row.client.renewalDate || 'TBD'}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 capitalize text-xs font-bold">
+                          <span className="rounded border border-[#14121E] bg-white px-2 py-0.5">
+                            {row.client.billingCycle}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-bold tabular-nums">
+                          {formatCurrency(row.cycleAmount, currency)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-xs text-[#5B586B] tabular-nums">
+                          {formatCurrency(row.taxAmount, currency)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-extrabold text-[#14121E] tabular-nums">
+                          {formatCurrency(row.totalWithTax, currency)}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          {row.alreadyInvoicedThisMonth ? (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-[#14121E] bg-[#CCFBF1] px-2 py-0.5 text-[11px] font-extrabold text-[#065F46]">
+                              <CheckCircle2 className="w-3 h-3" />
+                              Billed ({row.existingInvoiceNumber})
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-[#14121E] bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-extrabold text-[#92400E]">
+                              Pending Billing
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => void handleGenerateRetainerInvoice(row.client)}
+                            className={`px-3 py-1.5 text-xs ${
+                              row.alreadyInvoicedThisMonth
+                                ? 'studio-btn-outline'
+                                : 'studio-btn-primary'
+                            }`}
+                          >
+                            <Receipt className="w-3.5 h-3.5" />
+                            {row.alreadyInvoicedThisMonth ? 'Bill Again' : 'Generate Invoice'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1144,14 +1332,11 @@ export function FinanceView({
                         </select>
                       </td>
                       <td className="py-3.5 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteExpense(exp.id)}
-                          aria-label={`Delete expense ${exp.vendor}`}
-                          className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <ConfirmDeleteButton
+                          size="xs"
+                          ariaLabel={`Delete expense ${exp.vendor}`}
+                          onConfirm={() => onDeleteExpense(exp.id)}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -1421,15 +1606,11 @@ export function FinanceView({
                               >
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => void onDeleteRecurringExpense(rec.id)}
-                                title="Delete Schedule"
-                                aria-label={`Delete recurring ${rec.vendor}`}
-                                className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                              <ConfirmDeleteButton
+                                size="xs"
+                                ariaLabel={`Delete recurring ${rec.vendor}`}
+                                onConfirm={() => onDeleteRecurringExpense(rec.id)}
+                              />
                             </div>
                           </td>
                         </tr>

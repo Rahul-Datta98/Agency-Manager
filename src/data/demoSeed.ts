@@ -7,7 +7,9 @@ import type {
   CreativeAsset,
   Deal,
   DeliverableTask,
+  EmployeeProfile,
   Expense,
+  FollowUpReminder,
   HelpdeskTicket,
   Invoice,
   KnowledgeDoc,
@@ -16,6 +18,7 @@ import type {
   MediaPlanRow,
   Quotation,
   RecurringExpense,
+  SalesPerformanceRecord,
   TeamMember,
   TimeEntry,
   UserProfile,
@@ -46,6 +49,9 @@ export interface ErpDataset {
   calendarEvents: CalendarEvent[];
   recurringExpenses: RecurringExpense[];
   leadContacts: LeadContact[];
+  employeeProfiles: EmployeeProfile[];
+  salesPerformance: SalesPerformanceRecord[];
+  followUpReminders: FollowUpReminder[];
 }
 
 export function createEmptyDataset(
@@ -85,5 +91,8 @@ export function createEmptyDataset(
     calendarEvents: [],
     recurringExpenses: [],
     leadContacts: [],
+    employeeProfiles: [],
+    salesPerformance: [],
+    followUpReminders: [],
   };
 }

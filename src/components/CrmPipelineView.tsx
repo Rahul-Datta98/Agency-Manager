@@ -1,27 +1,35 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BarChart3,
+  BellRing,
   FileSpreadsheet,
   GripVertical,
   Kanban,
   List,
-  MapPin,
   MessageSquare,
   Pencil,
   Plus,
   Search,
+  SlidersHorizontal,
   Table2,
-  Trash2,
   UserCheck,
 } from 'lucide-react';
 import type {
   BillingCycle,
+  Campaign,
+  ChatterLog,
   Client,
   ClientHealth,
   ClientStatus,
   CurrencyCode,
   Deal,
   DealStage,
+  DeliverableTask,
+  FollowUpReminder,
+  HelpdeskTicket,
+  Invoice,
   LeadContact,
+  Quotation,
   TimeEntry,
 } from '../types/erp';
 import {
@@ -36,10 +44,16 @@ import {
   sanitizeText,
   validateClientInput,
 } from '../utils/erpCalculations';
+import { computeCrmPivotMatrix, type CrmPivotGroupBy } from '../utils/odooFeatures';
 import { Modal } from './Modal';
 import type { ChatterRecordContext } from './OdooChatterDrawer';
-import { AreaLeadSearchView } from './AreaLeadSearchView';
+import {
+  FollowUpRemindersPanel,
+  type FollowUpReminderPrefill,
+} from './FollowUpRemindersPanel';
 import { LeadContactSheetView } from './LeadContactSheetView';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
+import { ClientDetailPanel } from './ClientDetailPanel';
 
 interface CrmPipelineViewProps {
   ownerId: string;
@@ -48,22 +62,40 @@ interface CrmPipelineViewProps {
   clients: Client[];
   deals: Deal[];
   leadContacts: LeadContact[];
+  followUpReminders?: FollowUpReminder[];
   timeEntries: TimeEntry[];
+  quotations?: Quotation[];
+  campaigns?: Campaign[];
+  tasks?: DeliverableTask[];
+  invoices?: Invoice[];
+  tickets?: HelpdeskTicket[];
+  chatterLogs?: ChatterLog[];
   onCreateClient: (client: Client) => Promise<void>;
   onUpdateClient: (id: string, patch: Partial<Client>) => Promise<void>;
   onDeleteClient: (id: string) => Promise<void>;
   onCreateDeal: (deal: Deal) => Promise<void>;
   onUpdateDeal: (id: string, patch: Partial<Deal>) => Promise<void>;
   onDeleteDeal: (id: string) => Promise<void>;
+  onDeleteQuotation?: (id: string) => void;
+  onDeleteTask?: (id: string) => Promise<void>;
+  onDeleteInvoice?: (id: string) => Promise<void>;
+  onDeleteTicket?: (id: string) => void;
+  onDeleteChatterLog?: (id: string) => void;
+  onAddClientNote?: (client: Client, noteText: string) => void;
+  onQuickCreateInvoiceForClient?: (client: Client) => Promise<void>;
+  onOpenPortal?: (clientId: string) => void;
   onCreateLeadContact: (lead: LeadContact) => Promise<void>;
   onBulkCreateLeadContacts: (leads: LeadContact[]) => Promise<void>;
   onUpdateLeadContact: (id: string, patch: Partial<LeadContact>) => Promise<void>;
   onDeleteLeadContact: (id: string) => Promise<void>;
+  onCreateFollowUpReminder: (reminder: FollowUpReminder) => Promise<void>;
+  onUpdateFollowUpReminder: (id: string, patch: Partial<FollowUpReminder>) => Promise<void>;
+  onDeleteFollowUpReminder: (id: string) => Promise<void>;
   onConvertDealToClient: (deal: Deal, newClient: Client) => Promise<void>;
   onCreateQuotationFromDeal?: (deal: Deal) => void;
   onOpenChatter?: (ctx: ChatterRecordContext) => void;
   onNotify?: (msg: string) => void;
-  initialSubTab?: 'pipeline' | 'clients' | 'sheet' | 'leads';
+  initialSubTab?: 'pipeline' | 'clients' | 'sheet' | 'reminders';
 }
 
 const STAGE_ACCENT: Record<DealStage, string> = {
@@ -82,38 +114,71 @@ export function CrmPipelineView({
   clients,
   deals,
   leadContacts,
+  followUpReminders = [],
   timeEntries,
+  quotations = [],
+  campaigns = [],
+  tasks = [],
+  invoices = [],
+  tickets = [],
+  chatterLogs = [],
   onCreateClient,
   onUpdateClient,
   onDeleteClient,
   onCreateDeal,
   onUpdateDeal,
   onDeleteDeal,
+  onDeleteQuotation,
+  onDeleteTask,
+  onDeleteInvoice,
+  onDeleteTicket,
+  onDeleteChatterLog,
+  onAddClientNote,
+  onQuickCreateInvoiceForClient,
+  onOpenPortal,
   onCreateLeadContact,
   onBulkCreateLeadContacts,
   onUpdateLeadContact,
   onDeleteLeadContact,
+  onCreateFollowUpReminder,
+  onUpdateFollowUpReminder,
+  onDeleteFollowUpReminder,
   onConvertDealToClient,
   onCreateQuotationFromDeal,
   onOpenChatter,
   onNotify,
   initialSubTab,
 }: CrmPipelineViewProps) {
-  const [subTab, setSubTab] = useState<'pipeline' | 'clients' | 'sheet' | 'leads'>(
+  const [subTab, setSubTab] = useState<'pipeline' | 'clients' | 'sheet' | 'reminders'>(
     initialSubTab ?? 'pipeline',
   );
+  const [pendingReminderPrefill, setPendingReminderPrefill] =
+    useState<FollowUpReminderPrefill | null>(null);
 
   useEffect(() => {
     if (initialSubTab) {
       setSubTab(initialSubTab);
     }
   }, [initialSubTab]);
-  const [pipelineView, setPipelineView] = useState<'kanban' | 'list'>('kanban');
+
+  const activeRemindersCount = useMemo(
+    () => followUpReminders.filter((r) => r.status !== 'completed').length,
+    [followUpReminders],
+  );
+  const [pipelineView, setPipelineView] = useState<'kanban' | 'list' | 'pivot'>('kanban');
+  const [pivotGroupBy, setPivotGroupBy] = useState<CrmPivotGroupBy>('stage');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ClientStatus>('all');
   const [stageFilter, setStageFilter] = useState<'all' | DealStage>('all');
   const [dragDealId, setDragDealId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<DealStage | null>(null);
+
+  // Client 360° Panel & Bulk multi-select state
+  const [detailClientId, setDetailClientId] = useState<string | null>(null);
+  const [selectedClientIds, setSelectedClientIds] = useState<string[]>([]);
+  const [selectedDealIds, setSelectedDealIds] = useState<string[]>([]);
+  const [bulkDealStage, setBulkDealStage] = useState<DealStage>('proposal');
+  const [bulkClientStatus, setBulkClientStatus] = useState<ClientStatus>('active');
 
   // Client Modal state
   const [clientModalOpen, setClientModalOpen] = useState(false);
@@ -124,10 +189,14 @@ export function CrmPipelineView({
   const [cIndustry, setCIndustry] = useState('');
   const [cContact, setCContact] = useState('');
   const [cEmail, setCEmail] = useState('');
+  const [cPhone, setCPhone] = useState('');
+  const [cWebsite, setCWebsite] = useState('');
+  const [cGstin, setCGstin] = useState('');
+  const [cAddress, setCAddress] = useState('');
   const [cStatus, setCStatus] = useState<ClientStatus>('active');
   const [cHealth, setCHealth] = useState<ClientHealth>('healthy');
-  const [cRetainer, setCRetainer] = useState('10000');
-  const [cHours, setCHours] = useState('50');
+  const [cRetainer, setCRetainer] = useState('45000');
+  const [cHours, setCHours] = useState('40');
   const [cCycle, setCCycle] = useState<BillingCycle>('monthly');
   const [cManager, setCManager] = useState('');
   const [cRenewal, setCRenewal] = useState('2027-06-30');
@@ -142,11 +211,16 @@ export function CrmPipelineView({
   const [dContact, setDContact] = useState('');
   const [dEmail, setDEmail] = useState('');
   const [dStage, setDStage] = useState<DealStage>('discovery');
-  const [dValue, setDValue] = useState('14000');
+  const [dValue, setDValue] = useState('45000');
   const [dProb, setDProb] = useState('30');
   const [dCloseDate, setDCloseDate] = useState('2027-01-31');
   const [dServices, setDServices] = useState<string[]>(['Paid Social', 'Paid Search']);
   const [dNotes, setDNotes] = useState('');
+
+  const detailClient = useMemo(
+    () => (detailClientId ? clients.find((c) => c.id === detailClientId) ?? null : null),
+    [detailClientId, clients],
+  );
 
   const loggedHoursByClient = useMemo(() => {
     const map = new Map<string, number>();
@@ -184,6 +258,10 @@ export function CrmPipelineView({
   }, [deals, search, stageFilter]);
 
   const pipelineStats = useMemo(() => computeWeightedPipeline(deals), [deals]);
+  const pivotMatrix = useMemo(
+    () => computeCrmPivotMatrix(filteredDeals, pivotGroupBy),
+    [filteredDeals, pivotGroupBy],
+  );
 
   const openNewClientModal = () => {
     setEditingClient(null);
@@ -192,12 +270,16 @@ export function CrmPipelineView({
     setCIndustry('');
     setCContact('');
     setCEmail('');
+    setCPhone('');
+    setCWebsite('');
+    setCGstin('');
+    setCAddress('');
     setCStatus('active');
     setCHealth('healthy');
-    setCRetainer('12000');
-    setCHours('60');
+    setCRetainer('45000');
+    setCHours('40');
     setCCycle('monthly');
-    setCManager('');
+    setCManager(currentUserName || '');
     setCRenewal('2027-06-30');
     setCNotes('');
     setClientModalOpen(true);
@@ -210,6 +292,10 @@ export function CrmPipelineView({
     setCIndustry(client.industry);
     setCContact(client.contactName);
     setCEmail(client.contactEmail);
+    setCPhone(client.contactPhone ?? '');
+    setCWebsite(client.website ?? '');
+    setCGstin(client.gstin ?? '');
+    setCAddress(client.billingAddress ?? '');
     setCStatus(client.status);
     setCHealth(client.health);
     setCRetainer(String(client.monthlyRetainer));
@@ -242,37 +328,31 @@ export function CrmPipelineView({
     setSaving(true);
     setClientError(null);
     try {
+      const commonFields = {
+        name: sanitizeText(cName, BLUEPRINT_LIMITS.nameMax),
+        industry: sanitizeText(cIndustry, 80),
+        contactName: sanitizeText(cContact, 100),
+        contactEmail: sanitizeText(cEmail, BLUEPRINT_LIMITS.emailMax),
+        contactPhone: sanitizeText(cPhone, 40),
+        website: sanitizeText(cWebsite, 240),
+        gstin: sanitizeText(cGstin.toUpperCase(), 40),
+        billingAddress: sanitizeText(cAddress, 300),
+        status: cStatus,
+        health: cHealth,
+        monthlyRetainer: retainerNum,
+        retainerHours: hoursNum,
+        billingCycle: cCycle,
+        accountManager: sanitizeText(cManager, 100) || 'Unassigned',
+        renewalDate: sanitizeText(cRenewal, 20),
+        notes: sanitizeText(cNotes, BLUEPRINT_LIMITS.notesMax),
+      };
       if (editingClient) {
-        await onUpdateClient(editingClient.id, {
-          name: sanitizeText(cName, BLUEPRINT_LIMITS.nameMax),
-          industry: sanitizeText(cIndustry, 80),
-          contactName: sanitizeText(cContact, 100),
-          contactEmail: sanitizeText(cEmail, BLUEPRINT_LIMITS.emailMax),
-          status: cStatus,
-          health: cHealth,
-          monthlyRetainer: retainerNum,
-          retainerHours: hoursNum,
-          billingCycle: cCycle,
-          accountManager: sanitizeText(cManager, 100) || 'Unassigned',
-          renewalDate: sanitizeText(cRenewal, 20),
-          notes: sanitizeText(cNotes, BLUEPRINT_LIMITS.notesMax),
-        });
+        await onUpdateClient(editingClient.id, commonFields);
       } else {
         const record: Client = {
           id: generateSafeId('cli'),
           ownerId,
-          name: sanitizeText(cName, BLUEPRINT_LIMITS.nameMax),
-          industry: sanitizeText(cIndustry, 80),
-          contactName: sanitizeText(cContact, 100),
-          contactEmail: sanitizeText(cEmail, BLUEPRINT_LIMITS.emailMax),
-          status: cStatus,
-          health: cHealth,
-          monthlyRetainer: retainerNum,
-          retainerHours: hoursNum,
-          billingCycle: cCycle,
-          accountManager: sanitizeText(cManager, 100) || 'Unassigned',
-          renewalDate: sanitizeText(cRenewal, 20),
-          notes: sanitizeText(cNotes, BLUEPRINT_LIMITS.notesMax),
+          ...commonFields,
         };
         await onCreateClient(record);
       }
@@ -282,15 +362,15 @@ export function CrmPipelineView({
     }
   };
 
-  const openNewDealModal = () => {
+  const openNewDealModal = (prefillClient?: Client) => {
     setEditingDeal(null);
     setDealError(null);
-    setDTitle('');
-    setDCompany('');
-    setDContact('');
-    setDEmail('');
+    setDTitle(prefillClient ? `${prefillClient.name} — Growth Expansion` : '');
+    setDCompany(prefillClient?.name ?? '');
+    setDContact(prefillClient?.contactName ?? '');
+    setDEmail(prefillClient?.contactEmail ?? '');
     setDStage('discovery');
-    setDValue('15000');
+    setDValue(String(prefillClient?.monthlyRetainer || 45000));
     setDProb('30');
     setDCloseDate('2027-01-31');
     setDServices(['Paid Social', 'Paid Search']);
@@ -458,19 +538,19 @@ export function CrmPipelineView({
               }`}
             >
               <Table2 className="w-3.5 h-3.5" />
-              Lead Sheet ({leadContacts.length})
+              Lead Datasheet ({leadContacts.length})
             </button>
             <button
               type="button"
-              onClick={() => setSubTab('leads')}
+              onClick={() => setSubTab('reminders')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-extrabold rounded-lg transition whitespace-nowrap ${
-                subTab === 'leads'
+                subTab === 'reminders'
                   ? 'bg-[#14121E] text-[var(--studio-pop)]'
                   : 'text-[#14121E] hover:bg-white'
               }`}
             >
-              <MapPin className="w-3.5 h-3.5" />
-              Free Area Leads
+              <BellRing className="w-3.5 h-3.5" />
+              Call Reminders ({activeRemindersCount})
             </button>
           </div>
           <span className="hidden xl:inline text-xs font-medium text-[#58546B]">
@@ -479,12 +559,12 @@ export function CrmPipelineView({
               : subTab === 'clients'
                 ? 'Track retainer caps, health, and renewal dates'
                 : subTab === 'sheet'
-                  ? 'Google-Sheets-style contact tracker for referrals, partners, and team leads'
-                  : 'Search local cafes, shops, or any business by GPS & phone — 100% free'}
+                  ? 'Upload CSV lead sheets & call any lead directly with 1 click'
+                  : 'Timed calling reminders with what the client said — alerts Admins & Owners'}
           </span>
         </div>
 
-        {subTab !== 'leads' && subTab !== 'sheet' && (
+        {subTab !== 'reminders' && subTab !== 'sheet' && (
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="relative">
               <Search className="w-4 h-4 text-[#58546B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -514,6 +594,7 @@ export function CrmPipelineView({
                     type="button"
                     onClick={() => setPipelineView('kanban')}
                     aria-label="Pipeline Kanban view"
+                    title="Kanban Board"
                     className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
                       pipelineView === 'kanban'
                         ? 'bg-[#14121E] text-[var(--studio-pop)]'
@@ -526,6 +607,7 @@ export function CrmPipelineView({
                     type="button"
                     onClick={() => setPipelineView('list')}
                     aria-label="Pipeline List view"
+                    title="List & Bulk Actions"
                     className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
                       pipelineView === 'list'
                         ? 'bg-[#14121E] text-[var(--studio-pop)]'
@@ -534,10 +616,23 @@ export function CrmPipelineView({
                   >
                     <List className="w-3.5 h-3.5" />
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setPipelineView('pivot')}
+                    aria-label="Pipeline Pivot Matrix view"
+                    title="Odoo Pivot Revenue Analysis"
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                      pipelineView === 'pivot'
+                        ? 'bg-[#14121E] text-[var(--studio-pop)]'
+                        : 'text-[#14121E]'
+                    }`}
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" />
+                  </button>
                 </div>
                 <button
                   type="button"
-                  onClick={openNewDealModal}
+                  onClick={() => openNewDealModal()}
                   className="studio-btn-primary px-4 py-2 text-xs"
                 >
                   <Plus className="w-4 h-4" />
@@ -549,7 +644,7 @@ export function CrmPipelineView({
         )}
       </div>
 
-      {/* Sub-view 0: Google-Sheets-Style Lead Contact Sheet */}
+      {/* Sub-view 0: Lead Datasheet & 1-Click Caller */}
       {subTab === 'sheet' && (
         <LeadContactSheetView
           ownerId={ownerId}
@@ -562,20 +657,27 @@ export function CrmPipelineView({
           onUpdateLeadContact={onUpdateLeadContact}
           onDeleteLeadContact={onDeleteLeadContact}
           onCreateDeal={onCreateDeal}
+          onScheduleFollowUp={(prefill) => {
+            setPendingReminderPrefill(prefill);
+            setSubTab('reminders');
+          }}
           onNotify={onNotify}
         />
       )}
 
-      {/* Sub-view 1: Free Area Lead Finder (OpenStreetMap GPS + Phone Search) */}
-      {subTab === 'leads' && (
-        <AreaLeadSearchView
+      {/* Sub-view 1: Timed Follow-Up & Calling Reminders */}
+      {subTab === 'reminders' && (
+        <FollowUpRemindersPanel
           ownerId={ownerId}
-          currency={currency}
           currentUserName={currentUserName}
-          existingDeals={deals}
-          existingLeadContacts={leadContacts}
-          onCreateDeal={onCreateDeal}
-          onSaveToLeadSheet={onCreateLeadContact}
+          reminders={followUpReminders}
+          leadContacts={leadContacts}
+          clients={clients}
+          pendingPrefill={pendingReminderPrefill}
+          onConsumedPrefill={() => setPendingReminderPrefill(null)}
+          onCreateReminder={onCreateFollowUpReminder}
+          onUpdateReminder={onUpdateFollowUpReminder}
+          onDeleteReminder={onDeleteFollowUpReminder}
           onNotify={onNotify}
         />
       )}
@@ -608,6 +710,60 @@ export function CrmPipelineView({
             </div>
           </div>
 
+          {/* Bulk Action Bar for Selected Clients */}
+          {selectedClientIds.length > 0 && (
+            <div className="studio-card-sm bg-[#14121E] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs font-extrabold text-[#D7FF40]">
+                {selectedClientIds.length} client{selectedClientIds.length > 1 ? 's' : ''} selected
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={bulkClientStatus}
+                  onChange={(e) => setBulkClientStatus(e.target.value as ClientStatus)}
+                  aria-label="Bulk status for selected clients"
+                  className="rounded-lg border-2 border-[#D7FF40] bg-[#1F1C2E] px-2 py-1 text-xs font-bold text-white"
+                >
+                  <option value="active">Set Active</option>
+                  <option value="onboarding">Set Onboarding</option>
+                  <option value="paused">Set Paused</option>
+                  <option value="churned">Set Churned</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    for (const cid of selectedClientIds) {
+                      await onUpdateClient(cid, { status: bulkClientStatus });
+                    }
+                    onNotify?.(`Updated status to ${bulkClientStatus} for ${selectedClientIds.length} client(s).`);
+                    setSelectedClientIds([]);
+                  }}
+                  className="rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1 text-xs font-extrabold text-[#14121E]"
+                >
+                  Apply Status
+                </button>
+                <ConfirmDeleteButton
+                  ariaLabel={`Delete ${selectedClientIds.length} selected clients`}
+                  label={`Delete (${selectedClientIds.length})`}
+                  confirmLabel="Delete Selected?"
+                  onConfirm={async () => {
+                    const ids = [...selectedClientIds];
+                    for (const cid of ids) {
+                      await onDeleteClient(cid);
+                    }
+                    setSelectedClientIds([]);
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setSelectedClientIds([])}
+                  className="text-xs font-bold text-white/75 hover:text-white px-2"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="studio-card overflow-hidden">
             {filteredClients.length === 0 ? (
               <div className="p-10 text-center">
@@ -623,6 +779,24 @@ export function CrmPipelineView({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b-2 border-[#14121E] bg-[var(--studio-soft)] text-xs font-extrabold uppercase tracking-wider text-[#14121E]">
+                      <th className="py-3 px-3 w-10">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all clients"
+                          checked={
+                            filteredClients.length > 0 &&
+                            filteredClients.every((c) => selectedClientIds.includes(c.id))
+                          }
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedClientIds(filteredClients.map((c) => c.id));
+                            } else {
+                              setSelectedClientIds([]);
+                            }
+                          }}
+                          className="h-4 w-4 accent-[#7C3AED]"
+                        />
+                      </th>
                       <th className="py-3 px-4">Client &amp; Industry</th>
                       <th className="py-3 px-4">Primary Contact</th>
                       <th className="py-3 px-4">Status &amp; Health</th>
@@ -639,17 +813,48 @@ export function CrmPipelineView({
                         client.retainerHours > 0
                           ? Math.round((logged / client.retainerHours) * 100)
                           : 0;
+                      const isChecked = selectedClientIds.includes(client.id);
                       return (
-                        <tr key={client.id} className="hover:bg-[var(--studio-canvas)] transition-colors">
+                        <tr
+                          key={client.id}
+                          className={`transition-colors ${
+                            isChecked ? 'bg-[#D7FF40]/20' : 'hover:bg-[var(--studio-canvas)]'
+                          }`}
+                        >
+                          <td className="py-3.5 px-3">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select client ${client.name}`}
+                              checked={isChecked}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedClientIds((prev) => [...prev, client.id]);
+                                } else {
+                                  setSelectedClientIds((prev) => prev.filter((id) => id !== client.id));
+                                }
+                              }}
+                              className="h-4 w-4 accent-[#7C3AED]"
+                            />
+                          </td>
                           <td className="py-3.5 px-4">
-                            <p className="font-bold text-[#14121E]">{client.name}</p>
-                            <p className="text-xs text-[#58546B] mt-0.5">
-                              {client.industry} · Renews {client.renewalDate || 'TBD'}
-                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setDetailClientId(client.id)}
+                              className="text-left group"
+                            >
+                              <p className="font-bold text-[#14121E] group-hover:text-[#7C3AED] group-hover:underline">
+                                {client.name}
+                              </p>
+                              <p className="text-xs text-[#58546B] mt-0.5">
+                                {client.industry} · Renews {client.renewalDate || 'TBD'}
+                              </p>
+                            </button>
                           </td>
                           <td className="py-3.5 px-4">
                             <p className="font-medium text-[#14121E]">{client.contactName}</p>
-                            <p className="text-xs text-[#58546B]">{client.contactEmail || '—'}</p>
+                            <p className="text-xs text-[#58546B]">
+                              {client.contactPhone || client.contactEmail || '—'}
+                            </p>
                           </td>
                           <td className="py-3.5 px-4">
                             <div className="text-xs flex items-center gap-1.5">
@@ -697,20 +902,25 @@ export function CrmPipelineView({
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
+                                onClick={() => setDetailClientId(client.id)}
+                                title="Open Client 360° Details & Retainer Adjuster"
+                                className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-2 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 transition whitespace-nowrap"
+                              >
+                                <SlidersHorizontal className="w-3 h-3" />
+                                <span>360°</span>
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => openEditClientModal(client)}
                                 aria-label={`Edit client ${client.name}`}
                                 className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[var(--studio-pop)] transition"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => onDeleteClient(client.id)}
-                                aria-label={`Delete client ${client.name}`}
-                                className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-rose-500 hover:text-white transition"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              <ConfirmDeleteButton
+                                ariaLabel={`Delete client ${client.name}`}
+                                onConfirm={() => onDeleteClient(client.id)}
+                              />
                             </div>
                           </td>
                         </tr>
@@ -937,6 +1147,11 @@ export function CrmPipelineView({
                                     <UserCheck className="w-3.5 h-3.5" />
                                   </button>
                                 )}
+                                <ConfirmDeleteButton
+                                  size="xs"
+                                  ariaLabel={`Delete deal ${deal.title}`}
+                                  onConfirm={() => onDeleteDeal(deal.id)}
+                                />
                               </div>
                             </div>
                           </article>
@@ -947,119 +1162,324 @@ export function CrmPipelineView({
                 );
               })}
             </div>
+          ) : pipelineView === 'list' ? (
+            <div className="space-y-3">
+              {selectedDealIds.length > 0 && (
+                <div className="studio-card-sm bg-[#14121E] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs font-extrabold text-[#D7FF40]">
+                    {selectedDealIds.length} deal{selectedDealIds.length > 1 ? 's' : ''} selected
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={bulkDealStage}
+                      onChange={(e) => setBulkDealStage(e.target.value as DealStage)}
+                      aria-label="Bulk move stage"
+                      className="rounded-lg border-2 border-[#D7FF40] bg-[#1F1C2E] px-2 py-1 text-xs font-bold text-white"
+                    >
+                      {DEAL_STAGES.map((st) => (
+                        <option key={st.value} value={st.value}>
+                          Move to {st.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const meta = DEAL_STAGES.find((s) => s.value === bulkDealStage);
+                        for (const did of selectedDealIds) {
+                          await onUpdateDeal(did, {
+                            stage: bulkDealStage,
+                            probability: meta ? meta.defaultProb : 50,
+                          });
+                        }
+                        onNotify?.(`Moved ${selectedDealIds.length} deal(s) to ${meta?.label ?? bulkDealStage}.`);
+                        setSelectedDealIds([]);
+                      }}
+                      className="rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1 text-xs font-extrabold text-[#14121E]"
+                    >
+                      Move Stage
+                    </button>
+                    <ConfirmDeleteButton
+                      ariaLabel={`Delete ${selectedDealIds.length} selected deals`}
+                      label={`Delete (${selectedDealIds.length})`}
+                      confirmLabel="Delete Deals?"
+                      onConfirm={async () => {
+                        const ids = [...selectedDealIds];
+                        for (const did of ids) {
+                          await onDeleteDeal(did);
+                        }
+                        setSelectedDealIds([]);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setSelectedDealIds([])}
+                      className="text-xs font-bold text-white/75 hover:text-white px-2"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="studio-card overflow-hidden">
+                {filteredDeals.length === 0 ? (
+                  <div className="p-10 text-center">
+                    <p className="font-display text-base font-extrabold text-[#14121E]">
+                      No deals in this pipeline view
+                    </p>
+                    <p className="text-xs text-[#58546B] mt-1">
+                      Log a new agency pitch or inbound lead to track forecasted MRR.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b-2 border-[#14121E] bg-[var(--studio-soft)] text-xs font-extrabold uppercase tracking-wider text-[#14121E]">
+                          <th className="py-3 px-3 w-10">
+                            <input
+                              type="checkbox"
+                              aria-label="Select all deals"
+                              checked={
+                                filteredDeals.length > 0 &&
+                                filteredDeals.every((d) => selectedDealIds.includes(d.id))
+                              }
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedDealIds(filteredDeals.map((d) => d.id));
+                                } else {
+                                  setSelectedDealIds([]);
+                                }
+                              }}
+                              className="h-4 w-4 accent-[#7C3AED]"
+                            />
+                          </th>
+                          <th className="py-3 px-4">Opportunity &amp; Scope</th>
+                          <th className="py-3 px-4">Prospect</th>
+                          <th className="py-3 px-4">Stage</th>
+                          <th className="py-3 px-4 text-right">Est. Monthly Value</th>
+                          <th className="py-3 px-4 text-right">Weighted</th>
+                          <th className="py-3 px-4 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y-2 divide-[#14121E]/10 text-sm">
+                        {filteredDeals.map((deal) => {
+                          const weighted = deal.value * (deal.probability / 100);
+                          const isChecked = selectedDealIds.includes(deal.id);
+                          return (
+                            <tr
+                              key={deal.id}
+                              className={`transition-colors ${
+                                isChecked ? 'bg-[#D7FF40]/20' : 'hover:bg-[var(--studio-canvas)]'
+                              }`}
+                            >
+                              <td className="py-3.5 px-3">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select deal ${deal.title}`}
+                                  checked={isChecked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setSelectedDealIds((prev) => [...prev, deal.id]);
+                                    } else {
+                                      setSelectedDealIds((prev) => prev.filter((id) => id !== deal.id));
+                                    }
+                                  }}
+                                  className="h-4 w-4 accent-[#7C3AED]"
+                                />
+                              </td>
+                              <td className="py-3.5 px-4">
+                                <p className="font-bold text-[#14121E]">{deal.title}</p>
+                                <p className="text-xs text-[#58546B] mt-0.5">
+                                  {deal.serviceLines.join(' · ') || 'General Retainer'} · Close{' '}
+                                  {deal.expectedCloseDate || 'TBD'}
+                                </p>
+                              </td>
+                              <td className="py-3.5 px-4">
+                                <p className="text-[#14121E] font-bold">{deal.companyName}</p>
+                                <p className="text-xs text-[#58546B]">{deal.contactName}</p>
+                              </td>
+                              <td className="py-3.5 px-4">
+                                <select
+                                  aria-label={`Stage for ${deal.title}`}
+                                  value={deal.stage}
+                                  onChange={(e) => {
+                                    const nextStage = e.target.value as DealStage;
+                                    const match = DEAL_STAGES.find((s) => s.value === nextStage);
+                                    void onUpdateDeal(deal.id, {
+                                      stage: nextStage,
+                                      probability: match ? match.defaultProb : deal.probability,
+                                    });
+                                  }}
+                                  className="text-xs font-bold border-2 border-[#14121E] rounded-lg px-2 py-1 bg-white text-[#14121E]"
+                                >
+                                  {DEAL_STAGES.map((st) => (
+                                    <option key={st.value} value={st.value}>
+                                      {st.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="py-3.5 px-4 text-right font-mono tabular-nums font-bold text-[#14121E]">
+                                {formatCurrency(deal.value, currency)}
+                                <span className="block text-[11px] text-[#58546B]">
+                                  {deal.probability}% prob
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-4 text-right font-mono tabular-nums font-extrabold text-[var(--studio-accent)]">
+                                {formatCurrency(weighted, currency)}
+                              </td>
+                              <td className="py-3.5 px-4 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditDealModal(deal)}
+                                    className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[var(--studio-pop)] transition"
+                                    title="Edit deal"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  {onCreateQuotationFromDeal && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onCreateQuotationFromDeal(deal)}
+                                      className="studio-btn-outline px-2.5 py-1 text-xs"
+                                    >
+                                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                                      Quote
+                                    </button>
+                                  )}
+                                  {deal.stage !== 'won' && deal.stage !== 'lost' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleConvertDeal(deal)}
+                                      className="studio-btn-pop px-2.5 py-1 text-xs"
+                                    >
+                                      <UserCheck className="w-3.5 h-3.5" />
+                                      Convert
+                                    </button>
+                                  )}
+                                  <ConfirmDeleteButton
+                                    ariaLabel={`Delete deal ${deal.title}`}
+                                    onConfirm={() => onDeleteDeal(deal.id)}
+                                  />
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
           ) : (
+            /* Odoo Pivot Revenue Analysis Matrix */
             <div className="studio-card overflow-hidden">
-              {filteredDeals.length === 0 ? (
-                <div className="p-10 text-center">
-                  <p className="font-display text-base font-extrabold text-[#14121E]">
-                    No deals in this pipeline view
+              <div className="border-b-2 border-[#14121E] bg-[#F5F2EB] px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-sm font-extrabold text-[#14121E]">
+                    Odoo CRM Pivot Analysis
+                  </h3>
+                  <p className="text-xs text-[#5B586B]">
+                    Slice pipeline MRR, weighted forecast, and deal velocity across dimensions.
                   </p>
-                  <p className="text-xs text-[#58546B] mt-1">
-                    Log a new agency pitch or inbound lead to track forecasted MRR.
-                  </p>
+                </div>
+                <div className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-white p-1">
+                  {(
+                    [
+                      { id: 'stage', label: 'Group by Stage' },
+                      { id: 'service', label: 'Group by Service' },
+                      { id: 'probability', label: 'Group by Confidence' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPivotGroupBy(opt.id)}
+                      className={`rounded-lg px-2.5 py-1 text-xs font-extrabold transition ${
+                        pivotGroupBy === opt.id
+                          ? 'bg-[#14121E] text-[#D7FF40]'
+                          : 'text-[#14121E] hover:bg-[#F5F2EB]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {pivotMatrix.rows.length === 0 ? (
+                <div className="p-10 text-center text-xs text-[#5B586B]">
+                  Add deals to populate the Odoo CRM Pivot table.
                 </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
+                  <table className="w-full text-left border-collapse text-sm">
                     <thead>
-                      <tr className="border-b-2 border-[#14121E] bg-[var(--studio-soft)] text-xs font-extrabold uppercase tracking-wider text-[#14121E]">
-                        <th className="py-3 px-4">Opportunity &amp; Scope</th>
-                        <th className="py-3 px-4">Prospect</th>
-                        <th className="py-3 px-4">Stage</th>
-                        <th className="py-3 px-4 text-right">Est. Monthly Value</th>
-                        <th className="py-3 px-4 text-right">Weighted</th>
-                        <th className="py-3 px-4 text-right">Actions</th>
+                      <tr className="border-b-2 border-[#14121E] bg-white text-xs font-extrabold uppercase tracking-wider text-[#14121E]">
+                        <th className="py-3 px-4">Dimension</th>
+                        <th className="py-3 px-4 text-right">Deals</th>
+                        <th className="py-3 px-4 text-right">Total Pipeline</th>
+                        <th className="py-3 px-4 text-right">Weighted Forecast</th>
+                        <th className="py-3 px-4 text-right">Avg Deal Size</th>
+                        <th className="py-3 px-4">Pipeline Share</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y-2 divide-[#14121E]/10 text-sm">
-                      {filteredDeals.map((deal) => {
-                        const weighted = deal.value * (deal.probability / 100);
-                        return (
-                          <tr key={deal.id} className="hover:bg-[var(--studio-canvas)] transition-colors">
-                            <td className="py-3.5 px-4">
-                              <p className="font-bold text-[#14121E]">{deal.title}</p>
-                              <p className="text-xs text-[#58546B] mt-0.5">
-                                {deal.serviceLines.join(' · ') || 'General Retainer'} · Close{' '}
-                                {deal.expectedCloseDate || 'TBD'}
-                              </p>
-                            </td>
-                            <td className="py-3.5 px-4">
-                              <p className="text-[#14121E] font-bold">{deal.companyName}</p>
-                              <p className="text-xs text-[#58546B]">{deal.contactName}</p>
-                            </td>
-                            <td className="py-3.5 px-4">
-                              <select
-                                aria-label={`Stage for ${deal.title}`}
-                                value={deal.stage}
-                                onChange={(e) => {
-                                  const nextStage = e.target.value as DealStage;
-                                  const match = DEAL_STAGES.find((s) => s.value === nextStage);
-                                  void onUpdateDeal(deal.id, {
-                                    stage: nextStage,
-                                    probability: match ? match.defaultProb : deal.probability,
-                                  });
-                                }}
-                                className="text-xs font-bold border-2 border-[#14121E] rounded-lg px-2 py-1 bg-white text-[#14121E]"
-                              >
-                                {DEAL_STAGES.map((st) => (
-                                  <option key={st.value} value={st.value}>
-                                    {st.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </td>
-                            <td className="py-3.5 px-4 text-right font-mono tabular-nums font-bold text-[#14121E]">
-                              {formatCurrency(deal.value, currency)}
-                              <span className="block text-[11px] text-[#58546B]">
-                                {deal.probability}% prob
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-4 text-right font-mono tabular-nums font-extrabold text-[var(--studio-accent)]">
-                              {formatCurrency(weighted, currency)}
-                            </td>
-                            <td className="py-3.5 px-4 text-right">
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => openEditDealModal(deal)}
-                                  className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[var(--studio-pop)] transition"
-                                  title="Edit deal"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                                {onCreateQuotationFromDeal && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onCreateQuotationFromDeal(deal)}
-                                    className="studio-btn-outline px-2.5 py-1 text-xs"
-                                  >
-                                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                                    Quote
-                                  </button>
-                                )}
-                                {deal.stage !== 'won' && deal.stage !== 'lost' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleConvertDeal(deal)}
-                                    className="studio-btn-pop px-2.5 py-1 text-xs"
-                                  >
-                                    <UserCheck className="w-3.5 h-3.5" />
-                                    Convert
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => onDeleteDeal(deal.id)}
-                                  aria-label={`Delete deal ${deal.title}`}
-                                  className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-rose-500 hover:text-white transition"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                    <tbody className="divide-y-2 divide-[#14121E]/10">
+                      {pivotMatrix.rows.map((row) => (
+                        <tr key={row.key} className="hover:bg-[#FFFBF4]">
+                          <td className="py-3 px-4 font-bold text-[#14121E]">{row.label}</td>
+                          <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
+                            {row.dealCount}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-extrabold tabular-nums">
+                            {formatCurrency(row.totalValue, currency)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-extrabold text-[#7C3AED] tabular-nums">
+                            {formatCurrency(row.weightedValue, currency)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-[#5B586B]">
+                            {formatCurrency(row.avgDealValue, currency)}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-2">
+                              <div className="h-2.5 w-24 rounded-full border border-[#14121E] bg-[#F5F2EB] overflow-hidden">
+                                <div
+                                  className="h-full bg-[#7C3AED]"
+                                  style={{ width: `${Math.min(100, row.sharePct)}%` }}
+                                />
                               </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
+                              <span className="font-mono text-xs font-bold tabular-nums">
+                                {row.sharePct}%
+                              </span>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                      <tr className="border-t-2 border-[#14121E] bg-[#D7FF40]/35 font-extrabold">
+                        <td className="py-3 px-4 text-[#14121E]">Total</td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums">
+                          {pivotMatrix.grandDealCount}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums">
+                          {formatCurrency(pivotMatrix.grandTotalValue, currency)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-[#7C3AED] tabular-nums">
+                          {formatCurrency(pivotMatrix.grandWeightedValue, currency)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums">
+                          {formatCurrency(
+                            pivotMatrix.grandDealCount > 0
+                              ? Math.round(pivotMatrix.grandTotalValue / pivotMatrix.grandDealCount)
+                              : 0,
+                            currency,
+                          )}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs">100%</td>
+                      </tr>
                     </tbody>
                   </table>
                 </div>
@@ -1138,10 +1558,66 @@ export function CrmPipelineView({
                 type="email"
                 value={cEmail}
                 onChange={(e) => setCEmail(e.target.value)}
-                placeholder="rachel@solstice.co"
+                placeholder="founder@brand.in"
                 className="studio-input"
               />
             </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label htmlFor="cli-phone" className="block text-xs font-bold text-[#14121E] mb-1">
+                Phone / WhatsApp
+              </label>
+              <input
+                id="cli-phone"
+                type="tel"
+                value={cPhone}
+                onChange={(e) => setCPhone(e.target.value)}
+                placeholder="+91 98765 43210"
+                className="studio-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="cli-gstin" className="block text-xs font-bold text-[#14121E] mb-1">
+                GSTIN / Tax ID
+              </label>
+              <input
+                id="cli-gstin"
+                type="text"
+                value={cGstin}
+                onChange={(e) => setCGstin(e.target.value)}
+                placeholder="27ABCDE1234F1Z5"
+                className="studio-input font-mono uppercase"
+              />
+            </div>
+            <div>
+              <label htmlFor="cli-website" className="block text-xs font-bold text-[#14121E] mb-1">
+                Website
+              </label>
+              <input
+                id="cli-website"
+                type="text"
+                value={cWebsite}
+                onChange={(e) => setCWebsite(e.target.value)}
+                placeholder="https://brand.in"
+                className="studio-input"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="cli-address" className="block text-xs font-bold text-[#14121E] mb-1">
+              Billing Address
+            </label>
+            <input
+              id="cli-address"
+              type="text"
+              value={cAddress}
+              onChange={(e) => setCAddress(e.target.value)}
+              placeholder="Office / Registered billing address"
+              className="studio-input"
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1475,6 +1951,38 @@ export function CrmPipelineView({
           </div>
         </form>
       </Modal>
+
+      {/* Odoo Client 360° Workspace Panel */}
+      <ClientDetailPanel
+        client={detailClient}
+        currency={currency}
+        deals={deals}
+        quotations={quotations}
+        campaigns={campaigns}
+        tasks={tasks}
+        timeEntries={timeEntries}
+        invoices={invoices}
+        tickets={tickets}
+        chatterLogs={chatterLogs}
+        onClose={() => setDetailClientId(null)}
+        onUpdateClient={onUpdateClient}
+        onDeleteClient={onDeleteClient}
+        onDeleteDeal={onDeleteDeal}
+        onDeleteQuotation={onDeleteQuotation}
+        onDeleteTask={onDeleteTask}
+        onDeleteInvoice={onDeleteInvoice}
+        onDeleteTicket={onDeleteTicket}
+        onAddClientNote={onAddClientNote}
+        onDeleteChatterLog={onDeleteChatterLog}
+        onQuickCreateDeal={(c) => {
+          setDetailClientId(null);
+          openNewDealModal(c);
+        }}
+        onQuickCreateInvoice={onQuickCreateInvoiceForClient}
+        onOpenPortal={onOpenPortal}
+        onOpenChatter={onOpenChatter}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

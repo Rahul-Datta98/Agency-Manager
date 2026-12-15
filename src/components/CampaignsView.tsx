@@ -6,10 +6,10 @@ import {
   Plus,
   Rocket,
   Sliders,
-  Trash2,
   Workflow,
   Zap,
 } from 'lucide-react';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import type {
   AutomationChannel,
   AutomationFlow,
@@ -664,14 +664,11 @@ export function CampaignsView({
                               <Edit3 className="w-3 h-3" />
                               KPIs
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => void onDeleteCampaign(c.id)}
-                              aria-label={`Delete ${c.name}`}
-                              className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            <ConfirmDeleteButton
+                              ariaLabel={`Delete ${c.name}`}
+                              onConfirm={() => onDeleteCampaign(c.id)}
+                              size="sm"
+                            />
                           </div>
                         </td>
                       </tr>
@@ -784,14 +781,11 @@ export function CampaignsView({
                       )}
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteAutomation(flow.id)}
-                    aria-label={`Delete ${flow.name}`}
-                    className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <ConfirmDeleteButton
+                    ariaLabel={`Delete ${flow.name}`}
+                    onConfirm={() => onDeleteAutomation(flow.id)}
+                    size="sm"
+                  />
                 </div>
               </div>
             </div>

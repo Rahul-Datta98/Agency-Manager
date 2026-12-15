@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Briefcase,
   CalendarOff,
@@ -8,7 +8,7 @@ import {
   Pencil,
   Plus,
   Shield,
-  Trash2,
+  Trophy,
   UserPlus,
   Users,
   X,
@@ -17,9 +17,13 @@ import type {
   Client,
   CurrencyCode,
   Department,
+  EmployeePdfDocument,
+  EmployeeProfile,
+  LeadContact,
   LeaveRequest,
   LeaveStatus,
   LeaveType,
+  SalesPerformanceRecord,
   TeamMember,
   TeamMemberStatus,
   WorkspaceRole,
@@ -35,11 +39,21 @@ import {
   normalizeEmail,
 } from '../utils/erpCalculations';
 import { Modal } from './Modal';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
+import { EmployeeSelfPortalView } from './EmployeeSelfPortalView';
 
 interface HrTimeOffViewProps {
   ownerId: string;
   agencyName: string;
   canManageTeam?: boolean;
+  viewerEmail?: string | null;
+  viewerName?: string;
+  employeeProfiles?: EmployeeProfile[];
+  salesPerformance?: SalesPerformanceRecord[];
+  leadContacts?: LeadContact[];
+  onFetchEmployeePdf?: (empId: string) => Promise<EmployeePdfDocument | null>;
+  onOpenAdminPanel?: () => void;
+  onNotify?: (msg: string) => void;
   teamMembers: TeamMember[];
   leaveRequests: LeaveRequest[];
   clients: Client[];
@@ -52,6 +66,7 @@ interface HrTimeOffViewProps {
     id: string,
     patch: Partial<Omit<TeamMember, 'id' | 'ownerId'>>,
   ) => void;
+  onDeleteTeamMember?: (id: string) => Promise<void> | void;
   onAddLeaveRequest: (input: Omit<LeaveRequest, 'id' | 'ownerId'>) => void;
   onUpdateLeaveStatus: (id: string, status: LeaveStatus) => void;
   onDeleteLeaveRequest: (id: string) => void;
@@ -76,6 +91,14 @@ export function HrTimeOffView({
   ownerId,
   agencyName,
   canManageTeam = true,
+  viewerEmail = null,
+  viewerName = '',
+  employeeProfiles = [],
+  salesPerformance = [],
+  leadContacts = [],
+  onFetchEmployeePdf,
+  onOpenAdminPanel,
+  onNotify,
   teamMembers,
   leaveRequests,
   clients,
@@ -85,6 +108,7 @@ export function HrTimeOffView({
   onChangeActiveRole,
   onAddTeamMember,
   onUpdateTeamMember,
+  onDeleteTeamMember,
   onAddLeaveRequest,
   onUpdateLeaveStatus,
   onDeleteLeaveRequest,
@@ -92,9 +116,16 @@ export function HrTimeOffView({
   onUpdateWorkspaceRole,
   onDeleteWorkspaceRole,
 }: HrTimeOffViewProps) {
-  const [tab, setTab] = useState<'directory' | 'timeoff' | 'rbac'>('directory');
+  const isAdminViewer = Boolean(canManageTeam && activeRole === 'owner');
+  const [tab, setTab] = useState<'portal' | 'directory' | 'timeoff' | 'rbac'>('portal');
   const [deptFilter, setDeptFilter] = useState<string>('ALL');
   const [leaveStatusFilter, setLeaveStatusFilter] = useState<'ALL' | LeaveStatus>('ALL');
+
+  useEffect(() => {
+    if (!isAdminViewer && (tab === 'directory' || tab === 'rbac')) {
+      setTab('portal');
+    }
+  }, [isAdminViewer, tab]);
 
   const [memberModalOpen, setMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<TeamMember | null>(null);
@@ -255,13 +286,19 @@ export function HrTimeOffView({
         <div>
           <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#EC4899]">
             <Users className="w-3.5 h-3.5" />
-            <span>Talent Roster &amp; Leave Allocation</span>
+            <span>
+              {isAdminViewer
+                ? 'Employee Portal, Sales Competition & HR'
+                : 'My Profile & Sales Performance Data'}
+            </span>
           </div>
           <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#14121E] mt-0.5">
-            Employees &amp; Time Off
+            {isAdminViewer ? 'Employees & Sales Competition' : 'My Profile & Sales Competition'}
           </h1>
           <p className="text-xs sm:text-sm text-[#5B586B] mt-1">
-            Agency directory, editable billable rate cards, department capacity, and PTO approvals.
+            {isAdminViewer
+              ? 'View the Sales Performance Data competition leaderboard, manage rate cards, and approve time off. Private employee files & PDFs live in Admin Panel.'
+              : 'View your own private personal details and compete on the live team Sales Performance Data leaderboard.'}
           </p>
         </div>
 
@@ -269,15 +306,29 @@ export function HrTimeOffView({
           <div className="inline-flex flex-wrap rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-1 gap-0.5">
             <button
               type="button"
-              onClick={() => setTab('directory')}
-              className={`px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
-                tab === 'directory'
+              onClick={() => setTab('portal')}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                tab === 'portal'
                   ? 'bg-[#14121E] text-[#D7FF40]'
                   : 'text-[#5B586B] hover:text-[#14121E]'
               }`}
             >
-              Directory ({teamMembers.length})
+              <Trophy className="w-3.5 h-3.5" />
+              My Profile &amp; Sales Competition
             </button>
+            {isAdminViewer && (
+              <button
+                type="button"
+                onClick={() => setTab('directory')}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                  tab === 'directory'
+                    ? 'bg-[#14121E] text-[#D7FF40]'
+                    : 'text-[#5B586B] hover:text-[#14121E]'
+                }`}
+              >
+                Directory ({teamMembers.length})
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setTab('timeoff')}
@@ -289,21 +340,23 @@ export function HrTimeOffView({
             >
               Time Off ({capacity.pendingLeaveCount} pending)
             </button>
-            <button
-              type="button"
-              onClick={() => setTab('rbac')}
-              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
-                tab === 'rbac'
-                  ? 'bg-[#14121E] text-[#D7FF40]'
-                  : 'text-[#5B586B] hover:text-[#14121E]'
-              }`}
-            >
-              <Shield className="w-3.5 h-3.5" />
-              Roles &amp; Access ({workspaceRoles.length})
-            </button>
+            {isAdminViewer && (
+              <button
+                type="button"
+                onClick={() => setTab('rbac')}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                  tab === 'rbac'
+                    ? 'bg-[#14121E] text-[#D7FF40]'
+                    : 'text-[#5B586B] hover:text-[#14121E]'
+                }`}
+              >
+                <Shield className="w-3.5 h-3.5" />
+                Roles &amp; Access ({workspaceRoles.length})
+              </button>
+            )}
           </div>
 
-          {tab === 'rbac' ? (
+          {tab === 'rbac' && isAdminViewer ? (
             <button
               type="button"
               onClick={() => setInviteModalOpen(true)}
@@ -312,7 +365,7 @@ export function HrTimeOffView({
               <UserPlus className="w-4 h-4" />
               Invite User / Client
             </button>
-          ) : (
+          ) : tab !== 'portal' ? (
             <>
               <button
                 type="button"
@@ -326,20 +379,23 @@ export function HrTimeOffView({
                 Request Leave
               </button>
 
-              <button
-                type="button"
-                onClick={openCreateMember}
-                className="studio-btn-primary px-4 py-2 text-xs"
-              >
-                <UserPlus className="w-4 h-4" />
-                Add Employee
-              </button>
+              {isAdminViewer && (
+                <button
+                  type="button"
+                  onClick={openCreateMember}
+                  className="studio-btn-primary px-4 py-2 text-xs"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  Add Employee
+                </button>
+              )}
             </>
-          )}
+          ) : null}
         </div>
       </div>
 
-      {/* Capacity KPI Matrix */}
+      {/* Capacity KPI Matrix (Admin Directory / Time Off views) */}
+      {isAdminViewer && tab !== 'portal' && (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="studio-card-sm p-4">
           <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B]">
@@ -388,9 +444,10 @@ export function HrTimeOffView({
           </div>
         </div>
       </div>
+      )}
 
       {/* Department Capacity Strip */}
-      {departmentBreakdown.length > 0 && (
+      {isAdminViewer && tab === 'directory' && departmentBreakdown.length > 0 && (
         <div className="studio-card-sm p-4">
           <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B] mb-2.5">
             {activeRole === 'creative_media'
@@ -425,7 +482,22 @@ export function HrTimeOffView({
         </div>
       )}
 
-      {tab === 'directory' ? (
+      {tab === 'portal' ? (
+        <EmployeeSelfPortalView
+          currency={currency}
+          viewerEmail={viewerEmail}
+          viewerName={viewerName}
+          isAdmin={isAdminViewer}
+          employeeProfiles={employeeProfiles}
+          salesPerformance={salesPerformance}
+          leadContacts={leadContacts}
+          onFetchEmployeePdf={
+            onFetchEmployeePdf ?? (async () => null)
+          }
+          onOpenAdminPanel={isAdminViewer ? onOpenAdminPanel : undefined}
+          onNotify={onNotify}
+        />
+      ) : tab === 'directory' && isAdminViewer ? (
         <div className="space-y-4">
           {/* Department Filter Bar */}
           <div className="flex flex-wrap items-center gap-2">
@@ -486,6 +558,13 @@ export function HrTimeOffView({
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
+                      )}
+                      {onDeleteTeamMember && (
+                        <ConfirmDeleteButton
+                          ariaLabel={`Delete employee ${m.name}`}
+                          onConfirm={() => onDeleteTeamMember(m.id)}
+                          size="xs"
+                        />
                       )}
                     </div>
                   </div>
@@ -661,14 +740,11 @@ export function HrTimeOffView({
                             </button>
                           )}
                           {canManageTeam && (
-                            <button
-                              type="button"
-                              onClick={() => onDeleteWorkspaceRole(wr.id)}
-                              aria-label={`Remove ${wr.name}`}
-                              className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            <ConfirmDeleteButton
+                              ariaLabel={`Remove ${wr.name}`}
+                              onConfirm={() => onDeleteWorkspaceRole(wr.id)}
+                              size="sm"
+                            />
                           )}
                         </div>
                       </td>
@@ -764,14 +840,11 @@ export function HrTimeOffView({
                               </button>
                             </>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => onDeleteLeaveRequest(lv.id)}
-                            aria-label={`Delete leave request for ${lv.memberName}`}
-                            className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <ConfirmDeleteButton
+                            ariaLabel={`Delete leave request for ${lv.memberName}`}
+                            onConfirm={() => onDeleteLeaveRequest(lv.id)}
+                            size="sm"
+                          />
                         </div>
                       </td>
                     </tr>

@@ -62,6 +62,11 @@
         "industry": { "type": "string", "minLength": 1, "maxLength": 80 },
         "contactName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "contactEmail": { "type": "string", "maxLength": 160 },
+        "contactPhone": { "type": "string", "maxLength": 40 },
+        "website": { "type": "string", "maxLength": 240 },
+        "gstin": { "type": "string", "maxLength": 40 },
+        "billingAddress": { "type": "string", "maxLength": 300 },
+        "tags": { "type": "array" },
         "status": { "type": "string", "enum": ["active", "onboarding", "paused", "churned"] },
         "health": { "type": "string", "enum": ["healthy", "at_risk", "expansion"] },
         "monthlyRetainer": { "type": "number" },
@@ -534,6 +539,175 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "EmployeeProfile": {
+      "title": "EmployeeProfile",
+      "description": "Admin-managed private employee personal profile and PDF dossier metadata with strict self-only PII access.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "employeeCode": { "type": "string", "maxLength": 40 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "department": {
+          "type": "string",
+          "enum": ["Strategy", "Paid Media", "Creative", "SEO & Content", "Account Management", "Analytics", "Development"]
+        },
+        "designation": { "type": "string", "maxLength": 100 },
+        "dateOfBirth": { "type": "string", "maxLength": 20 },
+        "joinDate": { "type": "string", "maxLength": 20 },
+        "address": { "type": "string", "maxLength": 300 },
+        "emergencyContact": { "type": "string", "maxLength": 160 },
+        "govtIdRef": { "type": "string", "maxLength": 80 },
+        "monthlySalary": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["active", "probation", "on_leave", "inactive"]
+        },
+        "pdfFileName": { "type": "string", "maxLength": 180 },
+        "pdfUploadedAt": { "type": "string", "maxLength": 40 },
+        "pdfSizeBytes": { "type": "number" },
+        "pdfSummaryText": { "type": "string", "maxLength": 1500 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "employeeCode",
+        "fullName",
+        "email",
+        "phone",
+        "department",
+        "designation",
+        "dateOfBirth",
+        "joinDate",
+        "address",
+        "emergencyContact",
+        "govtIdRef",
+        "monthlySalary",
+        "status",
+        "pdfFileName",
+        "pdfUploadedAt",
+        "pdfSizeBytes",
+        "pdfSummaryText",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmployeePdfDocument": {
+      "title": "EmployeePdfDocument",
+      "description": "Private base64 PDF file attached to an employee profile, loaded on demand and isolated to Admin or the matching employee.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "employeeEmail": { "type": "string", "maxLength": 160 },
+        "fileName": { "type": "string", "maxLength": 180 },
+        "mimeType": { "type": "string", "enum": ["application/pdf"] },
+        "sizeBytes": { "type": "number" },
+        "pdfDataUrl": { "type": "string", "maxLength": 900000 },
+        "uploadedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "employeeEmail",
+        "fileName",
+        "mimeType",
+        "sizeBytes",
+        "pdfDataUrl",
+        "uploadedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SalesPerformanceRecord": {
+      "title": "SalesPerformanceRecord",
+      "description": "Non-PII Sales Performance competition leaderboard metrics visible to all workspace employees and managed by Admin.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 120 },
+        "employeeCode": { "type": "string", "maxLength": 40 },
+        "department": {
+          "type": "string",
+          "enum": ["Strategy", "Paid Media", "Creative", "SEO & Content", "Account Management", "Analytics", "Development"]
+        },
+        "leadsCollected": { "type": "number" },
+        "leadsWorking": { "type": "number" },
+        "leadsCompleted": { "type": "number" },
+        "callsMade": { "type": "number" },
+        "followUpsDone": { "type": "number" },
+        "targetLeads": { "type": "number" },
+        "periodLabel": { "type": "string", "maxLength": 40 },
+        "updatedNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "employeeId",
+        "employeeName",
+        "employeeCode",
+        "department",
+        "leadsCollected",
+        "leadsWorking",
+        "leadsCompleted",
+        "callsMade",
+        "followUpsDone",
+        "targetLeads",
+        "periodLabel",
+        "updatedNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FollowUpReminder": {
+      "title": "FollowUpReminder",
+      "description": "Lead and client calling follow-up reminder with exact date, time, what the client said, and Admin/Owner alert routing.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "leadId": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "businessName": { "type": "string", "maxLength": 140 },
+        "contactName": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "followUpDate": { "type": "string", "maxLength": 20 },
+        "followUpTime": { "type": "string", "maxLength": 10 },
+        "clientRemarks": { "type": "string", "maxLength": 1000 },
+        "nextAction": { "type": "string", "maxLength": 200 },
+        "priority": { "type": "string", "enum": ["low", "normal", "urgent"] },
+        "status": { "type": "string", "enum": ["upcoming", "completed", "snoozed"] },
+        "assignedTo": { "type": "string", "maxLength": 100 },
+        "createdBy": { "type": "string", "maxLength": 100 },
+        "notifyAdmin": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "leadId",
+        "clientId",
+        "businessName",
+        "contactName",
+        "phone",
+        "followUpDate",
+        "followUpTime",
+        "clientRemarks",
+        "nextAction",
+        "priority",
+        "status",
+        "assignedTo",
+        "createdBy",
+        "notifyAdmin",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -631,7 +805,23 @@
     },
     "/leadContacts/{leadId}": {
       "schema": { "$ref": "#/entities/LeadContact" },
-      "description": "Shared spreadsheet-style lead contact directory for leads generated by partners, referrals, team members, or area search, scoped by ownerId."
+      "description": "Shared spreadsheet-style lead contact directory for leads generated by partners, referrals, team members, or CSV upload, scoped by ownerId."
+    },
+    "/employeeProfiles/{empId}": {
+      "schema": { "$ref": "#/entities/EmployeeProfile" },
+      "description": "Admin-managed private employee personal records isolated to Workspace Owner/Admin and the matching employee email."
+    },
+    "/employeeDocuments/{empId}": {
+      "schema": { "$ref": "#/entities/EmployeePdfDocument" },
+      "description": "On-demand employee PDF dossier blob isolated to Workspace Owner/Admin and the matching employee email."
+    },
+    "/salesPerformance/{perfId}": {
+      "schema": { "$ref": "#/entities/SalesPerformanceRecord" },
+      "description": "Shared non-PII Sales Performance competition metrics readable by all workspace members and updated by Admin."
+    },
+    "/followUpReminders/{remId}": {
+      "schema": { "$ref": "#/entities/FollowUpReminder" },
+      "description": "Lead calling and client follow-up reminders with client remarks, date/time, and Owner/Admin alert flags."
     }
   }
 }

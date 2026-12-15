@@ -241,3 +241,21 @@ export function buildCleanInstallUrl(href: string): string {
     return href;
   }
 }
+
+/**
+ * Builds an Android Chrome intent:// URL so users inside WhatsApp, Instagram,
+ * WebViews, or preview iframes on Android can launch Google Chrome directly in 1 tap
+ * where the native Android WebAPK install prompt fires automatically.
+ */
+export function buildAndroidChromeIntentUrl(href: string): string {
+  try {
+    const parsed = new URL(href);
+    const scheme = parsed.protocol === 'http:' ? 'http' : 'https';
+    const hostAndPath = `${parsed.host}${parsed.pathname || '/'}`;
+    const fallback = encodeURIComponent(`${parsed.origin}/`);
+    return `intent://${hostAndPath}#Intent;scheme=${scheme};package=com.android.chrome;S.browser_fallback_url=${fallback};end`;
+  } catch {
+    return href;
+  }
+}
+

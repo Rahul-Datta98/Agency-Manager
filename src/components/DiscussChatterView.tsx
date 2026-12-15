@@ -8,10 +8,10 @@ import {
   Search,
   Send,
   StickyNote,
-  Trash2,
 } from 'lucide-react';
 import type { ChatterChannel, ChatterLog, ChatterLogType } from '../types/erp';
 import { CHATTER_CHANNELS } from '../types/erp';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 
 interface DiscussChatterViewProps {
   logs: ChatterLog[];
@@ -290,14 +290,11 @@ export function DiscussChatterView({
                       {item.done ? 'Done' : 'Complete'}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => onDeleteLog(item.id)}
-                    aria-label="Delete message"
-                    className="p-1.5 text-[#5B586B] hover:text-[#E11D48]"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <ConfirmDeleteButton
+                    ariaLabel={`Delete message by ${item.author}`}
+                    onConfirm={() => onDeleteLog(item.id)}
+                    size="xs"
+                  />
                 </div>
               </div>
             ))}

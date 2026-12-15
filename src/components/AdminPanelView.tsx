@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BellRing,
+  Briefcase,
   Building2,
   Check,
   CheckSquare,
@@ -13,6 +15,7 @@ import {
   MessageCircle,
   RefreshCw,
   Search,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Square,
@@ -24,7 +27,13 @@ import {
 } from 'lucide-react';
 import type {
   Client,
+  CurrencyCode,
+  EmployeePdfDocument,
+  EmployeeProfile,
+  FollowUpReminder,
+  LeadContact,
   NavSection,
+  SalesPerformanceRecord,
   WorkspaceRole,
   WorkspaceRoleType,
 } from '../types/erp';
@@ -43,8 +52,12 @@ import {
   DESI_MUCHADS_SHARED_WORKSPACE_ID,
   type CloudSyncState,
 } from '../utils/workspaceSync';
+import { formatIsoDateLocal, formatNowTimeLocal } from '../utils/calendarUtils';
+import { evaluateFollowUpReminders } from '../utils/employeeAndReminders';
 import { formatRelativeActivityTime } from '../utils/liveActivity';
 import { DESI_MUCHADS_LOGO, type AdminSessionInfo } from './LoginView';
+import { EmployeeDatabasePanel } from './EmployeeDatabasePanel';
+import { FollowUpRemindersPanel } from './FollowUpRemindersPanel';
 
 interface SecurityAuditResponse {
   adminUsername: string;
@@ -70,11 +83,17 @@ interface SecurityAuditResponse {
 interface AdminPanelViewProps {
   ownerId: string;
   agencyName: string;
+  currency: CurrencyCode;
+  currentUserName: string;
   isFirebaseAuthenticated: boolean;
   firebaseEmail: string | null;
   adminSession: AdminSessionInfo | null;
   workspaceRoles: WorkspaceRole[];
   clients?: Client[];
+  leadContacts?: LeadContact[];
+  employeeProfiles?: EmployeeProfile[];
+  salesPerformance?: SalesPerformanceRecord[];
+  followUpReminders?: FollowUpReminder[];
   syncState?: CloudSyncState;
   lastSyncedAt?: number | null;
   isOnline?: boolean;
@@ -83,21 +102,45 @@ interface AdminPanelViewProps {
   onCreateRole: (role: WorkspaceRole) => void;
   onUpdateRole: (id: string, patch: Partial<WorkspaceRole>) => void;
   onDeleteRole: (id: string) => void;
+  onCreateEmployeeProfile: (
+    profile: EmployeeProfile,
+    pdfDoc?: EmployeePdfDocument | null,
+  ) => Promise<void>;
+  onUpdateEmployeeProfile: (
+    id: string,
+    patch: Partial<EmployeeProfile>,
+    pdfDoc?: EmployeePdfDocument | null,
+  ) => Promise<void>;
+  onDeleteEmployeeProfile: (id: string) => Promise<void>;
+  onFetchEmployeePdf: (empId: string) => Promise<EmployeePdfDocument | null>;
+  onCreateSalesPerformance: (rec: SalesPerformanceRecord) => Promise<void>;
+  onUpdateSalesPerformance: (id: string, patch: Partial<SalesPerformanceRecord>) => Promise<void>;
+  onDeleteSalesPerformance: (id: string) => Promise<void>;
+  onCreateFollowUpReminder: (reminder: FollowUpReminder) => Promise<void>;
+  onUpdateFollowUpReminder: (id: string, patch: Partial<FollowUpReminder>) => Promise<void>;
+  onDeleteFollowUpReminder: (id: string) => Promise<void>;
   onConnectFirebase: () => Promise<void>;
   onForceRefresh?: () => Promise<void>;
   onSyncLocalToCloud: () => Promise<void>;
   onRevokeAllAdminSessions: () => Promise<void>;
   onLockAndSignOut: () => Promise<void>;
+  onNotify?: (msg: string) => void;
 }
 
 export function AdminPanelView({
   ownerId,
   agencyName,
+  currency,
+  currentUserName,
   isFirebaseAuthenticated,
   firebaseEmail,
   adminSession,
   workspaceRoles,
   clients = [],
+  leadContacts = [],
+  employeeProfiles = [],
+  salesPerformance = [],
+  followUpReminders = [],
   syncState = 'local_only',
   lastSyncedAt = null,
   isOnline = true,
@@ -106,12 +149,24 @@ export function AdminPanelView({
   onCreateRole,
   onUpdateRole,
   onDeleteRole,
+  onCreateEmployeeProfile,
+  onUpdateEmployeeProfile,
+  onDeleteEmployeeProfile,
+  onFetchEmployeePdf,
+  onCreateSalesPerformance,
+  onUpdateSalesPerformance,
+  onDeleteSalesPerformance,
+  onCreateFollowUpReminder,
+  onUpdateFollowUpReminder,
+  onDeleteFollowUpReminder,
   onConnectFirebase,
   onForceRefresh,
   onSyncLocalToCloud,
   onRevokeAllAdminSessions,
   onLockAndSignOut,
+  onNotify,
 }: AdminPanelViewProps) {
+  const [adminTab, setAdminTab] = useState<'access' | 'employees' | 'reminders'>('access');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<WorkspaceRoleType>('account_manager');
@@ -127,6 +182,20 @@ export function AdminPanelView({
   const [memberSearch, setMemberSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'invited' | 'revoked'>('all');
   const [refreshingSync, setRefreshingSync] = useState(false);
+
+  const adminAlertSummary = useMemo(() => {
+    const now = new Date();
+    const evaluated = evaluateFollowUpReminders(
+      followUpReminders.filter((r) => r.notifyAdmin),
+      formatIsoDateLocal(now),
+      formatNowTimeLocal(now),
+    );
+    return {
+      urgentCount: evaluated.overdueCount + evaluated.dueNowCount,
+      activeCount: evaluated.items.filter((i) => i.urgency !== 'completed').length,
+      todayCount: evaluated.todayCount,
+    };
+  }, [followUpReminders]);
 
   // Server security audit telemetry
   const [auditData, setAuditData] = useState<SecurityAuditResponse | null>(null);
@@ -473,7 +542,105 @@ export function AdminPanelView({
         </div>
       ) : null}
 
+      {/* Admin Panel Sub-Navigation: Access & Sync | Employee Database (PDF) | Follow-Up Alerts */}
+      <div className="studio-card-sm p-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setAdminTab('access')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border-2 px-3.5 py-2 text-xs font-extrabold transition ${
+              adminTab === 'access'
+                ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40] shadow-[2px_2px_0_#14121E]'
+                : 'border-transparent bg-transparent text-[#14121E] hover:bg-[#F5F2EB]'
+            }`}
+          >
+            <Shield className="w-3.5 h-3.5" />
+            Access &amp; Live Sync ({workspaceRoles.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminTab('employees')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border-2 px-3.5 py-2 text-xs font-extrabold transition ${
+              adminTab === 'employees'
+                ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40] shadow-[2px_2px_0_#14121E]'
+                : 'border-transparent bg-transparent text-[#14121E] hover:bg-[#F5F2EB]'
+            }`}
+          >
+            <Briefcase className="w-3.5 h-3.5" />
+            Employee Database ({employeeProfiles.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminTab('reminders')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border-2 px-3.5 py-2 text-xs font-extrabold transition ${
+              adminTab === 'reminders'
+                ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40] shadow-[2px_2px_0_#14121E]'
+                : 'border-transparent bg-transparent text-[#14121E] hover:bg-[#F5F2EB]'
+            }`}
+          >
+            <BellRing className="w-3.5 h-3.5" />
+            Follow-Up Alerts
+            {(adminAlertSummary.urgentCount > 0 || adminAlertSummary.activeCount > 0) && (
+              <span
+                className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-extrabold ${
+                  adminAlertSummary.urgentCount > 0
+                    ? 'bg-[#E11D48] text-white'
+                    : 'bg-[#D7FF40] text-[#14121E] border border-[#14121E]'
+                }`}
+              >
+                {adminAlertSummary.urgentCount > 0
+                  ? `${adminAlertSummary.urgentCount} DUE`
+                  : adminAlertSummary.activeCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <span className="text-[11px] font-bold text-[#5B586B] px-2">
+          {adminTab === 'employees'
+            ? 'Private personal info & PDF vault (Admin-only) + shared Sales Performance Data'
+            : adminTab === 'reminders'
+              ? 'Timed calling reminders with client remarks for Owners & Admins'
+              : 'Live Firebase RBAC & server security controls'}
+        </span>
+      </div>
+
+      {adminTab === 'employees' && (
+        <EmployeeDatabasePanel
+          ownerId={ownerId}
+          currency={currency}
+          employeeProfiles={employeeProfiles}
+          salesPerformance={salesPerformance}
+          leadContacts={leadContacts}
+          onCreateEmployeeProfile={onCreateEmployeeProfile}
+          onUpdateEmployeeProfile={onUpdateEmployeeProfile}
+          onDeleteEmployeeProfile={onDeleteEmployeeProfile}
+          onFetchEmployeePdf={onFetchEmployeePdf}
+          onCreateSalesPerformance={onCreateSalesPerformance}
+          onUpdateSalesPerformance={onUpdateSalesPerformance}
+          onDeleteSalesPerformance={onDeleteSalesPerformance}
+          onNotify={onNotify}
+        />
+      )}
+
+      {adminTab === 'reminders' && (
+        <FollowUpRemindersPanel
+          ownerId={ownerId}
+          currentUserName={currentUserName}
+          reminders={followUpReminders}
+          leadContacts={leadContacts}
+          clients={clients}
+          adminMode
+          onCreateReminder={onCreateFollowUpReminder}
+          onUpdateReminder={onUpdateFollowUpReminder}
+          onDeleteReminder={onDeleteFollowUpReminder}
+          onNotify={onNotify}
+        />
+      )}
+
       {/* Section 1: Grant User Email & Section-Level Access */}
+      {adminTab === 'access' && (
+      <div className="space-y-6">
       <div className="studio-card p-5 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
@@ -1109,6 +1276,8 @@ export function AdminPanelView({
           </div>
         )}
       </div>
+      </div>
+      )}
     </div>
   );
 }
