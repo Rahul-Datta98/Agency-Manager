@@ -248,11 +248,11 @@ export function LoginView({
   };
 
   return (
-    <div className="min-h-screen studio-grid-bg flex flex-col justify-between text-[#14121E] px-4 py-6 sm:py-10">
+    <div className="min-h-screen studio-grid-bg flex flex-col justify-between text-[#14121E] px-3.5 py-4 sm:px-6 sm:py-8">
       {/* Top Bar with Brand & Mobile Install Shortcut */}
-      <div className="max-w-5xl w-full mx-auto flex items-center justify-between gap-3">
+      <header className="max-w-5xl w-full mx-auto flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="h-11 w-11 rounded-2xl border-2 border-[#14121E] bg-[#14121E] flex items-center justify-center p-1.5 shadow-[3px_3px_0_#D7FF40] shrink-0">
+          <div className="h-10 w-10 sm:h-11 sm:w-11 rounded-2xl border-2 border-[#14121E] bg-[#14121E] flex items-center justify-center p-1.5 shadow-[3px_3px_0_#D7FF40] shrink-0">
             <img
               src={DESI_MUCHADS_LOGO}
               alt="Desi Muchads logo"
@@ -260,35 +260,52 @@ export function LoginView({
             />
           </div>
           <div className="min-w-0">
-            <div className="font-display text-lg font-extrabold tracking-tight text-[#14121E] truncate">
+            <div className="font-display text-base sm:text-lg font-extrabold tracking-tight text-[#14121E] truncate">
               Desi Muchads
             </div>
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B]">
-              Agency ERP · INR · Firebase Sync
+            <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#5B586B] truncate">
+              <span className="sm:hidden">Agency ERP · INR</span>
+              <span className="hidden sm:inline">Agency ERP · INR · Firebase Sync</span>
             </div>
           </div>
         </div>
 
         <PWAInstallButton />
-      </div>
+      </header>
 
       {/* Main Centered Login Card */}
-      <div className="max-w-5xl w-full mx-auto my-5 sm:my-10 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
+      <main className="max-w-5xl w-full mx-auto my-4 sm:my-8 grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-8 items-center">
         {/* Left Brand & Security Showcase */}
-        <div className="lg:col-span-6 space-y-4 sm:space-y-5">
-          <div className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.12em] text-[#6D28D9]">
+        <div className="lg:col-span-6 space-y-3.5 sm:space-y-5">
+          <div className="inline-flex items-center gap-2 text-[11px] sm:text-xs font-extrabold uppercase tracking-[0.12em] text-[#6D28D9]">
             <ShieldCheck className="w-4 h-4 shrink-0" />
             <span>Hardened Workspace Access · Live Firebase Sync</span>
           </div>
 
-          <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-[#14121E] leading-[1.04]">
+          <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-[#14121E] leading-[1.06]">
             Desi Muchads <span className="text-[#6D28D9]">Command OS</span>
           </h1>
 
-          <p className="text-sm sm:text-base text-[#5B586B] max-w-lg leading-relaxed">
+          <p className="text-xs sm:text-base text-[#5B586B] max-w-lg leading-relaxed">
             Run CRM, upload lead datasheets with 1-click direct calling, follow-up call reminders,
             employee performance tracking, INR (₹) accounting, and client portals in one real-time workspace.
           </p>
+
+          {/* Mobile Compact Capability Strip */}
+          <div className="sm:hidden flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 text-[11px] font-extrabold text-[#14121E]">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#14121E] bg-white px-2.5 py-1.5 shrink-0">
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#FF5C35]" />
+              1-Click Dial &amp; Leads
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#14121E] bg-white px-2.5 py-1.5 shrink-0">
+              <CalendarDays className="w-3.5 h-3.5 text-[#0D9488]" />
+              Calendar &amp; INR P&amp;L
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#14121E] bg-white px-2.5 py-1.5 shrink-0">
+              <Lock className="w-3.5 h-3.5 text-[#6D28D9]" />
+              15-Module RBAC
+            </span>
+          </div>
 
           <div className="hidden sm:grid grid-cols-2 gap-3 pt-1">
             <div className="studio-card-sm p-3.5 bg-white">
@@ -348,12 +365,12 @@ export function LoginView({
 
         {/* Right Interactive Auth Card */}
         <div className="lg:col-span-6">
-          <div className="studio-card p-5 sm:p-7 bg-[#FFFDF8]">
+          <div className="studio-card p-4 sm:p-7 bg-[#FFFDF8]">
             {/* Mode Switcher Tabs */}
             <div
               role="tablist"
               aria-label="Sign in method"
-              className="grid grid-cols-2 gap-1.5 p-1 rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] mb-5"
+              className="grid grid-cols-2 gap-1.5 p-1 rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] mb-4 sm:mb-5"
             >
               <button
                 type="button"
@@ -363,14 +380,15 @@ export function LoginView({
                   setActiveTab('email');
                   setAdminError(null);
                 }}
-                className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-xs font-extrabold transition ${
+                className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 min-h-[42px] text-xs font-extrabold transition ${
                   activeTab === 'email'
                     ? 'bg-[#14121E] text-[#D7FF40] shadow-sm'
                     : 'text-[#14121E] hover:bg-white'
                 }`}
               >
-                <Mail className="w-3.5 h-3.5" />
-                Team &amp; Email Login
+                <Mail className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">Team Login</span>
+                <span className="hidden sm:inline">Team &amp; Email Login</span>
               </button>
               <button
                 type="button"
@@ -380,21 +398,21 @@ export function LoginView({
                   setActiveTab('admin');
                   setEmailError(null);
                 }}
-                className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-xs font-extrabold transition ${
+                className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 min-h-[42px] text-xs font-extrabold transition ${
                   activeTab === 'admin'
                     ? 'bg-[#14121E] text-[#D7FF40] shadow-sm'
                     : 'text-[#14121E] hover:bg-white'
                 }`}
               >
-                <Lock className="w-3.5 h-3.5" />
-                Admin Login
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Admin Login</span>
               </button>
             </div>
 
             {activeTab === 'email' ? (
-              <div className="space-y-4">
+              <div className="space-y-3.5 sm:space-y-4">
                 {/* Sign In vs Create Email Account Sub-Switcher */}
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="inline-flex rounded-lg border border-[#14121E]/25 bg-[#F5F2EB] p-0.5">
                     <button
                       type="button"
@@ -404,7 +422,7 @@ export function LoginView({
                         setEmailProviderDisabled(false);
                         setEmailSuccess(null);
                       }}
-                      className={`rounded-md px-3 py-1 text-xs font-extrabold transition ${
+                      className={`rounded-md px-3 py-1.5 min-h-[34px] text-xs font-extrabold transition ${
                         emailMode === 'signin'
                           ? 'bg-[#14121E] text-white'
                           : 'text-[#5B586B] hover:text-[#14121E]'
@@ -420,7 +438,7 @@ export function LoginView({
                         setEmailProviderDisabled(false);
                         setEmailSuccess(null);
                       }}
-                      className={`rounded-md px-3 py-1 text-xs font-extrabold transition ${
+                      className={`rounded-md px-3 py-1.5 min-h-[34px] text-xs font-extrabold transition ${
                         emailMode === 'signup'
                           ? 'bg-[#14121E] text-white'
                           : 'text-[#5B586B] hover:text-[#14121E]'
@@ -432,7 +450,7 @@ export function LoginView({
                   <button
                     type="button"
                     onClick={() => onEnterUnlockedAdmin('home')}
-                    className="inline-flex items-center gap-1 text-xs font-extrabold text-[#0F766E] hover:underline"
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 min-h-[34px] text-xs font-extrabold text-[#0F766E] hover:bg-[#ECFDF5] transition"
                   >
                     <Unlock className="w-3.5 h-3.5" />
                     Enter Unlocked
@@ -586,8 +604,9 @@ export function LoginView({
                   onClick={() => void handleGoogleClick()}
                   className="w-full flex items-center justify-center gap-2.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-4 py-2.5 text-sm font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E] hover:-translate-y-0.5 transition disabled:opacity-60"
                 >
-                  <ShieldCheck className="w-4 h-4" />
-                  Continue with Google (Direct Firebase Sync)
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span className="sm:hidden">Continue with Google</span>
+                  <span className="hidden sm:inline">Continue with Google (Direct Firebase Sync)</span>
                 </button>
               </div>
             ) : (
@@ -718,13 +737,13 @@ export function LoginView({
             )}
           </div>
         </div>
-      </div>
+      </main>
 
       {/* Clean Footer */}
-      <div className="max-w-5xl w-full mx-auto flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-[#5B586B]">
+      <footer className="max-w-5xl w-full mx-auto flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-[#5B586B]">
         <span>© {new Date().getFullYear()} Desi Muchads · Production Agency OS</span>
         <span>Default Currency: INR (₹) · Offline PWA Ready</span>
-      </div>
+      </footer>
     </div>
   );
 }

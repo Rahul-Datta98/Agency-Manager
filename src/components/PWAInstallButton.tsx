@@ -139,7 +139,9 @@ export function PWAInstallButton({
         ) : (
           <Download className="h-3.5 w-3.5 shrink-0" />
         )}
-        <span>{installing ? 'Installing...' : compact ? assessment.compactLabel : assessment.buttonLabel}</span>
+        <span className={compact ? 'hidden sm:inline' : ''}>
+          {installing ? 'Installing...' : compact ? assessment.compactLabel : assessment.buttonLabel}
+        </span>
       </button>
 
       {showGuide &&

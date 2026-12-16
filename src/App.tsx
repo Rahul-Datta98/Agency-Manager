@@ -4570,7 +4570,7 @@ export default function App() {
     >
       {/* Neo-Pop Deep Studio Ink Top Application Ribbon (iOS Notch Safe-Area Aware) */}
       <header className="bg-[var(--studio-ribbon)] text-white pt-[env(safe-area-inset-top)] sticky top-0 z-40 border-b-2 border-[#14121E] no-print">
-        <div className="h-14 px-2.5 sm:px-5 flex items-center justify-between gap-2 sm:gap-3">
+        <div className="h-[52px] sm:h-14 px-2.5 sm:px-5 flex items-center justify-between gap-2 sm:gap-3">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           {/* Desi Muchads Branded Logo Home Button */}
           <button
@@ -4578,7 +4578,7 @@ export default function App() {
             onClick={() => navigateTo('home')}
             aria-label="Desi Muchads Home"
             title="Desi Muchads Home"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border-2 border-[#D7FF40] bg-[#14121E] p-1.5 hover:brightness-110 transition shrink-0 shadow-[2px_2px_0_rgba(215,255,64,0.45)]"
+            className="inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-xl border-2 border-[#D7FF40] bg-[#14121E] p-1.5 hover:brightness-110 transition shrink-0 shadow-[2px_2px_0_rgba(215,255,64,0.45)]"
           >
             <img
               src={DESI_MUCHADS_LOGO}
@@ -4931,23 +4931,27 @@ export default function App() {
         </div>
       </header>
 
-      {/* Local-Only Mode Warning Banner (explains why data stays on one device until Firebase login) */}
+      {/* Local-Only Mode Warning Banner (compact on mobile so hero & apps sit above the fold) */}
       {!user && (
-        <div className="bg-[#FEF3C7] border-b-2 border-[#14121E] px-3 sm:px-4 py-2 text-xs font-bold text-[#14121E] flex flex-wrap items-center justify-between gap-2 no-print">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-[#B45309] shrink-0" />
-            <span>
+        <div className="bg-[#FEF3C7] border-b-2 border-[#14121E] px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-bold text-[#14121E] flex flex-wrap items-center justify-between gap-2 no-print">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#B45309] shrink-0" />
+            <span className="sm:hidden text-[11px] leading-tight truncate">
+              <strong>Local mode:</strong> Sync devices
+            </span>
+            <span className="hidden sm:inline">
               <strong>Local Device Only:</strong> Sign in with any Google or Email account on both
               Mobile &amp; PC to sync all clients &amp; data live across every device.
             </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => void handleSignIn()}
               className="rounded-lg border-2 border-[#14121E] bg-[#6D3BFF] px-2.5 py-1 text-[11px] font-extrabold text-white hover:brightness-110 transition whitespace-nowrap"
             >
-              Connect Google Sync
+              <span className="sm:hidden">Google Sync</span>
+              <span className="hidden sm:inline">Connect Google Sync</span>
             </button>
             <button
               type="button"
@@ -5868,10 +5872,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Fixed Mobile Bottom Navigation Bar */}
+      {/* Fixed Mobile Bottom Navigation Bar (keeps sticky chrome <= 13% of mobile height) */}
       <nav
         aria-label="Mobile quick navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--studio-ribbon)] border-t-2 border-[#14121E] px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] no-print"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--studio-ribbon)]/95 backdrop-blur-md border-t-2 border-[#14121E] px-2 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] no-print"
       >
         <div className="grid grid-cols-5 gap-1 max-w-md mx-auto">
           {(activeRole === 'client_viewer'
@@ -5907,11 +5911,11 @@ export default function App() {
                 type="button"
                 disabled={!allowed}
                 onClick={() => navigateTo(item.id)}
-                className={`flex flex-col items-center justify-center min-h-[48px] rounded-xl px-1 py-1 text-[10px] font-extrabold transition ${
+                className={`flex flex-col items-center justify-center min-h-[44px] rounded-xl px-1 py-1 text-[10px] font-extrabold transition ${
                   active
                     ? 'bg-[var(--studio-pop)] text-[#14121E]'
                     : allowed
-                      ? 'text-white/80 hover:bg-white/10 hover:text-white'
+                      ? 'text-white/85 hover:bg-white/10 hover:text-white'
                       : 'text-white/30 cursor-not-allowed'
                 }`}
               >

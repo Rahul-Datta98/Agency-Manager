@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   Globe,
   KanbanSquare,
+  LayoutGrid,
   LifeBuoy,
   Megaphone,
   MessageSquare,
@@ -20,12 +21,14 @@ import {
   Repeat,
   Search,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Table2,
   Target,
   Trophy,
   Users,
+  X,
   Zap,
 } from 'lucide-react';
 import type {
@@ -116,11 +119,11 @@ interface OdooHomeViewProps {
   onSendOwnerTestPush?: () => Promise<void> | void;
 }
 
-const CATEGORY_TABS: { id: AppCategory; label: string }[] = [
-  { id: 'all', label: 'All Apps' },
-  { id: 'growth', label: 'Growth & CRM' },
-  { id: 'delivery', label: 'Delivery & Studio' },
-  { id: 'finance_ops', label: 'Finance & Ops' },
+const CATEGORY_TABS: { id: AppCategory; label: string; mobileLabel: string }[] = [
+  { id: 'all', label: 'All Apps', mobileLabel: 'All' },
+  { id: 'growth', label: 'Growth & CRM', mobileLabel: 'Growth' },
+  { id: 'delivery', label: 'Delivery', mobileLabel: 'Delivery' },
+  { id: 'finance_ops', label: 'Finance & Ops', mobileLabel: 'Finance' },
 ];
 
 export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
@@ -166,6 +169,11 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   const latestLiveChanges = useMemo(
     () => filterActivityLogsByScope(chatterLogs, 'all', 3),
     [chatterLogs],
+  );
+
+  const openOwnerUrgentCount = useMemo(
+    () => ownerNotes.filter((n) => n.status === 'open' && n.severity === 'urgent').length,
+    [ownerNotes],
   );
 
   const crmTotalBadge = counts.openDeals + (counts.leadSheetCount ?? 0);
@@ -368,8 +376,8 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
       value: (counts.followUpRemindersDue ?? 0) + (counts.leadFollowUpsDue ?? 0),
       hint:
         (counts.followUpRemindersDue ?? 0) > 0
-          ? 'Call reminders due'
-          : `${counts.leadSheetCount ?? 0} in datasheet`,
+          ? 'Calls due'
+          : `${counts.leadSheetCount ?? 0} leads`,
       icon: PhoneCall,
       accent: 'text-[#7C3AED]',
       onClick: () => (onOpenCrmTab ? onOpenCrmTab('reminders') : onOpenApp('crm')),
@@ -387,7 +395,7 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
       key: 'reviews',
       label: 'Reviews',
       value: counts.pendingReviews,
-      hint: counts.pendingReviews > 0 ? 'Pending sign-off' : 'All clear',
+      hint: counts.pendingReviews > 0 ? 'Pending' : 'All clear',
       icon: KanbanSquare,
       accent: 'text-[#2563EB]',
       onClick: () => onOpenApp('deliverables'),
@@ -402,54 +410,101 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
     onClick: () => void;
   }[];
 
+  const scrollToSection = (id: string) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   return (
-    <div className="min-h-[calc(100vh-56px)] studio-grid-bg px-3 pt-4 pb-24 sm:px-8 sm:py-7 md:pb-12">
-      <div className="mx-auto max-w-6xl space-y-5">
-        {/* Editorial Agency Studio Masthead */}
+    <div className="min-h-[calc(100vh-52px)] studio-grid-bg px-3 pt-3 pb-24 sm:px-6 lg:px-8 sm:py-6 md:pb-12">
+      <div className="mx-auto max-w-6xl space-y-4 sm:space-y-5">
+        {/* Mobile Thumb-First Section Jump Strip */}
+        <nav
+          aria-label="Homepage quick jump"
+          className="sm:hidden flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+        >
+          <button
+            type="button"
+            onClick={() => scrollToSection('home-studio-apps')}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#14121E] px-3 py-1.5 text-xs font-extrabold text-[#D7FF40] whitespace-nowrap shrink-0"
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            Apps ({visibleApps.length})
+          </button>
+          {isOwnerView && (
+            <button
+              type="button"
+              onClick={() => scrollToSection('home-important-notes')}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-white px-3 py-1.5 text-xs font-extrabold text-[#14121E] whitespace-nowrap shrink-0"
+            >
+              <ShieldAlert className="h-3.5 w-3.5 text-[#DC2626]" />
+              Notes {openOwnerUrgentCount > 0 ? `(${openOwnerUrgentCount})` : ''}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => scrollToSection('home-live-feed')}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-white px-3 py-1.5 text-xs font-extrabold text-[#14121E] whitespace-nowrap shrink-0"
+          >
+            <Radio className="h-3.5 w-3.5 text-[#0D9488]" />
+            Live Feed
+          </button>
+          {canSee('crm') && (
+            <button
+              type="button"
+              onClick={() => (onOpenCrmTab ? onOpenCrmTab('sheet') : onOpenApp('crm'))}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#C8FF2E] px-3 py-1.5 text-xs font-extrabold text-[#14121E] whitespace-nowrap shrink-0"
+            >
+              <Table2 className="h-3.5 w-3.5" />
+              Lead Sheet
+            </button>
+          )}
+        </nav>
+
+        {/* Sleek Dark-Ink Agency Command Masthead + KPI Matrix */}
         <section className="studio-card overflow-hidden">
           <div className="grid grid-cols-1 lg:grid-cols-12">
-            {/* Left Identity + Monthly MRR Goal */}
-            <div className="p-4 sm:p-7 lg:col-span-7 flex flex-col justify-between gap-4 sm:gap-5 border-b-2 lg:border-b-0 lg:border-r-2 border-[#14121E] bg-white">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex items-start gap-3.5">
-                  <div className="h-14 w-14 sm:h-16 sm:w-16 rounded-2xl border-2 border-[#14121E] bg-[#14121E] p-2 shadow-[3px_3px_0_#D7FF40] flex items-center justify-center shrink-0">
-                    <img
-                      src={DESI_MUCHADS_LOGO}
-                      alt="Desi Muchads Logo"
-                      className="w-full h-full object-contain"
-                    />
+            {/* Left Dark Command Identity + Monthly MRR Goal */}
+            <div className="bg-[#14121E] text-white p-4 sm:p-6 lg:col-span-7 flex flex-col justify-between gap-4 border-b-2 lg:border-b-0 lg:border-r-2 border-[#14121E]">
+              <div className="flex items-start gap-3.5">
+                <div className="h-12 w-12 sm:h-14 sm:w-14 rounded-2xl border-2 border-[#D7FF40] bg-[#1E1A2D] p-1.5 shadow-[3px_3px_0_#D7FF40] flex items-center justify-center shrink-0">
+                  <img
+                    src={DESI_MUCHADS_LOGO}
+                    alt="Desi Muchads Logo"
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-bold tracking-wide text-[#D7FF40]">
+                    Creative Agency OS · {currency}
                   </div>
-                  <div>
-                    <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-[0.12em] text-[var(--studio-accent)]">
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Creative Agency OS · {currency} · Firebase Live
-                    </div>
-                    <h1 className="mt-1 font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#14121E]">
-                      {agencyName}
-                    </h1>
-                    <p className="mt-1 text-xs sm:text-sm text-[#58546B]">
-                      {visibleApps.length} connected studio apps.{' '}
-                      <span className="hidden sm:inline">
-                        Press{' '}
-                        <kbd className="rounded border border-[#14121E] bg-[var(--studio-canvas)] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#14121E]">
-                          Ctrl+K
-                        </kbd>{' '}
-                        to search records &amp; jump anywhere.
-                      </span>
-                      <span className="sm:hidden">Tap search above to jump anywhere.</span>
-                    </p>
-                  </div>
+                  <h1 className="mt-0.5 font-display text-xl sm:text-3xl font-extrabold tracking-tight text-white truncate">
+                    {agencyName}
+                  </h1>
+                  <p className="mt-0.5 text-xs text-white/75 leading-snug">
+                    {visibleApps.length} connected studio apps
+                    <span className="hidden sm:inline">
+                      {' '}
+                      · Press{' '}
+                      <kbd className="rounded border border-white/25 bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#D7FF40]">
+                        Ctrl+K
+                      </kbd>{' '}
+                      to search records &amp; jump anywhere
+                    </span>
+                  </p>
                 </div>
               </div>
 
               {/* Editable Monthly Revenue Goal Bar */}
-              <div className="rounded-xl border-2 border-[#14121E] bg-[var(--studio-soft)] p-4">
+              <div className="rounded-xl border border-white/20 bg-white/[0.07] p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[#14121E]">
-                    <Target className="h-4 w-4 text-[var(--studio-accent)]" />
+                  <div className="flex items-center gap-2 text-[11px] font-extrabold uppercase tracking-wider text-white/90">
+                    <Target className="h-3.5 w-3.5 text-[#D7FF40]" />
                     Monthly MRR Goal
                   </div>
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-2">
                     {editingGoal ? (
                       <div className="flex items-center gap-1.5">
                         <input
@@ -462,13 +517,13 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
                             if (e.key === 'Enter') commitGoal();
                           }}
                           aria-label="Monthly MRR Target"
-                          className="w-28 rounded-lg border-2 border-[#14121E] bg-white px-2 py-0.5 font-mono text-xs font-bold text-[#14121E]"
+                          className="w-28 rounded-lg border-2 border-[#D7FF40] bg-[#14121E] px-2 py-1 font-mono text-xs font-bold text-white outline-none"
                         />
                         <button
                           type="button"
                           onClick={commitGoal}
                           aria-label="Save MRR Goal"
-                          className="inline-flex h-6 w-6 items-center justify-center rounded-md border-2 border-[#14121E] bg-[var(--studio-pop)] text-[#14121E]"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#14121E] bg-[#D7FF40] text-[#14121E]"
                         >
                           <Check className="h-3.5 w-3.5" />
                         </button>
@@ -480,42 +535,42 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
                           setGoalDraft(String(mrrGoal));
                           setEditingGoal(true);
                         }}
-                        className="inline-flex items-center gap-1 font-mono text-xs font-bold text-[#14121E] hover:underline tabular-nums"
+                        className="inline-flex items-center gap-1.5 font-mono text-xs font-bold text-white hover:text-[#D7FF40] transition tabular-nums"
                       >
                         {formatCurrency(summary.activeRetainerMRR, currency)} /{' '}
                         {formatCurrency(mrrGoal, currency)}
-                        <Pencil className="h-3 w-3 text-[#58546B]" />
+                        <Pencil className="h-3 w-3 text-white/60" />
                       </button>
                     )}
-                    <span className="font-mono text-xs font-extrabold tabular-nums text-[var(--studio-accent)]">
+                    <span className="font-mono text-xs font-extrabold tabular-nums text-[#D7FF40]">
                       {goalPct}%
                     </span>
                   </div>
                 </div>
-                <div className="mt-2.5 h-3 w-full overflow-hidden rounded-full border-2 border-[#14121E] bg-white">
+                <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full border border-white/25 bg-[#0C0B13]">
                   <div
-                    className="h-full bg-[var(--studio-accent)] transition-all duration-300"
+                    className="h-full bg-[#D7FF40] transition-all duration-300"
                     style={{ width: `${goalPct}%` }}
                   />
                 </div>
               </div>
             </div>
 
-            {/* Right Live KPI Matrix */}
-            <div className="lg:col-span-5 grid grid-cols-2 bg-[var(--studio-canvas)]">
+            {/* Right Live 2x2 Financial & Delivery KPI Matrix */}
+            <div className="lg:col-span-5 grid grid-cols-2 bg-[#FAF7F0]">
               <button
                 type="button"
                 onClick={() => onOpenApp('crm')}
-                className="group p-3.5 sm:p-5 text-left border-b-2 border-r-2 border-[#14121E] hover:bg-white transition"
+                className="group p-3.5 sm:p-5 text-left border-b-2 border-r-2 border-[#14121E] hover:bg-white transition min-h-[82px] flex flex-col justify-between"
               >
                 <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
                   Active MRR
-                  <ArrowUpRight className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition" />
+                  <ArrowUpRight className="h-3.5 w-3.5 opacity-60 group-hover:opacity-100 transition" />
                 </div>
-                <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold tabular-nums text-[#14121E]">
+                <div className="mt-1 font-mono text-base sm:text-2xl font-bold tabular-nums text-[#14121E] truncate">
                   {formatCurrency(summary.activeRetainerMRR, currency)}
                 </div>
-                <div className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs font-medium text-[#58546B]">
+                <div className="mt-0.5 text-[11px] font-medium text-[#58546B] truncate">
                   {summary.activeClientCount} retainer accounts
                 </div>
               </button>
@@ -523,16 +578,16 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenApp('campaigns')}
-                className="group p-3.5 sm:p-5 text-left border-b-2 border-[#14121E] hover:bg-white transition"
+                className="group p-3.5 sm:p-5 text-left border-b-2 border-[#14121E] hover:bg-white transition min-h-[82px] flex flex-col justify-between"
               >
                 <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
                   Blended ROAS
-                  <ArrowUpRight className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition" />
+                  <ArrowUpRight className="h-3.5 w-3.5 opacity-60 group-hover:opacity-100 transition" />
                 </div>
-                <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold tabular-nums text-[var(--studio-teal)]">
+                <div className="mt-1 font-mono text-base sm:text-2xl font-bold tabular-nums text-[var(--studio-teal)]">
                   {summary.blendedROAS.toFixed(2)}x
                 </div>
-                <div className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs font-medium text-[#58546B]">
+                <div className="mt-0.5 text-[11px] font-medium text-[#58546B] truncate">
                   {counts.activeCampaigns} live campaigns
                 </div>
               </button>
@@ -540,18 +595,18 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenApp('overview')}
-                className="group p-3.5 sm:p-5 text-left border-r-2 border-[#14121E] hover:bg-white transition"
+                className="group p-3.5 sm:p-5 text-left border-r-2 border-[#14121E] hover:bg-white transition min-h-[82px] flex flex-col justify-between"
               >
                 <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
                   Gross Margin
-                  <ArrowUpRight className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition" />
+                  <ArrowUpRight className="h-3.5 w-3.5 opacity-60 group-hover:opacity-100 transition" />
                 </div>
-                <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold tabular-nums text-[var(--studio-accent)]">
+                <div className="mt-1 font-mono text-base sm:text-2xl font-bold tabular-nums text-[var(--studio-accent)]">
                   {activeRole === 'creative_media'
                     ? 'Restricted'
                     : `${summary.agencyGrossMarginPct.toFixed(1)}%`}
                 </div>
-                <div className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs font-medium text-[#58546B]">
+                <div className="mt-0.5 text-[11px] font-medium text-[#58546B] truncate">
                   {summary.avgTeamUtilizationPct.toFixed(0)}% utilization
                 </div>
               </button>
@@ -559,60 +614,160 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenApp('finance')}
-                className="group p-3.5 sm:p-5 text-left hover:bg-white transition"
+                className="group p-3.5 sm:p-5 text-left hover:bg-white transition min-h-[82px] flex flex-col justify-between"
               >
                 <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
                   Receivables
-                  <ArrowUpRight className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition" />
+                  <ArrowUpRight className="h-3.5 w-3.5 opacity-60 group-hover:opacity-100 transition" />
                 </div>
-                <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold tabular-nums text-[#14121E]">
+                <div className="mt-1 font-mono text-base sm:text-2xl font-bold tabular-nums text-[#14121E] truncate">
                   {formatCurrency(summary.outstandingReceivables, currency)}
                 </div>
-                <div className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs font-medium text-[#58546B]">
+                <div className="mt-0.5 text-[11px] font-medium text-[#58546B] truncate">
                   {counts.overdueInvoices > 0 ? `${counts.overdueInvoices} overdue` : 'All current'}
                 </div>
               </button>
             </div>
           </div>
-        </section>
 
-        {/* Today's Studio Action Brief */}
-        {dailyFocusItems.length > 0 && (
-          <section aria-label="Today's agency priorities" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            {dailyFocusItems.map((item) => {
-              const Icon = item.icon;
-              const hasAttention = item.value > 0;
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={item.onClick}
-                  className="group studio-card-sm p-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:bg-[var(--studio-soft)] flex flex-col justify-between gap-1.5"
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#58546B] min-w-0">
-                      <Icon className={`h-3.5 w-3.5 shrink-0 ${item.accent}`} />
-                      <span className="truncate">{item.label}</span>
+          {/* Integrated Daily Focus Bar (Hairline Separated — No Nested Card Clutter) */}
+          {dailyFocusItems.length > 0 && (
+            <div
+              role="region"
+              aria-label="Today's agency priorities"
+              className="grid grid-cols-2 lg:grid-cols-4 border-t-2 border-[#14121E] bg-white divide-y-2 lg:divide-y-0 lg:divide-x-2 divide-[#14121E]/15"
+            >
+              {dailyFocusItems.map((item, idx) => {
+                const Icon = item.icon;
+                const hasAttention = item.value > 0;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={item.onClick}
+                    className={`group px-3.5 py-2.5 sm:px-4 sm:py-3 text-left hover:bg-[var(--studio-soft)] transition flex items-center justify-between gap-2 min-h-[52px] ${
+                      idx % 2 === 0 ? 'border-r-2 border-[#14121E]/15 lg:border-r-0' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#14121E]/25 bg-[#FAF7F0] shrink-0">
+                        <Icon className={`h-4 w-4 ${item.accent}`} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#58546B] truncate">
+                          {item.label}
+                        </div>
+                        <div className="text-[11px] font-medium text-[#58546B] truncate">
+                          {item.hint}
+                        </div>
+                      </div>
                     </div>
-                    <ArrowUpRight className="h-3.5 w-3.5 text-[#58546B] group-hover:text-[#14121E] shrink-0 transition" />
-                  </div>
-                  <div className="flex items-baseline gap-2 min-w-0">
                     <span
-                      className={`font-mono text-xl font-extrabold tabular-nums shrink-0 ${
+                      className={`font-mono text-lg font-extrabold tabular-nums shrink-0 ${
                         hasAttention ? 'text-[#14121E]' : 'text-[#58546B]'
                       }`}
                     >
                       {item.value}
                     </span>
-                    <span className="text-[11px] font-medium text-[#58546B] truncate">
-                      {item.hint}
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
-          </section>
-        )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Thumb-Friendly Fast Action Dock */}
+        <section aria-label="Quick launch actions" className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#58546B]">
+              <Zap className="h-3.5 w-3.5 text-[var(--studio-coral)]" />
+              Fast Actions
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+            {canSee('crm') && (
+              <button
+                type="button"
+                onClick={() => (onOpenCrmTab ? onOpenCrmTab('sheet') : onOpenApp('crm'))}
+                className="studio-btn-pop px-3.5 py-2.5 sm:py-2 text-xs min-h-[44px] sm:min-h-0 justify-center"
+              >
+                <Table2 className="h-3.5 w-3.5 shrink-0" />
+                Lead Datasheet
+              </button>
+            )}
+            {canSee('copilot') && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('copilot')}
+                className="studio-btn-primary px-3.5 py-2.5 sm:py-2 text-xs min-h-[44px] sm:min-h-0 justify-center"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[#D7FF40] shrink-0" />
+                AI Copilot
+              </button>
+            )}
+            {canSee('crm') && (
+              <button
+                type="button"
+                onClick={() => (onOpenCrmTab ? onOpenCrmTab('reminders') : onOpenApp('crm'))}
+                className="studio-btn-outline px-3.5 py-2.5 sm:py-2 text-xs min-h-[44px] sm:min-h-0 justify-center"
+              >
+                <PhoneCall className="h-3.5 w-3.5 text-[#FF5C35] shrink-0" />
+                Call Reminders
+              </button>
+            )}
+            {canSee('calendar') && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('calendar')}
+                className="studio-btn-outline px-3.5 py-2.5 sm:py-2 text-xs min-h-[44px] sm:min-h-0 justify-center"
+              >
+                <CalendarDays className="h-3.5 w-3.5 text-[#7C3AED] shrink-0" />
+                Calendar
+              </button>
+            )}
+            {canSee('finance') && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('finance')}
+                className="studio-btn-outline px-3.5 py-2.5 sm:py-2 text-xs min-h-[44px] sm:min-h-0 justify-center"
+              >
+                <Receipt className="h-3.5 w-3.5 text-[#0D9488] shrink-0" />
+                INR Accounting
+              </button>
+            )}
+            {canSee('hr') && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('hr')}
+                className="studio-btn-outline px-3.5 py-2.5 sm:py-2 text-xs min-h-[44px] sm:min-h-0 justify-center"
+              >
+                <Trophy className="h-3.5 w-3.5 text-[#7C3AED] shrink-0" />
+                Sales Competition
+              </button>
+            )}
+            {canOpenAdmin && onOpenAutomations && (
+              <button
+                type="button"
+                onClick={onOpenAutomations}
+                className="studio-btn-outline px-3.5 py-2.5 sm:py-2 text-xs min-h-[44px] sm:min-h-0 justify-center !bg-[#EDE9FE] !text-[#4C1D95]"
+              >
+                <Zap className="h-3.5 w-3.5 text-[#6D28D9] shrink-0" />
+                Automations (8)
+              </button>
+            )}
+            {canOpenAdmin && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('admin')}
+                className="studio-btn-outline px-3.5 py-2.5 sm:py-2 text-xs min-h-[44px] sm:min-h-0 justify-center"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-[#6D3BFF] shrink-0" />
+                Admin Panel
+              </button>
+            )}
+          </div>
+        </section>
 
         {/* Owner Urgent Discussions & Important Notes Board */}
         {isOwnerView &&
@@ -620,45 +775,151 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
           onUpdateOwnerNote &&
           onReplyOwnerNote &&
           onDeleteOwnerNote && (
-            <OwnerUrgentNotesPanel
-              ownerId={ownerId}
-              notes={ownerNotes}
-              phoneTargets={ownerPhoneTargets}
-              pushLogs={ownerPushLogs}
-              appPushPermission={appPushPermission}
-              providerStatus={ownerPushProviderStatus}
-              currentOwnerName={currentOwnerName}
-              ownerCandidates={ownerCandidates}
-              syncState={syncState}
-              compact
-              onCreateNote={onCreateOwnerNote}
-              onUpdateNote={onUpdateOwnerNote}
-              onReplyNote={onReplyOwnerNote}
-              onDeleteNote={onDeleteOwnerNote}
-              onCreatePhoneTarget={onCreateOwnerPhoneTarget}
-              onUpdatePhoneTarget={onUpdateOwnerPhoneTarget}
-              onDeletePhoneTarget={onDeleteOwnerPhoneTarget}
-              onEnableAppPush={onEnableOwnerAppPush}
-              onSendTestPush={onSendOwnerTestPush}
-            />
+            <div id="home-important-notes" className="scroll-mt-16">
+              <OwnerUrgentNotesPanel
+                ownerId={ownerId}
+                notes={ownerNotes}
+                phoneTargets={ownerPhoneTargets}
+                pushLogs={ownerPushLogs}
+                appPushPermission={appPushPermission}
+                providerStatus={ownerPushProviderStatus}
+                currentOwnerName={currentOwnerName}
+                ownerCandidates={ownerCandidates}
+                syncState={syncState}
+                compact
+                onCreateNote={onCreateOwnerNote}
+                onUpdateNote={onUpdateOwnerNote}
+                onReplyNote={onReplyOwnerNote}
+                onDeleteNote={onDeleteOwnerNote}
+                onCreatePhoneTarget={onCreateOwnerPhoneTarget}
+                onUpdatePhoneTarget={onUpdateOwnerPhoneTarget}
+                onDeletePhoneTarget={onDeleteOwnerPhoneTarget}
+                onEnableAppPush={onEnableOwnerAppPush}
+                onSendTestPush={onSendOwnerTestPush}
+              />
+            </div>
           )}
 
-        {/* Live Team Updates Strip (instant cross-device visibility on Home) */}
+        {/* Studio App Launcher */}
+        <section id="home-studio-apps" aria-label="Studio applications" className="space-y-3 scroll-mt-16">
+          <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
+            <div
+              role="tablist"
+              aria-label="Filter studio apps by category"
+              className="grid grid-cols-4 sm:inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-white p-1 w-full sm:w-auto"
+            >
+              {CATEGORY_TABS.map((tab) => {
+                const active = activeCategory === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setActiveCategory(tab.id)}
+                    className={`rounded-lg px-2 sm:px-3 py-2 sm:py-1.5 text-xs font-extrabold transition whitespace-nowrap shrink-0 min-h-[38px] sm:min-h-0 text-center ${
+                      active
+                        ? 'bg-[#14121E] text-[#D7FF40]'
+                        : 'text-[#14121E] hover:bg-[var(--studio-canvas)]'
+                    }`}
+                  >
+                    <span className="sm:hidden">{tab.mobileLabel}</span>
+                    <span className="hidden sm:inline">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="relative w-full md:w-72">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#58546B]" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={`Filter ${visibleApps.length} studio apps...`}
+                aria-label="Filter applications"
+                className="studio-input !pl-10 !pr-9 !py-2.5 sm:!py-2 min-h-[44px] sm:min-h-0"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label="Clear app search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-[#58546B] hover:bg-[#F5F2EB] hover:text-[#14121E]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Tactile App Studio Grid */}
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+            {filteredApps.map((app) => {
+              const Icon = app.icon;
+              return (
+                <button
+                  key={app.id}
+                  type="button"
+                  onClick={() => onOpenApp(app.id)}
+                  className="group relative flex flex-col items-start justify-between rounded-2xl border-2 border-[#14121E] bg-white p-3.5 sm:p-4 text-left shadow-[2px_2px_0_#14121E] sm:shadow-[4px_4px_0_#14121E] transition-all duration-150 hover:-translate-x-0.5 hover:-translate-y-1 hover:bg-[var(--studio-soft)] hover:shadow-[5px_5px_0_#14121E] active:translate-x-0.5 active:translate-y-0.5 active:shadow-none focus:outline-none focus:ring-2 focus:ring-[var(--studio-accent)] min-h-[108px]"
+                >
+                  <div className="flex w-full items-start justify-between gap-2">
+                    <div
+                      className={`flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-xl border-2 border-[#14121E] shadow-[2px_2px_0_#14121E] transition-transform duration-150 group-hover:rotate-[-4deg] ${app.iconBoxClass}`}
+                    >
+                      <Icon className="h-5 w-5" />
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {typeof app.badgeCount === 'number' && app.badgeCount > 0 ? (
+                        <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-md border-2 border-[#14121E] bg-[var(--studio-pop)] px-1.5 font-mono text-xs font-extrabold tabular-nums text-[#14121E]">
+                          {app.badgeCount}
+                        </span>
+                      ) : (
+                        <ArrowUpRight className="h-3.5 w-3.5 text-[#58546B] opacity-0 group-hover:opacity-100 transition hidden sm:block" />
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-2.5 w-full min-w-0">
+                    <div className="font-display text-sm sm:text-base font-extrabold tracking-tight text-[#14121E] truncate">
+                      {app.label}
+                    </div>
+                    <div className="mt-0.5 text-[11px] sm:text-xs font-medium text-[#58546B] truncate">
+                      {app.subtitle}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {filteredApps.length === 0 && (
+            <div className="studio-card p-8 text-center space-y-2.5">
+              <p className="text-sm font-bold text-[#14121E]">
+                No studio apps match &ldquo;{query}&rdquo;.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  setActiveCategory('all');
+                }}
+                className="studio-btn-outline px-4 py-2 text-xs min-h-[40px]"
+              >
+                Show All Apps
+              </button>
+            </div>
+          )}
+        </section>
+
+        {/* Live Team Updates Strip */}
         <section
+          id="home-live-feed"
           aria-label="Live team updates"
-          className="studio-card-sm overflow-hidden bg-white"
+          className="studio-card-sm overflow-hidden bg-white scroll-mt-16"
         >
           <div className="px-4 py-2.5 bg-[#14121E] text-white flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <span
-                className={`h-2 w-2 rounded-full shrink-0 ${
-                  syncState === 'live'
-                    ? 'bg-[#34D399] animate-pulse'
-                    : syncState === 'saving' || syncState === 'connecting'
-                      ? 'bg-[#D7FF40] animate-pulse'
-                      : 'bg-amber-400'
-                }`}
-              />
               <Radio className="w-3.5 h-3.5 text-[#D7FF40] shrink-0" />
               <span className="font-display text-xs font-extrabold uppercase tracking-wider truncate">
                 Live Team Updates
@@ -671,7 +932,7 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenApp('overview')}
-                className="text-[11px] font-extrabold text-[#D7FF40] hover:underline whitespace-nowrap shrink-0 inline-flex items-center gap-1"
+                className="text-[11px] font-extrabold text-[#D7FF40] hover:underline whitespace-nowrap shrink-0 inline-flex items-center gap-1 min-h-[32px]"
               >
                 Full Live Feed
                 <ArrowUpRight className="w-3 h-3" />
@@ -700,16 +961,16 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
                         onOpenApp(target.nav);
                       }
                     }}
-                    className="w-full px-4 py-2.5 text-left hover:bg-[#FFFBF4] transition flex items-start sm:items-center justify-between gap-3"
+                    className="w-full px-4 py-3 text-left hover:bg-[#FFFBF4] transition flex items-start sm:items-center justify-between gap-3 min-h-[52px]"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                        <span className="rounded border border-[#14121E] bg-[var(--studio-pop)] px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-[#14121E]">
-                          {target.label}
-                        </span>
+                        <span className="font-extrabold text-[#6D28D9]">{target.label}</span>
+                        <span className="text-[#58546B]" aria-hidden="true">·</span>
                         <span className="font-bold text-[#14121E] truncate">{log.author}</span>
+                        <span className="font-mono text-[#58546B]" aria-hidden="true">·</span>
                         <span className="font-mono text-[#58546B]">
-                          · {formatRelativeActivityTime(log.updatedAtMs)}
+                          {formatRelativeActivityTime(log.updatedAtMs)}
                         </span>
                       </div>
                       <p className="text-xs font-medium text-[#14121E] mt-0.5 line-clamp-1">
@@ -723,195 +984,6 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
             </div>
           )}
         </section>
-
-        {/* Quick-Launch Shortcuts */}
-        <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto no-scrollbar pb-1 sm:pb-0">
-          <span className="inline-flex items-center gap-1 text-xs font-extrabold uppercase tracking-wider text-[#58546B] mr-1 shrink-0">
-            <Zap className="h-3.5 w-3.5 text-[var(--studio-coral)]" />
-            Quick Launch:
-          </span>
-          {canSee('copilot') && (
-            <button
-              type="button"
-              onClick={() => onOpenApp('copilot')}
-              className="studio-btn-primary px-3 py-1.5 text-xs shrink-0"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-[#D7FF40]" />
-              AI Copilot
-            </button>
-          )}
-          {canSee('crm') && (
-            <button
-              type="button"
-              onClick={() => (onOpenCrmTab ? onOpenCrmTab('sheet') : onOpenApp('crm'))}
-              className="studio-btn-pop px-3 py-1.5 text-xs shrink-0"
-            >
-              <Table2 className="h-3.5 w-3.5" />
-              Lead Datasheet
-            </button>
-          )}
-          {canSee('crm') && (
-            <button
-              type="button"
-              onClick={() => (onOpenCrmTab ? onOpenCrmTab('reminders') : onOpenApp('crm'))}
-              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
-            >
-              <PhoneCall className="h-3.5 w-3.5 text-[#FF5C35]" />
-              Call Reminders
-            </button>
-          )}
-          {canSee('hr') && (
-            <button
-              type="button"
-              onClick={() => onOpenApp('hr')}
-              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
-            >
-              <Trophy className="h-3.5 w-3.5 text-[#7C3AED]" />
-              Sales Competition
-            </button>
-          )}
-          {canSee('calendar') && (
-            <button
-              type="button"
-              onClick={() => onOpenApp('calendar')}
-              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
-            >
-              <CalendarDays className="h-3.5 w-3.5 text-[#7C3AED]" />
-              Calendar
-            </button>
-          )}
-          {canSee('overview') && (
-            <button
-              type="button"
-              onClick={() => onOpenApp('overview')}
-              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
-            >
-              Executive BI
-            </button>
-          )}
-          {canSee('finance') && (
-            <button
-              type="button"
-              onClick={() => onOpenApp('finance')}
-              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
-            >
-              INR Accounting
-            </button>
-          )}
-          {canOpenAdmin && onOpenAutomations && (
-            <button
-              type="button"
-              onClick={onOpenAutomations}
-              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0 !bg-[#EDE9FE] !text-[#4C1D95]"
-            >
-              <Zap className="h-3.5 w-3.5 text-[#6D28D9]" />
-              Automations (8)
-            </button>
-          )}
-          {canOpenAdmin && (
-            <button
-              type="button"
-              onClick={() => onOpenApp('admin')}
-              className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
-            >
-              <ShieldCheck className="h-3.5 w-3.5 text-[#6D3BFF]" />
-              Admin Panel
-            </button>
-          )}
-        </div>
-
-        {/* Category Filter Tabs + Search */}
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div
-            role="tablist"
-            aria-label="Filter studio apps by category"
-            className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-white p-1 overflow-x-auto no-scrollbar max-w-full"
-          >
-            {CATEGORY_TABS.map((tab) => {
-              const active = activeCategory === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setActiveCategory(tab.id)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-extrabold transition whitespace-nowrap ${
-                    active
-                      ? 'bg-[#14121E] text-[#D7FF40]'
-                      : 'text-[#14121E] hover:bg-[var(--studio-canvas)]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="relative w-full md:w-72">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#58546B]" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={`Filter ${visibleApps.length} studio apps...`}
-              aria-label="Filter applications"
-              className="studio-input !pl-10 !py-2"
-            />
-          </div>
-        </div>
-
-        {/* Tactile App Studio Grid */}
-        <div className="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-          {filteredApps.map((app) => {
-            const Icon = app.icon;
-            return (
-              <button
-                key={app.id}
-                type="button"
-                onClick={() => onOpenApp(app.id)}
-                className="group relative flex flex-col items-start rounded-2xl border-2 border-[#14121E] bg-white p-3.5 sm:p-4 text-left shadow-[3px_3px_0_#14121E] sm:shadow-[4px_4px_0_#14121E] transition-all duration-150 hover:-translate-x-0.5 hover:-translate-y-1 hover:bg-[var(--studio-soft)] hover:shadow-[6px_6px_0_#14121E] active:translate-x-0.5 active:translate-y-0.5 active:shadow-none focus:outline-none focus:ring-2 focus:ring-[var(--studio-accent)]"
-              >
-                <div className="flex w-full items-start justify-between gap-2">
-                  <div
-                    className={`flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-xl border-2 border-[#14121E] shadow-[2px_2px_0_#14121E] transition-transform duration-150 group-hover:rotate-[-4deg] ${app.iconBoxClass}`}
-                  >
-                    <Icon className="h-5 w-5 sm:h-6 sm:w-6" />
-                  </div>
-                  {typeof app.badgeCount === 'number' && app.badgeCount > 0 && (
-                    <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-md border-2 border-[#14121E] bg-[var(--studio-pop)] px-1.5 font-mono text-xs font-extrabold tabular-nums text-[#14121E]">
-                      {app.badgeCount}
-                    </span>
-                  )}
-                </div>
-                <span className="mt-3 font-display text-sm sm:text-base font-extrabold tracking-tight text-[#14121E]">
-                  {app.label}
-                </span>
-                <span className="mt-0.5 text-[11px] sm:text-xs font-medium text-[#58546B] line-clamp-1">
-                  {app.subtitle}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        {filteredApps.length === 0 && (
-          <div className="studio-card p-10 text-center space-y-2">
-            <p className="text-sm font-bold text-[#14121E]">
-              No studio apps match &ldquo;{query}&rdquo;.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setQuery('');
-                setActiveCategory('all');
-              }}
-              className="studio-btn-outline px-3 py-1.5 text-xs"
-            >
-              Show All Apps
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

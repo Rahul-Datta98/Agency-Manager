@@ -1382,12 +1382,12 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
             })}
           </div>
 
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-nowrap items-center gap-2 w-full lg:w-auto">
             <select
               aria-label="Filter important notes by priority level"
               value={priorityFilter}
               onChange={(e) => setPriorityFilter(e.target.value as OwnerNotePriorityLevel | 'all')}
-              className="studio-input !w-auto !py-1.5 text-xs font-bold bg-white"
+              className="studio-input !w-full sm:!w-auto !py-2 sm:!py-1.5 text-xs font-bold bg-white min-h-[40px] sm:min-h-0"
             >
               <option value="all">All Priorities (P1–P4)</option>
               {OWNER_NOTE_PRIORITIES.map((p) => (
@@ -1401,7 +1401,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
               aria-label="Filter important notes by department"
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value as OwnerNoteCategory | 'all')}
-              className="studio-input !w-auto !py-1.5 text-xs font-bold bg-white"
+              className="studio-input !w-full sm:!w-auto !py-2 sm:!py-1.5 text-xs font-bold bg-white min-h-[40px] sm:min-h-0"
             >
               <option value="all">All Departments ({notesForDepartmentCount.length})</option>
               {departmentCounts.map((entry) => (
@@ -1412,7 +1412,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
               ))}
             </select>
 
-            <div className="relative flex-1 sm:w-48">
+            <div className="relative col-span-2 sm:flex-1 sm:w-48">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#58546B]" />
               <input
                 type="text"
@@ -1420,7 +1420,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search notes & replies..."
                 aria-label="Search owner important notes"
-                className="studio-input !pl-8 !py-1.5 text-xs bg-white"
+                className="studio-input !pl-8 !py-2 sm:!py-1.5 text-xs bg-white min-h-[40px] sm:min-h-0"
               />
             </div>
           </div>
