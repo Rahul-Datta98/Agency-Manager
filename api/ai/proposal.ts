@@ -3,7 +3,7 @@ import {
   handleProposalRequest,
   type ServerlessRequest,
   type ServerlessResponse,
-} from '../_lib/aiHandlers';
+} from '../_lib/aiHandlers.ts';
 
 export default async function handler(
   req: ServerlessRequest,

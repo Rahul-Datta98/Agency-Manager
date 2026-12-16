@@ -35,6 +35,7 @@ export interface AdminSessionInfo {
   token: string;
   username: string;
   expiresAt: string;
+  authMode?: 'server' | 'firebase_owner';
 }
 
 interface LoginViewProps {
@@ -82,8 +83,13 @@ export function LoginView({
 
   useEffect(() => {
     let active = true;
-    fetch('/api/auth/status')
-      .then((res) => (res.ok ? res.json() : null))
+    fetch('/api/auth/status', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) return null;
+        return (await res.json()) as AuthStatusInfo;
+      })
       .then((data: AuthStatusInfo | null) => {
         if (!active || !data) return;
         setAuthStatus(data);
@@ -229,6 +235,7 @@ export function LoginView({
           token: payload.token,
           username: payload.username,
           expiresAt: payload.expiresAt,
+          authMode: 'server',
         });
       } else {
         setAdminError('Unexpected server response. Please try again.');

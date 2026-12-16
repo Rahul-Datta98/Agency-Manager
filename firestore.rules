@@ -18,7 +18,7 @@ service cloud.firestore {
     function isAdmin() {
       return isVerified() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email == 'ddatt280@gmail.com'
+        (request.auth.token.email is string && request.auth.token.email.lower() == 'ddatt280@gmail.com')
       );
     }
 
@@ -243,9 +243,15 @@ service cloud.firestore {
 
       allow get: if isVerified() && isValidAccessId(accessId) && (
         isAdmin() ||
-        existing().ownerId == request.auth.uid ||
-        (request.auth.token.email is string && existing().memberEmail == request.auth.token.email.lower()) ||
-        isWorkspaceOwner(existing().ownerId)
+        (resource == null && (
+          isWorkspaceOwner('desi_muchads_hq') ||
+          accessId.matches('^' + request.auth.uid + '__.*$')
+        )) ||
+        (resource != null && (
+          existing().ownerId == request.auth.uid ||
+          (request.auth.token.email is string && existing().memberEmail == request.auth.token.email.lower()) ||
+          isWorkspaceOwner(existing().ownerId)
+        ))
       );
       allow list: if isVerified() && (
         isAdmin() ||
@@ -1440,7 +1446,7 @@ service cloud.firestore {
           isStringBounds(data.fullName, 1, 120) &&
           isStringBounds(data.email, 3, 160) &&
           isStringBounds(data.phone, 0, 40) &&
-          data.department in ['Strategy', 'Paid Media', 'Creative', 'SEO & Content', 'Account Management', 'Analytics', 'Development'] &&
+          data.department in ['Strategy', 'Paid Media', 'Creative', 'SEO & Content', 'Account Mgmt', 'Account Management', 'Analytics', 'Development'] &&
           isStringBounds(data.designation, 0, 100) &&
           isStringBounds(data.dateOfBirth, 0, 20) &&
           isStringBounds(data.joinDate, 0, 20) &&
@@ -1561,7 +1567,7 @@ service cloud.firestore {
           isStringBounds(data.employeeId, 0, 128) &&
           isStringBounds(data.employeeName, 1, 120) &&
           isStringBounds(data.employeeCode, 0, 40) &&
-          data.department in ['Strategy', 'Paid Media', 'Creative', 'SEO & Content', 'Account Management', 'Analytics', 'Development'] &&
+          data.department in ['Strategy', 'Paid Media', 'Creative', 'SEO & Content', 'Account Mgmt', 'Account Management', 'Analytics', 'Development'] &&
           isNonNegNumber(data.leadsCollected) && data.leadsCollected <= 1000000 &&
           isNonNegNumber(data.leadsWorking) && data.leadsWorking <= 1000000 &&
           isNonNegNumber(data.leadsCompleted) && data.leadsCompleted <= 1000000 &&

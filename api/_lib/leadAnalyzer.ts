@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import { checkGeneralApiRateLimit } from './securityAuth';
+import { checkGeneralApiRateLimit } from './securityAuth.ts';
 
 export const LEAD_ANALYZER_MODEL = 'gemini-4-hydrogen';
 export const MAX_DOCUMENT_BASE64_BYTES = 10 * 1024 * 1024; // ~10 MB base64 string (~7.5 MB binary)

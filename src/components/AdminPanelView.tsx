@@ -330,8 +330,10 @@ export function AdminPanelView({
     });
   }, [workspaceRoles, memberSearch, statusFilter]);
 
+  const isFirebaseOwnerMode = adminSession?.authMode === 'firebase_owner';
+
   const fetchAudit = useCallback(async () => {
-    if (!adminSession?.token) return;
+    if (!adminSession?.token || adminSession.authMode === 'firebase_owner') return;
     setAuditLoading(true);
     try {
       const res = await fetch('/api/auth/security-audit', {
@@ -342,15 +344,18 @@ export function AdminPanelView({
         return;
       }
       if (res.ok) {
-        const data = (await res.json()) as SecurityAuditResponse;
-        setAuditData(data);
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const data = (await res.json()) as SecurityAuditResponse;
+          setAuditData(data);
+        }
       }
     } catch {
       // non-fatal audit load error
     } finally {
       setAuditLoading(false);
     }
-  }, [adminSession?.token, onSessionExpired]);
+  }, [adminSession?.token, adminSession?.authMode, onSessionExpired]);
 
   useEffect(() => {
     void fetchAudit();
@@ -575,6 +580,8 @@ export function AdminPanelView({
     return (
       <AdminPasswordGate
         agencyName={agencyName}
+        isFirebaseOwnerVerified={Boolean(isFirebaseAuthenticated && canEditAccess)}
+        firebaseEmail={firebaseEmail}
         onUnlocked={(session) => {
           onAdminUnlocked(session);
           onNotify?.('Admin Panel unlocked.');
@@ -879,6 +886,7 @@ export function AdminPanelView({
           employeeProfiles={employeeProfiles}
           salesPerformance={salesPerformance}
           leadContacts={leadContacts}
+          readOnly={!canEditAccess}
           onCreateEmployeeProfile={onCreateEmployeeProfile}
           onUpdateEmployeeProfile={onUpdateEmployeeProfile}
           onDeleteEmployeeProfile={onDeleteEmployeeProfile}
@@ -1467,7 +1475,7 @@ export function AdminPanelView({
             </h2>
           </div>
 
-          {adminSession && canEditAccess && (
+          {adminSession && canEditAccess && !isFirebaseOwnerMode && (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -1569,7 +1577,23 @@ export function AdminPanelView({
               )}
             </div>
 
-            {auditData?.configuredViaEnv ? (
+            {isFirebaseOwnerMode ? (
+              <div className="rounded-xl border-2 border-[#14121E] bg-white px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#5B586B]">
+                <div>
+                  Unlocked via verified Firebase Owner ({firebaseEmail || adminSession.username}).
+                  To inspect server authentication logs or rotate the Admin Panel password, lock
+                  and sign in with the Admin ID &amp; password.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleLockPanelClick()}
+                  className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  Use Admin Password
+                </button>
+              </div>
+            ) : auditData?.configuredViaEnv ? (
               <div className="rounded-xl border-2 border-[#14121E] bg-white px-3.5 py-3 text-xs text-[#5B586B]">
                 The Admin Panel password is controlled by the server{' '}
                 <code className="font-mono font-bold text-[#14121E]">ADMIN_PASSWORD</code> secret.

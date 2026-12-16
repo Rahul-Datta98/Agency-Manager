@@ -556,7 +556,7 @@
         "phone": { "type": "string", "maxLength": 40 },
         "department": {
           "type": "string",
-          "enum": ["Strategy", "Paid Media", "Creative", "SEO & Content", "Account Management", "Analytics", "Development"]
+          "enum": ["Strategy", "Paid Media", "Creative", "SEO & Content", "Account Mgmt", "Account Management", "Analytics", "Development"]
         },
         "designation": { "type": "string", "maxLength": 100 },
         "dateOfBirth": { "type": "string", "maxLength": 20 },
@@ -639,7 +639,7 @@
         "employeeCode": { "type": "string", "maxLength": 40 },
         "department": {
           "type": "string",
-          "enum": ["Strategy", "Paid Media", "Creative", "SEO & Content", "Account Management", "Analytics", "Development"]
+          "enum": ["Strategy", "Paid Media", "Creative", "SEO & Content", "Account Mgmt", "Account Management", "Analytics", "Development"]
         },
         "leadsCollected": { "type": "number" },
         "leadsWorking": { "type": "number" },

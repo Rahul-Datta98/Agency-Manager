@@ -1,4 +1,4 @@
-import { getHealthResult, type ServerlessRequest, type ServerlessResponse } from './_lib/aiHandlers';
+import { getHealthResult, type ServerlessRequest, type ServerlessResponse } from './_lib/aiHandlers.ts';
 
 export default function handler(req: ServerlessRequest, res: ServerlessResponse): void {
   if (req.method && req.method !== 'GET') {

@@ -357,7 +357,7 @@ export async function loadWorkspaceFromFirestore(
         defaultTaxRate: settings.defaultTaxRate,
         targetUtilization: settings.targetUtilization,
       };
-    } else {
+    } else if (canReadAllEmployeeProfiles) {
       // Best-effort creation by owner/admin; non-admin accounts fall back to defaults gracefully
       await setDoc(settingsRef, {
         ownerId: workspaceOwnerId,
@@ -857,9 +857,15 @@ export async function updateWorkspaceRoleWithAccess(
 
   if (isValidEmailAddress(nextEmail)) {
     const accessRef = doc(db, 'workspaceAccess', nextAccessId);
-    const existingAccess = await getDoc(accessRef);
-    onQuota({ reads: 1 });
-    if (existingAccess.exists()) {
+    let accessExists = false;
+    try {
+      const existingAccess = await getDoc(accessRef);
+      onQuota({ reads: 1 });
+      accessExists = existingAccess.exists();
+    } catch {
+      accessExists = false;
+    }
+    if (accessExists) {
       batch.update(accessRef, {
         memberName: nextName,
         role: nextRole,

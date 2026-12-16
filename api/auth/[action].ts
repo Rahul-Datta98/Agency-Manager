@@ -10,7 +10,7 @@ import {
   handleAuthStatus,
   handleRevokeAllSessions,
   handleSecurityAudit,
-} from '../_lib/securityAuth';
+} from '../_lib/securityAuth.ts';
 
 interface VercelReq extends IncomingMessage {
   query?: Record<string, string | string[]>;
@@ -35,17 +35,20 @@ export default function handler(req: VercelReq, res: VercelRes) {
     req.socket?.remoteAddress ||
     'unknown';
 
-  const rl = checkGeneralApiRateLimit(ip);
-  for (const [k, v] of Object.entries(rl.headers)) {
-    res.setHeader(k, v);
-  }
-  if (!rl.allowed) {
-    res.status(429).json({ error: 'Rate limit exceeded. Please wait before retrying.' });
-    return;
-  }
-
   const rawAction = req.query?.action;
   const action = Array.isArray(rawAction) ? rawAction[0] : rawAction || '';
+
+  if (!(req.method === 'GET' && (action === 'status' || action === 'verify'))) {
+    const rl = checkGeneralApiRateLimit(ip);
+    for (const [k, v] of Object.entries(rl.headers)) {
+      res.setHeader(k, v);
+    }
+    if (!rl.allowed) {
+      res.status(429).json({ error: 'Rate limit exceeded. Please wait before retrying.' });
+      return;
+    }
+  }
+
   const authHeader =
     typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
 

@@ -56,7 +56,7 @@ const LOGIN_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const LOGIN_MAX_ATTEMPTS = 5;
 const LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
 const GENERAL_API_WINDOW_MS = 60 * 1000; // 1 minute
-const GENERAL_API_MAX = 80;
+const GENERAL_API_MAX = 240;
 
 const ADMIN_CRED_FILE = path.resolve(process.cwd(), '.data', 'admin-cred.json');
 const IS_NODE_TEST = Boolean(process.env.NODE_TEST_CONTEXT);

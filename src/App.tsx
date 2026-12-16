@@ -446,6 +446,10 @@ export default function App() {
 
   const [sharedWorkspaces, setSharedWorkspaces] = useState<WorkspaceAccess[]>([]);
   const [activeWorkspaceOwnerId, setActiveWorkspaceOwnerId] = useState<string | null>(null);
+  const activeWorkspaceOwnerIdRef = useRef<string | null>(null);
+  activeWorkspaceOwnerIdRef.current = activeWorkspaceOwnerId;
+  const adminSessionRef = useRef<AdminSessionInfo | null>(null);
+  adminSessionRef.current = adminSession;
   const [localPendingCount, setLocalPendingCount] = useState<number>(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -926,7 +930,7 @@ export default function App() {
           explicitWorkspaceOwnerId,
           invitedWorkspaceIdFromUrl: initialUrl.invitedWorkspaceId,
           savedWorkspaceOwnerId: loadSavedWorkspaceId(firebaseUser.uid),
-          currentActiveWorkspaceOwnerId: activeWorkspaceOwnerId,
+          currentActiveWorkspaceOwnerId: activeWorkspaceOwnerIdRef.current,
           memberships,
         });
 
@@ -948,7 +952,7 @@ export default function App() {
           activeWorkspaceOwnerId: targetOwnerId,
           activeMembership: matchedMembership,
           unlockedAdminMode: false,
-          hasAdminSession: Boolean(adminSession),
+          hasAdminSession: Boolean(adminSessionRef.current),
         });
 
         if (resolvedPerms.isRevoked) {
@@ -1005,7 +1009,7 @@ export default function App() {
         setLoadingCloud(false);
       }
     },
-    [bumpQuota, activeWorkspaceOwnerId, initialUrl.invitedWorkspaceId, adminSession],
+    [bumpQuota, initialUrl.invitedWorkspaceId],
   );
 
   useEffect(() => {
@@ -1080,7 +1084,7 @@ export default function App() {
           activeWorkspaceOwnerId: currentTargetId,
           activeMembership: nextMembership,
           unlockedAdminMode: false,
-          hasAdminSession: Boolean(adminSession),
+          hasAdminSession: Boolean(adminSessionRef.current),
         });
 
         setActiveRole(nextPerms.effectiveRole);
@@ -1127,7 +1131,6 @@ export default function App() {
     userEmail,
     userEmailVerified,
     activeWorkspaceOwnerId,
-    adminSession,
     bumpQuota,
     showToast,
   ]);
@@ -1249,7 +1252,7 @@ export default function App() {
       await auth.currentUser.getIdToken(true);
       const refreshedUser = auth.currentUser;
       if (refreshedUser.emailVerified) {
-        setUser(Object.assign(Object.create(Object.getPrototypeOf(refreshedUser)), refreshedUser));
+        setUser(refreshedUser);
         await refreshCloudWorkspace(refreshedUser);
         showToast('Email verified! Live Firebase sync across Mobile & PC is now active.');
       } else {
@@ -1280,11 +1283,22 @@ export default function App() {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
-      if (!msg.includes('popup-closed-by-user')) {
-        const friendly = 'Google sign-in failed. Allow popups for this workspace and try again.';
-        setAuthError(friendly);
-        throw new Error(friendly);
+      if (msg.includes('popup-closed-by-user')) {
+        return;
       }
+      let friendly = 'Google sign-in failed. Allow popups for this workspace and try again.';
+      if (msg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        friendly = `Authorize "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`;
+      } else if (msg.includes('auth/popup-blocked')) {
+        friendly = 'Sign-in popup was blocked by your browser. Allow popups for this site and retry.';
+      } else if (msg.includes('auth/operation-not-allowed')) {
+        friendly = 'Google sign-in is disabled in Firebase Console → Authentication → Sign-in method.';
+      } else if (msg.includes('auth/network-request-failed')) {
+        friendly = 'Network error reaching Google/Firebase Auth. Check your connection and retry.';
+      }
+      setAuthError(friendly);
+      throw new Error(friendly);
     }
   };
 
@@ -1360,7 +1374,7 @@ export default function App() {
   }, []);
 
   const handleLockAdminPanel = async () => {
-    if (adminSession) {
+    if (adminSession && adminSession.authMode !== 'firebase_owner') {
       try {
         await fetch('/api/auth/logout', {
           method: 'POST',
@@ -1376,13 +1390,15 @@ export default function App() {
 
   const handleRevokeAllAdminSessions = async () => {
     if (adminSession) {
-      try {
-        await fetch('/api/auth/revoke-all', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${adminSession.token}` },
-        });
-      } catch {
-        // best-effort server revocation
+      if (adminSession.authMode !== 'firebase_owner') {
+        try {
+          await fetch('/api/auth/revoke-all', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${adminSession.token}` },
+          });
+        } catch {
+          // best-effort server revocation
+        }
       }
       setAdminSession(null);
       if (!user) {
@@ -1394,13 +1410,15 @@ export default function App() {
 
   const handleSignOut = async () => {
     if (adminSession) {
-      try {
-        await fetch('/api/auth/logout', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${adminSession.token}` },
-        });
-      } catch {
-        // best-effort logout
+      if (adminSession.authMode !== 'firebase_owner') {
+        try {
+          await fetch('/api/auth/logout', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${adminSession.token}` },
+          });
+        } catch {
+          // best-effort logout
+        }
       }
       setAdminSession(null);
     }
@@ -3662,17 +3680,18 @@ export default function App() {
   };
 
   // Workspace Roles & Real Firebase Team Access (Atomic workspaceRoles + workspaceAccess)
-  const handleCreateWorkspaceRole = (input: Omit<WorkspaceRole, 'id' | 'ownerId'>) => {
+  const handleCreateWorkspaceRole = async (input: Omit<WorkspaceRole, 'id' | 'ownerId'>) => {
     const rec: WorkspaceRole = {
       ...input,
       email: normalizeEmail(input.email),
       id: generateSafeId('rol'),
       ownerId,
     };
-    void persistCloud(
+    const ok = await persistCloud(
       () => createWorkspaceRoleWithAccess(ownerId, data.profile.agencyName, rec, bumpQuota),
       'Could not grant Firebase team access.',
     );
+    if (!ok) return;
     setData((prev) => ({ ...prev, workspaceRoles: [rec, ...prev.workspaceRoles] }));
     emitLiveChange(
       'team_access',
@@ -3688,10 +3707,10 @@ export default function App() {
     showToast(`Granted ${rec.role.replace('_', ' ')} live access to ${rec.name}.`);
   };
 
-  const handleUpdateWorkspaceRole = (id: string, patch: Partial<WorkspaceRole>) => {
+  const handleUpdateWorkspaceRole = async (id: string, patch: Partial<WorkspaceRole>) => {
     const existingRole = data.workspaceRoles.find((r) => r.id === id);
     if (existingRole) {
-      void persistCloud(
+      const ok = await persistCloud(
         () =>
           updateWorkspaceRoleWithAccess(
             ownerId,
@@ -3702,6 +3721,7 @@ export default function App() {
           ),
         'Could not update Firebase team access.',
       );
+      if (!ok) return;
     }
     setData((prev) => ({
       ...prev,
@@ -3733,13 +3753,14 @@ export default function App() {
     );
   };
 
-  const handleDeleteWorkspaceRole = (id: string) => {
+  const handleDeleteWorkspaceRole = async (id: string) => {
     const existingRole = data.workspaceRoles.find((r) => r.id === id);
     if (existingRole) {
-      void persistCloud(
+      const ok = await persistCloud(
         () => deleteWorkspaceRoleWithAccess(ownerId, id, existingRole.email, bumpQuota),
         'Could not remove team access from Firebase.',
       );
+      if (!ok) return;
     }
     setData((prev) => ({
       ...prev,

@@ -2,8 +2,8 @@ import {
   extractClientIp,
   type ServerlessRequest,
   type ServerlessResponse,
-} from '../_lib/aiHandlers';
-import { handleLeadSearchRequest } from '../_lib/leadSearch';
+} from '../_lib/aiHandlers.ts';
+import { handleLeadSearchRequest } from '../_lib/leadSearch.ts';
 
 export default async function handler(
   req: ServerlessRequest,

@@ -8,7 +8,7 @@ import {
   handleCreativeRequest,
   handleProposalRequest,
   handleReportRequest,
-} from './api/_lib/aiHandlers';
+} from './api/_lib/aiHandlers.ts';
 import {
   checkGeneralApiRateLimit,
   getSecurityHeaders,
@@ -20,9 +20,9 @@ import {
   handleAuthStatus,
   handleRevokeAllSessions,
   handleSecurityAudit,
-} from './api/_lib/securityAuth';
-import { handleLeadSearchRequest } from './api/_lib/leadSearch';
-import { handleLeadAnalyzeRequest } from './api/_lib/leadAnalyzer';
+} from './api/_lib/securityAuth.ts';
+import { handleLeadSearchRequest } from './api/_lib/leadSearch.ts';
+import { handleLeadAnalyzeRequest } from './api/_lib/leadAnalyzer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -63,6 +63,13 @@ async function startServer() {
   // Rate limiting & no-store cache headers on all /api/* routes
   app.use('/api', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (
+      req.method === 'GET' &&
+      (req.path === '/health' || req.path === '/auth/status' || req.path === '/auth/verify')
+    ) {
+      next();
+      return;
+    }
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
     const rl = checkGeneralApiRateLimit(ip);
     for (const [k, v] of Object.entries(rl.headers)) {

@@ -46,6 +46,7 @@ interface EmployeeDatabasePanelProps {
   employeeProfiles: EmployeeProfile[];
   salesPerformance: SalesPerformanceRecord[];
   leadContacts: LeadContact[];
+  readOnly?: boolean;
   onCreateEmployeeProfile: (
     profile: EmployeeProfile,
     pdfDoc?: EmployeePdfDocument | null,
@@ -103,6 +104,7 @@ export function EmployeeDatabasePanel({
   employeeProfiles,
   salesPerformance,
   leadContacts,
+  readOnly = false,
   onCreateEmployeeProfile,
   onUpdateEmployeeProfile,
   onDeleteEmployeeProfile,
@@ -507,52 +509,58 @@ export function EmployeeDatabasePanel({
 
         {/* Direct PDF Upload Banner for Admin */}
         {subView === 'profiles' && (
-          <div className="rounded-2xl border-2 border-dashed border-[#14121E] bg-[#FFFDF8] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div className="h-10 w-10 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] flex items-center justify-center shrink-0">
-                <FileUp className="w-5 h-5 text-[#14121E]" />
-              </div>
-              <div>
-                <div className="font-display text-sm font-extrabold text-[#14121E]">
-                  Store Employee Details Directly from a PDF File
+          readOnly ? (
+            <div className="rounded-xl border-2 border-[#14121E] bg-[#FEF3C7] px-4 py-3 text-xs font-bold text-[#92400E]">
+              Read-only view — only the Workspace Owner can add, edit, or delete private employee dossiers or sales performance targets.
+            </div>
+          ) : (
+            <div className="rounded-2xl border-2 border-dashed border-[#14121E] bg-[#FFFDF8] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="h-10 w-10 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] flex items-center justify-center shrink-0">
+                  <FileUp className="w-5 h-5 text-[#14121E]" />
                 </div>
-                <p className="text-xs text-[#5B586B] mt-0.5">
-                  Upload any employee resume, KYC, or joining form PDF (up to 650 KB). Auto-detects name, email &amp; phone hints and attaches the PDF securely to their private record.
-                </p>
+                <div>
+                  <div className="font-display text-sm font-extrabold text-[#14121E]">
+                    Store Employee Details Directly from a PDF File
+                  </div>
+                  <p className="text-xs text-[#5B586B] mt-0.5">
+                    Upload any employee resume, KYC, or joining form PDF (up to 650 KB). Auto-detects name, email &amp; phone hints and attaches the PDF securely to their private record.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <input
+                  ref={quickPdfInputRef}
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  className="hidden"
+                  aria-label="Upload employee details PDF directly"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    void handleSelectPdfForForm(file, true);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => quickPdfInputRef.current?.click()}
+                  className="studio-btn-pop px-3.5 py-2 text-xs"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Upload PDF to Add Employee
+                </button>
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="studio-btn-primary px-3.5 py-2 text-xs"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  Add Manually
+                </button>
               </div>
             </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <input
-                ref={quickPdfInputRef}
-                type="file"
-                accept="application/pdf,.pdf"
-                className="hidden"
-                aria-label="Upload employee details PDF directly"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  void handleSelectPdfForForm(file, true);
-                  e.target.value = '';
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => quickPdfInputRef.current?.click()}
-                className="studio-btn-pop px-3.5 py-2 text-xs"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                Upload PDF to Add Employee
-              </button>
-              <button
-                type="button"
-                onClick={openCreateModal}
-                className="studio-btn-primary px-3.5 py-2 text-xs"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                Add Manually
-              </button>
-            </div>
-          </div>
+          )
         )}
       </div>
 
@@ -622,21 +630,23 @@ export function EmployeeDatabasePanel({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(emp)}
-                          aria-label={`Edit employee ${emp.fullName}`}
-                          className="rounded-lg border-2 border-[#14121E] bg-[#F5F2EB] p-1.5 text-[#14121E] hover:bg-[#D7FF40] transition"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <ConfirmDeleteButton
-                          ariaLabel={`Delete employee dossier ${emp.fullName}`}
-                          onConfirm={() => onDeleteEmployeeProfile(emp.id)}
-                          size="xs"
-                        />
-                      </div>
+                      {!readOnly && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(emp)}
+                            aria-label={`Edit employee ${emp.fullName}`}
+                            className="rounded-lg border-2 border-[#14121E] bg-[#F5F2EB] p-1.5 text-[#14121E] hover:bg-[#D7FF40] transition"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <ConfirmDeleteButton
+                            ariaLabel={`Delete employee dossier ${emp.fullName}`}
+                            onConfirm={() => onDeleteEmployeeProfile(emp.id)}
+                            size="xs"
+                          />
+                        </div>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#14121E]/15 bg-[#FAF8F2] p-2.5 text-xs">
@@ -725,14 +735,16 @@ export function EmployeeDatabasePanel({
                     ) : (
                       <span />
                     )}
-                    <button
-                      type="button"
-                      onClick={() => openCreatePerfModal(emp)}
-                      className="rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 transition inline-flex items-center gap-1"
-                    >
-                      <Award className="w-3 h-3" />
-                      Update Sales Performance
-                    </button>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        onClick={() => openCreatePerfModal(emp)}
+                        className="rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 transition inline-flex items-center gap-1"
+                      >
+                        <Award className="w-3 h-3" />
+                        Update Sales Performance
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -746,14 +758,16 @@ export function EmployeeDatabasePanel({
             <div className="text-xs font-bold text-[#5B586B]">
               Totals combine Admin-entered performance updates + live Lead Datasheet attributions. Visible to every employee as the Sales Performance Data competition.
             </div>
-            <button
-              type="button"
-              onClick={() => openCreatePerfModal()}
-              className="studio-btn-primary px-3.5 py-2 text-xs"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add Performance Update
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={() => openCreatePerfModal()}
+                className="studio-btn-primary px-3.5 py-2 text-xs"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Performance Update
+              </button>
+            )}
           </div>
 
           {/* Live Leaderboard KPIs */}
@@ -843,21 +857,25 @@ export function EmployeeDatabasePanel({
                         )}
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEditPerfModal(rec)}
-                            aria-label={`Edit performance for ${rec.employeeName}`}
-                            className="rounded-lg border border-[#14121E] bg-[#F5F2EB] p-1.5 hover:bg-[#D7FF40]"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <ConfirmDeleteButton
-                            ariaLabel={`Delete performance record for ${rec.employeeName}`}
-                            onConfirm={() => onDeleteSalesPerformance(rec.id)}
-                            size="xs"
-                          />
-                        </div>
+                        {!readOnly ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditPerfModal(rec)}
+                              aria-label={`Edit performance for ${rec.employeeName}`}
+                              className="rounded-lg border border-[#14121E] bg-[#F5F2EB] p-1.5 hover:bg-[#D7FF40]"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <ConfirmDeleteButton
+                              ariaLabel={`Delete performance record for ${rec.employeeName}`}
+                              onConfirm={() => onDeleteSalesPerformance(rec.id)}
+                              size="xs"
+                            />
+                          </div>
+                        ) : (
+                          <span className="text-[11px] font-bold text-[#5B586B]">View only</span>
+                        )}
                       </td>
                     </tr>
                   ))}

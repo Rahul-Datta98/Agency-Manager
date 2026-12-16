@@ -24,12 +24,16 @@ interface AuthStatusPayload {
 
 interface AdminPasswordGateProps {
   agencyName: string;
+  isFirebaseOwnerVerified?: boolean;
+  firebaseEmail?: string | null;
   onUnlocked: (session: AdminSessionInfo) => void;
   onReturnHome: () => void;
 }
 
 export function AdminPasswordGate({
   agencyName,
+  isFirebaseOwnerVerified = false,
+  firebaseEmail = null,
   onUnlocked,
   onReturnHome,
 }: AdminPasswordGateProps) {
@@ -50,7 +54,8 @@ export function AdminPasswordGate({
     setStatusError(null);
     try {
       const res = await fetch('/api/auth/status', { cache: 'no-store' });
-      if (!res.ok) {
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) {
         throw new Error('Could not reach the server authentication service.');
       }
       const data = (await res.json()) as AuthStatusPayload;
@@ -66,6 +71,16 @@ export function AdminPasswordGate({
       setStatusLoading(false);
     }
   }, []);
+
+  const handleUnlockWithVerifiedFirebase = useCallback(() => {
+    if (!isFirebaseOwnerVerified) return;
+    onUnlocked({
+      token: 'firebase_owner_verified',
+      username: (firebaseEmail || 'Verified Owner').trim(),
+      expiresAt: new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString(),
+      authMode: 'firebase_owner',
+    });
+  }, [isFirebaseOwnerVerified, firebaseEmail, onUnlocked]);
 
   useEffect(() => {
     void loadAuthStatus();
@@ -126,6 +141,7 @@ export function AdminPasswordGate({
         token: data.token,
         expiresAt: data.expiresAt,
         username: data.username,
+        authMode: 'server',
       });
     } catch {
       setFormError('Network error while setting up Admin Panel password. Please retry.');
@@ -180,6 +196,7 @@ export function AdminPasswordGate({
         token: data.token,
         expiresAt: data.expiresAt,
         username: data.username,
+        authMode: 'server',
       });
     } catch {
       setFormError('Network error while verifying Admin password. Please retry.');
@@ -249,7 +266,34 @@ export function AdminPasswordGate({
                   <p className="mt-0.5">{statusError}</p>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+
+              {isFirebaseOwnerVerified && (
+                <div className="rounded-xl border-2 border-[#0F766E] bg-[#CCFBF1] p-4 space-y-2.5">
+                  <div className="flex items-start gap-2.5 text-xs text-[#115E59]">
+                    <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#0F766E]" />
+                    <div>
+                      <div className="font-extrabold text-[#14121E]">
+                        Verified Firebase Owner Detected ({firebaseEmail || 'Owner'})
+                      </div>
+                      <p className="mt-0.5">
+                        Your Firebase owner session is verified by Google/Firebase Auth. Unlock the
+                        Admin Panel directly below to manage User Access, Employee Database,
+                        Automations, and Follow-Up Alerts.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleUnlockWithVerifiedFirebase}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-4 py-3 text-sm font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E] hover:brightness-95 transition"
+                  >
+                    <Unlock className="w-4 h-4" />
+                    Unlock with Verified Firebase Owner
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => void loadAuthStatus()}
@@ -424,6 +468,22 @@ export function AdminPasswordGate({
                     : 'Session stored in memory only'}
                 </span>
               </div>
+
+              {isFirebaseOwnerVerified && (
+                <div className="pt-3 border-t border-[#14121E]/15 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-[#5B586B]">
+                    Signed in as verified owner ({firebaseEmail})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleUnlockWithVerifiedFirebase}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] px-3 py-1.5 text-xs font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#0F766E]" />
+                    Unlock as Verified Owner
+                  </button>
+                </div>
+              )}
             </form>
           )}
         </div>
