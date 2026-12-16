@@ -16,6 +16,8 @@ import type {
   LeadContact,
   LeaveRequest,
   MediaPlanRow,
+  OwnerNote,
+  OwnerPhoneTarget,
   Quotation,
   RecurringExpense,
   SalesPerformanceRecord,
@@ -52,6 +54,8 @@ export interface ErpDataset {
   employeeProfiles: EmployeeProfile[];
   salesPerformance: SalesPerformanceRecord[];
   followUpReminders: FollowUpReminder[];
+  ownerNotes: OwnerNote[];
+  ownerPhoneTargets?: OwnerPhoneTarget[];
 }
 
 export function createEmptyDataset(
@@ -94,5 +98,7 @@ export function createEmptyDataset(
     employeeProfiles: [],
     salesPerformance: [],
     followUpReminders: [],
+    ownerNotes: [],
+    ownerPhoneTargets: [],
   };
 }

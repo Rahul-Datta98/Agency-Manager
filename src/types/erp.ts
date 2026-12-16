@@ -844,3 +844,126 @@ export const FOLLOW_UP_PRIORITIES: { value: FollowUpPriority; label: string }[] 
   { value: 'low', label: 'Low Priority' },
 ];
 
+export type OwnerNoteSeverity = 'urgent' | 'minor';
+export type OwnerNoteStatus = 'open' | 'acknowledged' | 'resolved';
+export type OwnerNotePriorityLevel = 'p1_critical' | 'p2_high' | 'p3_normal' | 'p4_low';
+export type OwnerNoteCategory =
+  | 'Urgent Work'
+  | 'Business Update'
+  | 'Client Escalation'
+  | 'Finance & Cashflow'
+  | 'Team Decision'
+  | 'Operations';
+
+export interface OwnerNote {
+  id: string;
+  ownerId: string;
+  title: string;
+  details: string;
+  severity: OwnerNoteSeverity;
+  priorityLevel?: OwnerNotePriorityLevel;
+  category: OwnerNoteCategory;
+  status: OwnerNoteStatus;
+  pinned: boolean;
+  targetOwner: string;
+  handledBy: string;
+  createdBy: string;
+  resolvedBy: string;
+  discussionLog: string[];
+  pushNotifyOnCreate?: boolean;
+  pushNotifyOnUpdate?: boolean;
+  lastPushAt?: string;
+  lastPushSummary?: string;
+  updatedAtMs?: number;
+}
+
+export const OWNER_NOTE_CATEGORIES: OwnerNoteCategory[] = [
+  'Urgent Work',
+  'Business Update',
+  'Client Escalation',
+  'Finance & Cashflow',
+  'Team Decision',
+  'Operations',
+];
+
+export const OWNER_NOTE_SEVERITIES: { value: OwnerNoteSeverity; label: string; hint: string }[] = [
+  { value: 'urgent', label: 'Urgent', hint: 'Immediate owner action / critical business work' },
+  { value: 'minor', label: 'Minor', hint: 'Important business note / routine update' },
+];
+
+export const OWNER_NOTE_PRIORITIES: {
+  value: OwnerNotePriorityLevel;
+  code: 'P1' | 'P2' | 'P3' | 'P4';
+  label: string;
+  shortLabel: string;
+  hint: string;
+}[] = [
+  {
+    value: 'p1_critical',
+    code: 'P1',
+    label: 'P1 · Critical',
+    shortLabel: 'P1 Critical',
+    hint: 'Top priority listing & instant push to all Owner phones',
+  },
+  {
+    value: 'p2_high',
+    code: 'P2',
+    label: 'P2 · High Priority',
+    shortLabel: 'P2 High',
+    hint: 'Same-day priority action & phone push alert',
+  },
+  {
+    value: 'p3_normal',
+    code: 'P3',
+    label: 'P3 · Normal',
+    shortLabel: 'P3 Normal',
+    hint: 'Standard business update & app notification',
+  },
+  {
+    value: 'p4_low',
+    code: 'P4',
+    label: 'P4 · Low',
+    shortLabel: 'P4 Low',
+    hint: 'Logged in priority queue for review',
+  },
+];
+
+export type OwnerPhoneChannel = 'sms_whatsapp' | 'sms' | 'whatsapp' | 'webhook';
+export type OwnerPhoneMinPriority = 'all' | 'p1_p2_urgent';
+
+export interface OwnerPhoneTarget {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  phoneNumber: string;
+  channel: OwnerPhoneChannel;
+  minPriority: OwnerPhoneMinPriority;
+  enabled: boolean;
+  notes?: string;
+  updatedAtMs?: number;
+}
+
+export interface OwnerPushDispatchRecipient {
+  ownerName: string;
+  phoneNumber: string;
+  channel: OwnerPhoneChannel;
+  status: 'delivered' | 'queued' | 'skipped' | 'failed';
+  provider: string;
+  detail: string;
+  waLink?: string;
+}
+
+export interface OwnerPushDispatchLog {
+  id: string;
+  noteId: string;
+  noteTitle: string;
+  trigger: 'created' | 'updated';
+  priorityLevel: OwnerNotePriorityLevel;
+  severity: OwnerNoteSeverity;
+  appNotified: boolean;
+  deliveredCount: number;
+  queuedCount: number;
+  mode: string;
+  dispatchedAt: string;
+  recipients: OwnerPushDispatchRecipient[];
+}

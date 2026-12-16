@@ -35,6 +35,8 @@ import type {
   LeadContact,
   LeaveRequest,
   MediaPlanRow,
+  OwnerNote,
+  OwnerPhoneTarget,
   QuotaCounters,
   Quotation,
   RecurringExpense,
@@ -76,7 +78,9 @@ export type CollectionKey =
   | 'leadContacts'
   | 'employeeProfiles'
   | 'salesPerformance'
-  | 'followUpReminders';
+  | 'followUpReminders'
+  | 'ownerNotes'
+  | 'ownerPhoneTargets';
 
 export const ALL_COLLECTIONS: CollectionKey[] = [
   'clients',
@@ -103,6 +107,8 @@ export const ALL_COLLECTIONS: CollectionKey[] = [
   'employeeProfiles',
   'salesPerformance',
   'followUpReminders',
+  'ownerNotes',
+  'ownerPhoneTargets',
 ];
 
 export interface LoadedWorkspaceResult {
@@ -382,6 +388,9 @@ export async function loadWorkspaceFromFirestore(
   const callerEmailLower = normalizeEmail(callerEmail);
   const fetchCollection = async <T extends { id: string }>(colName: CollectionKey): Promise<T[]> => {
     try {
+      if ((colName === 'ownerNotes' || colName === 'ownerPhoneTargets') && !canReadAllEmployeeProfiles) {
+        return [];
+      }
       // Strict PII query compliance: non-admin employees query ONLY their own email on employeeProfiles
       const q =
         colName === 'employeeProfiles' && !canReadAllEmployeeProfiles
@@ -408,7 +417,7 @@ export async function loadWorkspaceFromFirestore(
           const sortMs = extractDocTimestampMs(raw, nowFallback);
           const { createdAt: _c, updatedAt: _u, ...rest } = raw;
           const record =
-            colName === 'chatterLogs'
+            colName === 'chatterLogs' || colName === 'ownerNotes'
               ? { id: docSnap.id, ...rest, updatedAtMs: sortMs }
               : { id: docSnap.id, ...rest };
           return { record: record as unknown as T, sortMs };
@@ -416,8 +425,8 @@ export async function loadWorkspaceFromFirestore(
         .sort((a, b) => b.sortMs - a.sortMs)
         .map((entry) => entry.record);
     } catch (error) {
-      if (colName === 'employeeProfiles') {
-        // Non-fatal fallback if caller is not an admin and has no employee profile yet
+      if (colName === 'employeeProfiles' || colName === 'ownerNotes' || colName === 'ownerPhoneTargets') {
+        // Non-fatal fallback if caller is not an admin/owner
         return [];
       }
       handleFirestoreError(error, OperationType.LIST, colName);
@@ -449,6 +458,8 @@ export async function loadWorkspaceFromFirestore(
     employeeProfiles,
     salesPerformance,
     followUpReminders,
+    ownerNotes,
+    ownerPhoneTargets,
   ] = await Promise.all([
     fetchCollection<Client>('clients'),
     fetchCollection<Deal>('deals'),
@@ -474,6 +485,8 @@ export async function loadWorkspaceFromFirestore(
     fetchCollection<EmployeeProfile>('employeeProfiles'),
     fetchCollection<SalesPerformanceRecord>('salesPerformance'),
     fetchCollection<FollowUpReminder>('followUpReminders'),
+    fetchCollection<OwnerNote>('ownerNotes'),
+    fetchCollection<OwnerPhoneTarget>('ownerPhoneTargets'),
   ]);
 
   return {
@@ -504,6 +517,8 @@ export async function loadWorkspaceFromFirestore(
       employeeProfiles,
       salesPerformance,
       followUpReminders,
+      ownerNotes,
+      ownerPhoneTargets,
     },
   };
 }
@@ -538,6 +553,9 @@ export function subscribeToWorkspaceRealtime(
   const canReadAllEmp = options?.canReadAllEmployeeProfiles ?? true;
 
   for (const colName of ALL_COLLECTIONS) {
+    if ((colName === 'ownerNotes' || colName === 'ownerPhoneTargets') && !canReadAllEmp) {
+      continue;
+    }
     if (colName === 'employeeProfiles' && !canReadAllEmp && !isValidEmailAddress(callerEmailLower)) {
       continue;
     }
@@ -565,7 +583,7 @@ export function subscribeToWorkspaceRealtime(
             const sortMs = extractDocTimestampMs(raw, nowFallback);
             const { createdAt: _c, updatedAt: _u, ...rest } = raw;
             const record: Record<string, unknown> =
-              colName === 'chatterLogs'
+              colName === 'chatterLogs' || colName === 'ownerNotes'
                 ? { id: docSnap.id, ...rest, updatedAtMs: sortMs }
                 : { id: docSnap.id, ...rest };
             return { record, sortMs };
@@ -969,6 +987,14 @@ export async function syncLocalWorkspaceToFirestore(
       ...r,
       ownerId: targetOwnerId,
     })),
+    ownerNotes: (localData.ownerNotes ?? []).map((r) => ({
+      ...r,
+      ownerId: targetOwnerId,
+    })),
+    ownerPhoneTargets: (localData.ownerPhoneTargets ?? []).map((r) => ({
+      ...r,
+      ownerId: targetOwnerId,
+    })),
   };
 
   // Ordered so clients & teamMembers commit first (satisfying relational rules)
@@ -1006,6 +1032,8 @@ export async function syncLocalWorkspaceToFirestore(
     pushCol('workspaceRoles', scoped.workspaceRoles);
     pushCol('employeeProfiles', scoped.employeeProfiles);
     pushCol('salesPerformance', scoped.salesPerformance);
+    pushCol('ownerNotes', scoped.ownerNotes);
+    pushCol('ownerPhoneTargets', scoped.ownerPhoneTargets ?? []);
   }
   pushCol('utmLinks', scoped.utmLinks);
   pushCol('creativeAssets', scoped.creativeAssets);

@@ -28,7 +28,19 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
-import type { ChatterLog, CurrencyCode, NavSection, WorkspaceRoleType } from '../types/erp';
+import type {
+  ChatterLog,
+  CurrencyCode,
+  NavSection,
+  OwnerNote,
+  OwnerPhoneTarget,
+  OwnerPushDispatchLog,
+  WorkspaceRoleType,
+} from '../types/erp';
+import type {
+  AppNotificationPermissionState,
+  DispatchPushStatusInfo,
+} from '../utils/ownerPushNotifications';
 import type { AgencySummaryKPIs } from '../utils/erpCalculations';
 import { formatCurrency } from '../utils/erpCalculations';
 import {
@@ -38,6 +50,7 @@ import {
 } from '../utils/liveActivity';
 import type { CloudSyncState } from '../utils/workspaceSync';
 import { DESI_MUCHADS_LOGO } from './LoginView';
+import { OwnerUrgentNotesPanel } from './OwnerUrgentNotesPanel';
 
 export type StudioThemeId = 'pop' | 'acid' | 'sunset';
 type AppCategory = 'all' | 'growth' | 'delivery' | 'finance_ops';
@@ -73,6 +86,15 @@ interface OdooHomeViewProps {
     calendarDueCount?: number;
   };
   chatterLogs?: ChatterLog[];
+  ownerNotes?: OwnerNote[];
+  ownerPhoneTargets?: OwnerPhoneTarget[];
+  ownerPushLogs?: OwnerPushDispatchLog[];
+  appPushPermission?: AppNotificationPermissionState;
+  ownerPushProviderStatus?: DispatchPushStatusInfo;
+  ownerId?: string;
+  currentOwnerName?: string;
+  ownerCandidates?: string[];
+  isOwnerView?: boolean;
   syncState?: CloudSyncState;
   mrrGoal: number;
   onChangeMrrGoal: (nextGoal: number) => void;
@@ -83,6 +105,15 @@ interface OdooHomeViewProps {
   onOpenCrmTab?: (subTab: 'pipeline' | 'clients' | 'sheet' | 'reminders') => void;
   onOpenAutomations?: () => void;
   onJumpToRecord?: (recordType: string) => void;
+  onCreateOwnerNote?: (note: OwnerNote) => Promise<void> | void;
+  onUpdateOwnerNote?: (id: string, patch: Partial<OwnerNote>) => Promise<void> | void;
+  onReplyOwnerNote?: (id: string, message: string) => Promise<void> | void;
+  onDeleteOwnerNote?: (id: string) => Promise<void> | void;
+  onCreateOwnerPhoneTarget?: (target: OwnerPhoneTarget) => Promise<void> | void;
+  onUpdateOwnerPhoneTarget?: (id: string, patch: Partial<OwnerPhoneTarget>) => Promise<void> | void;
+  onDeleteOwnerPhoneTarget?: (id: string) => Promise<void> | void;
+  onEnableOwnerAppPush?: () => Promise<void> | void;
+  onSendOwnerTestPush?: () => Promise<void> | void;
 }
 
 const CATEGORY_TABS: { id: AppCategory; label: string }[] = [
@@ -98,6 +129,15 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   summary,
   counts,
   chatterLogs = [],
+  ownerNotes = [],
+  ownerPhoneTargets = [],
+  ownerPushLogs = [],
+  appPushPermission = 'default',
+  ownerPushProviderStatus,
+  ownerId = 'local_workspace',
+  currentOwnerName = 'Agency Owner',
+  ownerCandidates = [],
+  isOwnerView = false,
   syncState = 'local_only',
   mrrGoal,
   onChangeMrrGoal,
@@ -108,6 +148,15 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   onOpenCrmTab,
   onOpenAutomations,
   onJumpToRecord,
+  onCreateOwnerNote,
+  onUpdateOwnerNote,
+  onReplyOwnerNote,
+  onDeleteOwnerNote,
+  onCreateOwnerPhoneTarget,
+  onUpdateOwnerPhoneTarget,
+  onDeleteOwnerPhoneTarget,
+  onEnableOwnerAppPush,
+  onSendOwnerTestPush,
 }) => {
   const [query, setQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<AppCategory>('all');
@@ -564,6 +613,35 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
             })}
           </section>
         )}
+
+        {/* Owner Urgent Discussions & Important Notes Board */}
+        {isOwnerView &&
+          onCreateOwnerNote &&
+          onUpdateOwnerNote &&
+          onReplyOwnerNote &&
+          onDeleteOwnerNote && (
+            <OwnerUrgentNotesPanel
+              ownerId={ownerId}
+              notes={ownerNotes}
+              phoneTargets={ownerPhoneTargets}
+              pushLogs={ownerPushLogs}
+              appPushPermission={appPushPermission}
+              providerStatus={ownerPushProviderStatus}
+              currentOwnerName={currentOwnerName}
+              ownerCandidates={ownerCandidates}
+              syncState={syncState}
+              compact
+              onCreateNote={onCreateOwnerNote}
+              onUpdateNote={onUpdateOwnerNote}
+              onReplyNote={onReplyOwnerNote}
+              onDeleteNote={onDeleteOwnerNote}
+              onCreatePhoneTarget={onCreateOwnerPhoneTarget}
+              onUpdatePhoneTarget={onUpdateOwnerPhoneTarget}
+              onDeletePhoneTarget={onDeleteOwnerPhoneTarget}
+              onEnableAppPush={onEnableOwnerAppPush}
+              onSendTestPush={onSendOwnerTestPush}
+            />
+          )}
 
         {/* Live Team Updates Strip (instant cross-device visibility on Home) */}
         <section

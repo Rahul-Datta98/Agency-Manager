@@ -30,10 +30,17 @@ import type {
   Invoice,
   LeadContact,
   NavSection,
+  OwnerNote,
+  OwnerPhoneTarget,
+  OwnerPushDispatchLog,
   TeamMember,
   TimeEntry,
   WorkspaceRoleType,
 } from '../types/erp';
+import type {
+  AppNotificationPermissionState,
+  DispatchPushStatusInfo,
+} from '../utils/ownerPushNotifications';
 import {
   computeAgencySummary,
   computeClientProfitability,
@@ -48,6 +55,7 @@ import {
   type ActivityScopeFilter,
 } from '../utils/liveActivity';
 import type { CloudSyncState } from '../utils/workspaceSync';
+import { OwnerUrgentNotesPanel } from './OwnerUrgentNotesPanel';
 
 interface OverviewViewProps {
   currency: CurrencyCode;
@@ -61,6 +69,15 @@ interface OverviewViewProps {
   invoices: Invoice[];
   expenses: Expense[];
   chatterLogs?: ChatterLog[];
+  ownerNotes?: OwnerNote[];
+  ownerPhoneTargets?: OwnerPhoneTarget[];
+  ownerPushLogs?: OwnerPushDispatchLog[];
+  appPushPermission?: AppNotificationPermissionState;
+  ownerPushProviderStatus?: DispatchPushStatusInfo;
+  ownerId?: string;
+  currentOwnerName?: string;
+  ownerCandidates?: string[];
+  isOwnerView?: boolean;
   syncState?: CloudSyncState;
   activeRole?: WorkspaceRoleType;
   onNavigate: (section: NavSection) => void;
@@ -68,6 +85,15 @@ interface OverviewViewProps {
   onJumpToRecord?: (recordType: string) => void;
   onQuickApproveTask?: (taskId: string) => void;
   onQuickMarkInvoicePaid?: (invoiceId: string) => void;
+  onCreateOwnerNote?: (note: OwnerNote) => Promise<void> | void;
+  onUpdateOwnerNote?: (id: string, patch: Partial<OwnerNote>) => Promise<void> | void;
+  onReplyOwnerNote?: (id: string, message: string) => Promise<void> | void;
+  onDeleteOwnerNote?: (id: string) => Promise<void> | void;
+  onCreateOwnerPhoneTarget?: (target: OwnerPhoneTarget) => Promise<void> | void;
+  onUpdateOwnerPhoneTarget?: (id: string, patch: Partial<OwnerPhoneTarget>) => Promise<void> | void;
+  onDeleteOwnerPhoneTarget?: (id: string) => Promise<void> | void;
+  onEnableOwnerAppPush?: () => Promise<void> | void;
+  onSendOwnerTestPush?: () => Promise<void> | void;
 }
 
 const ACTIVITY_SCOPE_TABS: { id: ActivityScopeFilter; label: string }[] = [
@@ -90,6 +116,15 @@ export function OverviewView({
   invoices,
   expenses,
   chatterLogs = [],
+  ownerNotes = [],
+  ownerPhoneTargets = [],
+  ownerPushLogs = [],
+  appPushPermission = 'default',
+  ownerPushProviderStatus,
+  ownerId = 'local_workspace',
+  currentOwnerName = 'Agency Owner',
+  ownerCandidates = [],
+  isOwnerView = false,
   syncState = 'local_only',
   activeRole = 'owner',
   onNavigate,
@@ -97,6 +132,15 @@ export function OverviewView({
   onJumpToRecord,
   onQuickApproveTask,
   onQuickMarkInvoicePaid,
+  onCreateOwnerNote,
+  onUpdateOwnerNote,
+  onReplyOwnerNote,
+  onDeleteOwnerNote,
+  onCreateOwnerPhoneTarget,
+  onUpdateOwnerPhoneTarget,
+  onDeleteOwnerPhoneTarget,
+  onEnableOwnerAppPush,
+  onSendOwnerTestPush,
 }: OverviewViewProps) {
   const [clientScope, setClientScope] = useState<string>('all');
   const [activityScope, setActivityScope] = useState<ActivityScopeFilter>('all');
@@ -290,6 +334,35 @@ export function OverviewView({
           </select>
         </div>
       </div>
+
+      {/* Owner Important Notes & Urgent Discussions */}
+      {isOwnerView &&
+        onCreateOwnerNote &&
+        onUpdateOwnerNote &&
+        onReplyOwnerNote &&
+        onDeleteOwnerNote && (
+          <OwnerUrgentNotesPanel
+            ownerId={ownerId}
+            notes={ownerNotes}
+            phoneTargets={ownerPhoneTargets}
+            pushLogs={ownerPushLogs}
+            appPushPermission={appPushPermission}
+            providerStatus={ownerPushProviderStatus}
+            currentOwnerName={currentOwnerName}
+            ownerCandidates={ownerCandidates}
+            syncState={syncState}
+            compact
+            onCreateNote={onCreateOwnerNote}
+            onUpdateNote={onUpdateOwnerNote}
+            onReplyNote={onReplyOwnerNote}
+            onDeleteNote={onDeleteOwnerNote}
+            onCreatePhoneTarget={onCreateOwnerPhoneTarget}
+            onUpdatePhoneTarget={onUpdateOwnerPhoneTarget}
+            onDeletePhoneTarget={onDeleteOwnerPhoneTarget}
+            onEnableAppPush={onEnableOwnerAppPush}
+            onSendTestPush={onSendOwnerTestPush}
+          />
+        )}
 
       {/* Retainer Overburn Alert Strip */}
       {retainerAlerts.length > 0 && (

@@ -712,6 +712,77 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "OwnerNote": {
+      "title": "OwnerNote",
+      "description": "Live owner-only urgent discussion, business update, and important note board handled by all workspace owners.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "details": { "type": "string", "maxLength": 1200 },
+        "severity": { "type": "string", "enum": ["urgent", "minor"] },
+        "category": {
+          "type": "string",
+          "enum": ["Urgent Work", "Business Update", "Client Escalation", "Finance & Cashflow", "Team Decision", "Operations"]
+        },
+        "status": { "type": "string", "enum": ["open", "acknowledged", "resolved"] },
+        "pinned": { "type": "boolean" },
+        "targetOwner": { "type": "string", "maxLength": 100 },
+        "handledBy": { "type": "string", "maxLength": 100 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "resolvedBy": { "type": "string", "maxLength": 100 },
+        "discussionLog": { "type": "array" },
+        "priorityLevel": { "type": "string", "enum": ["p1_critical", "p2_high", "p3_normal", "p4_low"] },
+        "pushNotifyOnCreate": { "type": "boolean" },
+        "pushNotifyOnUpdate": { "type": "boolean" },
+        "lastPushAt": { "type": "string", "maxLength": 64 },
+        "lastPushSummary": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "details",
+        "severity",
+        "category",
+        "status",
+        "pinned",
+        "targetOwner",
+        "handledBy",
+        "createdBy",
+        "resolvedBy",
+        "discussionLog",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OwnerPhoneTarget": {
+      "title": "OwnerPhoneTarget",
+      "description": "Owner-only phone number registry for SMS, WhatsApp, and Webhook push notifications triggered when Important Notes are created or updated.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phoneNumber": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "channel": { "type": "string", "enum": ["sms_whatsapp", "sms", "whatsapp", "webhook"] },
+        "minPriority": { "type": "string", "enum": ["all", "p1_p2_urgent"] },
+        "enabled": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "ownerName",
+        "phoneNumber",
+        "channel",
+        "minPriority",
+        "enabled",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -826,6 +897,14 @@
     "/followUpReminders/{remId}": {
       "schema": { "$ref": "#/entities/FollowUpReminder" },
       "description": "Lead calling and client follow-up reminders with client remarks, date/time, and Owner/Admin alert flags."
+    },
+    "/ownerNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/OwnerNote" },
+      "description": "Live owner-only urgent discussions, important business notes, and critical work updates handled by all workspace owners."
+    },
+    "/ownerPhoneTargets/{targetId}": {
+      "schema": { "$ref": "#/entities/OwnerPhoneTarget" },
+      "description": "Owner-only phone numbers for push notifications when Important Notes are created or updated."
     }
   }
 }

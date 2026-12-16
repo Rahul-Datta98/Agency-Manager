@@ -1,0 +1,1510 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Bell,
+  BellOff,
+  BellRing,
+  CheckCircle2,
+  ExternalLink,
+  History,
+  Info,
+  MessageSquare,
+  Pencil,
+  Phone,
+  Pin,
+  Plus,
+  RotateCcw,
+  Search,
+  Send,
+  ShieldAlert,
+  Smartphone,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import {
+  OWNER_NOTE_CATEGORIES,
+  OWNER_NOTE_PRIORITIES,
+  OWNER_NOTE_SEVERITIES,
+  type OwnerNote,
+  type OwnerNoteCategory,
+  type OwnerNotePriorityLevel,
+  type OwnerNoteSeverity,
+  type OwnerPhoneChannel,
+  type OwnerPhoneMinPriority,
+  type OwnerPhoneTarget,
+  type OwnerPushDispatchLog,
+} from '../types/erp';
+import {
+  filterOwnerNotes,
+  getOwnerPriorityMeta,
+  parseOwnerDiscussionEntry,
+  resolveOwnerNotePriority,
+  sanitizeOwnerNoteInput,
+  sanitizeOwnerPhoneTargetInput,
+  summarizeOwnerNotePriorities,
+  summarizeOwnerNotes,
+  type OwnerNoteFilterTab,
+} from '../utils/ownerNotes';
+import type {
+  AppNotificationPermissionState,
+  DispatchPushStatusInfo,
+} from '../utils/ownerPushNotifications';
+import { formatRelativeActivityTime } from '../utils/liveActivity';
+import type { CloudSyncState } from '../utils/workspaceSync';
+import { ConfirmDeleteButton } from './ConfirmDeleteButton';
+
+interface OwnerUrgentNotesPanelProps {
+  ownerId: string;
+  notes: OwnerNote[];
+  phoneTargets?: OwnerPhoneTarget[];
+  pushLogs?: OwnerPushDispatchLog[];
+  appPushPermission?: AppNotificationPermissionState;
+  providerStatus?: DispatchPushStatusInfo;
+  currentOwnerName: string;
+  ownerCandidates: string[];
+  syncState?: CloudSyncState;
+  compact?: boolean;
+  onCreateNote: (note: OwnerNote) => Promise<void> | void;
+  onUpdateNote: (id: string, patch: Partial<OwnerNote>) => Promise<void> | void;
+  onReplyNote: (id: string, message: string) => Promise<void> | void;
+  onDeleteNote: (id: string) => Promise<void> | void;
+  onCreatePhoneTarget?: (target: OwnerPhoneTarget) => Promise<void> | void;
+  onUpdatePhoneTarget?: (id: string, patch: Partial<OwnerPhoneTarget>) => Promise<void> | void;
+  onDeletePhoneTarget?: (id: string) => Promise<void> | void;
+  onEnableAppPush?: () => Promise<void> | void;
+  onSendTestPush?: () => Promise<void> | void;
+}
+
+const PRIORITY_BADGE_CLASS: Record<OwnerNotePriorityLevel, string> = {
+  p1_critical: 'bg-[#DC2626] text-white',
+  p2_high: 'bg-[#FF5C35] text-white',
+  p3_normal: 'bg-[#FDE68A] text-[#14121E]',
+  p4_low: 'bg-[#E2E8F0] text-[#334155]',
+};
+
+const CHANNEL_LABELS: Record<OwnerPhoneChannel, string> = {
+  sms_whatsapp: 'SMS + WhatsApp',
+  whatsapp: 'WhatsApp',
+  sms: 'SMS',
+  webhook: 'Webhook',
+};
+
+export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
+  ownerId,
+  notes,
+  phoneTargets = [],
+  pushLogs = [],
+  appPushPermission = 'default',
+  providerStatus = { smsConfigured: false, whatsappConfigured: false, webhookConfigured: false },
+  currentOwnerName,
+  ownerCandidates,
+  syncState = 'local_only',
+  compact = false,
+  onCreateNote,
+  onUpdateNote,
+  onReplyNote,
+  onDeleteNote,
+  onCreatePhoneTarget,
+  onUpdatePhoneTarget,
+  onDeletePhoneTarget,
+  onEnableAppPush,
+  onSendTestPush,
+}) => {
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [phonesDrawerOpen, setPhonesDrawerOpen] = useState(false);
+  const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
+
+  const [severityDraft, setSeverityDraft] = useState<OwnerNoteSeverity>('urgent');
+  const [priorityDraft, setPriorityDraft] = useState<OwnerNotePriorityLevel>('p1_critical');
+  const [categoryDraft, setCategoryDraft] = useState<OwnerNoteCategory>('Urgent Work');
+  const [targetOwnerDraft, setTargetOwnerDraft] = useState<string>('All Owners');
+  const [titleDraft, setTitleDraft] = useState('');
+  const [detailsDraft, setDetailsDraft] = useState('');
+  const [pinnedDraft, setPinnedDraft] = useState(true);
+  const [pushCreateDraft, setPushCreateDraft] = useState(true);
+  const [pushUpdateDraft, setPushUpdateDraft] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Edit Note state
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editTitleDraft, setEditTitleDraft] = useState('');
+  const [editDetailsDraft, setEditDetailsDraft] = useState('');
+  const [editPriorityDraft, setEditPriorityDraft] = useState<OwnerNotePriorityLevel>('p1_critical');
+  const [editSeverityDraft, setEditSeverityDraft] = useState<OwnerNoteSeverity>('urgent');
+
+  // Add Owner Phone Number state
+  const [phoneOwnerName, setPhoneOwnerName] = useState('');
+  const [phoneNumberDraft, setPhoneNumberDraft] = useState('');
+  const [phoneChannelDraft, setPhoneChannelDraft] = useState<OwnerPhoneChannel>('sms_whatsapp');
+  const [phoneMinPriorityDraft, setPhoneMinPriorityDraft] = useState<OwnerPhoneMinPriority>('all');
+  const [phoneNotesDraft, setPhoneNotesDraft] = useState('');
+  const [phoneFormError, setPhoneFormError] = useState<string | null>(null);
+  const [savingPhone, setSavingPhone] = useState(false);
+  const [testingPush, setTestingPush] = useState(false);
+
+  const [filterTab, setFilterTab] = useState<OwnerNoteFilterTab>('all');
+  const [priorityFilter, setPriorityFilter] = useState<OwnerNotePriorityLevel | 'all'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<OwnerNoteCategory | 'all'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [expandedThreadId, setExpandedThreadId] = useState<string | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+
+  const summary = useMemo(() => summarizeOwnerNotes(notes), [notes]);
+  const prioritySummary = useMemo(() => summarizeOwnerNotePriorities(notes), [notes]);
+  const activePhoneTargets = useMemo(
+    () => phoneTargets.filter((t) => t.enabled),
+    [phoneTargets],
+  );
+
+  const filteredNotes = useMemo(
+    () =>
+      filterOwnerNotes(notes, {
+        tab: filterTab,
+        priority: priorityFilter,
+        category: categoryFilter,
+        query: searchQuery,
+      }),
+    [notes, filterTab, priorityFilter, categoryFilter, searchQuery],
+  );
+
+  // Assign deterministic 1-based Priority Queue rank to open items
+  const priorityRankById = useMemo(() => {
+    const map = new Map<string, number>();
+    let rank = 1;
+    for (const n of filterOwnerNotes(notes, { tab: 'open' })) {
+      map.set(n.id, rank);
+      rank += 1;
+    }
+    return map;
+  }, [notes]);
+
+  const uniqueOwnerOptions = useMemo(() => {
+    const set = new Set<string>(['All Owners']);
+    if (currentOwnerName.trim()) set.add(currentOwnerName.trim());
+    for (const candidate of ownerCandidates) {
+      const clean = candidate.trim();
+      if (clean) set.add(clean);
+    }
+    return Array.from(set);
+  }, [currentOwnerName, ownerCandidates]);
+
+  const openComposerWithSeverity = (nextSeverity: OwnerNoteSeverity) => {
+    setSeverityDraft(nextSeverity);
+    setPriorityDraft(nextSeverity === 'urgent' ? 'p1_critical' : 'p3_normal');
+    setCategoryDraft(nextSeverity === 'urgent' ? 'Urgent Work' : 'Business Update');
+    setPinnedDraft(nextSeverity === 'urgent');
+    setPushCreateDraft(true);
+    setPushUpdateDraft(true);
+    setFormError(null);
+    setComposerOpen(true);
+  };
+
+  const handleSubmitNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTitle = titleDraft.trim();
+    if (!cleanTitle) {
+      setFormError('Enter a headline for the urgent work or important note.');
+      return;
+    }
+
+    setSubmitting(true);
+    setFormError(null);
+    try {
+      const note = sanitizeOwnerNoteInput({
+        id: `own_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        ownerId,
+        title: cleanTitle,
+        details: detailsDraft,
+        severity: severityDraft,
+        priorityLevel: priorityDraft,
+        category: categoryDraft,
+        status: 'open',
+        pinned: pinnedDraft,
+        targetOwner: targetOwnerDraft,
+        handledBy: '',
+        createdBy: currentOwnerName || 'Agency Owner',
+        resolvedBy: '',
+        discussionLog: [],
+        pushNotifyOnCreate: pushCreateDraft,
+        pushNotifyOnUpdate: pushUpdateDraft,
+        updatedAtMs: Date.now(),
+      });
+      await onCreateNote(note);
+      setTitleDraft('');
+      setDetailsDraft('');
+      setComposerOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const startEditingNote = (note: OwnerNote) => {
+    setEditingNoteId(note.id);
+    setEditTitleDraft(note.title);
+    setEditDetailsDraft(note.details);
+    setEditSeverityDraft(note.severity);
+    setEditPriorityDraft(resolveOwnerNotePriority(note));
+  };
+
+  const handleSaveNoteEdit = async (noteId: string) => {
+    const cleanTitle = editTitleDraft.trim();
+    if (!cleanTitle) return;
+    await onUpdateNote(noteId, {
+      title: cleanTitle,
+      details: editDetailsDraft.trim(),
+      severity: editSeverityDraft,
+      priorityLevel: editPriorityDraft,
+    });
+    setEditingNoteId(null);
+  };
+
+  const handleAddPhoneTarget = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onCreatePhoneTarget) return;
+    setPhoneFormError(null);
+    const parsed = sanitizeOwnerPhoneTargetInput({
+      id: `opt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      ownerId,
+      ownerName: phoneOwnerName || currentOwnerName || 'Co-Owner',
+      phoneNumber: phoneNumberDraft,
+      channel: phoneChannelDraft,
+      minPriority: phoneMinPriorityDraft,
+      enabled: true,
+      notes: phoneNotesDraft,
+      updatedAtMs: Date.now(),
+    });
+    if (parsed.ok === false) {
+      setPhoneFormError(parsed.error);
+      return;
+    }
+
+    setSavingPhone(true);
+    try {
+      await onCreatePhoneTarget(parsed.target);
+      setPhoneOwnerName('');
+      setPhoneNumberDraft('');
+      setPhoneNotesDraft('');
+    } finally {
+      setSavingPhone(false);
+    }
+  };
+
+  const handleSendReply = async (noteId: string) => {
+    const text = (replyDrafts[noteId] ?? '').trim();
+    if (!text) return;
+    setReplyDrafts((prev) => ({ ...prev, [noteId]: '' }));
+    await onReplyNote(noteId, text);
+  };
+
+  const filterTabs: { id: OwnerNoteFilterTab; label: string; count: number }[] = [
+    { id: 'all', label: 'All', count: summary.totalCount },
+    { id: 'urgent', label: 'Urgent', count: summary.urgentOpenCount },
+    { id: 'minor', label: 'Minor', count: summary.minorOpenCount },
+    { id: 'open', label: 'Open', count: summary.openCount },
+    { id: 'resolved', label: 'Resolved', count: summary.resolvedCount },
+  ];
+
+  const syncStatusText =
+    syncState === 'live'
+      ? 'Live across all Owners'
+      : syncState === 'saving'
+        ? 'Syncing live...'
+        : 'Local preview mode';
+
+  const hasExternalCarrier =
+    providerStatus.smsConfigured ||
+    providerStatus.whatsappConfigured ||
+    providerStatus.webhookConfigured;
+
+  return (
+    <section
+      aria-label="Important Notes and Owner Urgent Discussion"
+      className="studio-card overflow-hidden bg-white"
+    >
+      {/* Top Studio Ink Header */}
+      <div className="bg-[#14121E] px-4 py-3.5 sm:px-5 text-white flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-3 border-b-2 border-[#14121E]">
+        <div className="flex items-start gap-3 min-w-0 flex-1">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border-2 border-[#D7FF40] bg-[#221E33] text-[#D7FF40] shrink-0">
+            <ShieldAlert className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <h2 className="font-display text-base sm:text-lg font-extrabold tracking-tight text-white">
+                Important Notes &amp; Priority Push Board
+              </h2>
+              <span className="text-[11px] font-mono font-bold text-[#D7FF40]">
+                · {syncStatusText}
+              </span>
+            </div>
+            <p className="text-xs text-white/75 mt-0.5">
+              Ordered P1–P4 priority listings. Creating or updating notes auto-pushes alerts to Owner phones and app notifications.
+            </p>
+          </div>
+        </div>
+
+        {/* Summary KPI Strip + Push Controls + Quick Compose */}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="inline-flex items-center gap-2.5 rounded-xl border border-white/20 bg-white/10 px-3 py-1.5 font-mono text-xs tabular-nums">
+            <span className="text-[#FCA5A5] font-bold">
+              P1:{prioritySummary.p1}
+            </span>
+            <span className="text-[#FDBA74] font-bold">
+              P2:{prioritySummary.p2}
+            </span>
+            <span className="text-[#FDE68A] font-bold">
+              P3:{prioritySummary.p3}
+            </span>
+            <span className="text-white/30" aria-hidden="true">|</span>
+            <span className="text-[#6EE7B7] font-bold">
+              {summary.resolvedCount} Done
+            </span>
+          </div>
+
+          {onEnableAppPush && (
+            <button
+              type="button"
+              onClick={() => void onEnableAppPush()}
+              className={`inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] px-2.5 py-1.5 text-xs font-extrabold transition whitespace-nowrap shrink-0 ${
+                appPushPermission === 'granted'
+                  ? 'bg-[#10B981] text-[#14121E]'
+                  : appPushPermission === 'denied'
+                    ? 'bg-[#FEE2E2] text-[#991B1B]'
+                    : 'bg-white text-[#14121E] hover:bg-[#D7FF40]'
+              }`}
+            >
+              {appPushPermission === 'granted' ? (
+                <BellRing className="h-3.5 w-3.5" />
+              ) : appPushPermission === 'denied' ? (
+                <BellOff className="h-3.5 w-3.5" />
+              ) : (
+                <Bell className="h-3.5 w-3.5" />
+              )}
+              {appPushPermission === 'granted'
+                ? 'App Push Active'
+                : appPushPermission === 'denied'
+                  ? 'App Push Blocked'
+                  : 'Enable App Push'}
+            </button>
+          )}
+
+          {onCreatePhoneTarget && (
+            <button
+              type="button"
+              onClick={() => {
+                setPhonesDrawerOpen((prev) => !prev);
+                setHistoryDrawerOpen(false);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] px-2.5 py-1.5 text-xs font-extrabold transition whitespace-nowrap shrink-0 ${
+                phonesDrawerOpen
+                  ? 'bg-[#D7FF40] text-[#14121E]'
+                  : 'bg-[#221E33] text-white border-white/25 hover:bg-[#2E2945]'
+              }`}
+            >
+              <Smartphone className="h-3.5 w-3.5 text-[#D7FF40]" />
+              Owner Phones ({activePhoneTargets.length})
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setHistoryDrawerOpen((prev) => !prev);
+              setPhonesDrawerOpen(false);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] px-2.5 py-1.5 text-xs font-extrabold transition whitespace-nowrap shrink-0 ${
+              historyDrawerOpen
+                ? 'bg-[#D7FF40] text-[#14121E]'
+                : 'bg-[#221E33] text-white border-white/25 hover:bg-[#2E2945]'
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            Push Log ({pushLogs.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openComposerWithSeverity('urgent')}
+            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#DC2626] px-3 py-1.5 text-xs font-extrabold text-white shadow-[2px_2px_0_#D7FF40] hover:brightness-110 transition whitespace-nowrap shrink-0"
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            Post Urgent
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openComposerWithSeverity('minor')}
+            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1.5 text-xs font-extrabold text-[#14121E] hover:brightness-95 transition whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Post Minor Note
+          </button>
+        </div>
+      </div>
+
+      {/* Owner Phone Numbers & Push Routing Drawer */}
+      {phonesDrawerOpen && onCreatePhoneTarget && (
+        <div className="border-b-2 border-[#14121E] bg-[#FFFBF4] p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm font-extrabold text-[#14121E] flex items-center gap-2">
+                <Phone className="h-4 w-4 text-[#7C3AED]" />
+                Owner Phone Numbers for Auto Push Notifications
+              </h3>
+              <p className="text-xs text-[#58546B] mt-0.5">
+                Whenever any Important Note is <strong>created</strong> or <strong>updated</strong>, the system dispatches an alert to every matching Owner phone and App notification.{' '}
+                <span className="font-semibold text-[#14121E]">
+                  {hasExternalCarrier
+                    ? 'External SMS / WhatsApp / Webhook carrier active.'
+                    : 'App Push & live dispatch receipts active (set TWILIO_* or OWNER_PUSH_WEBHOOK_URL on server for automated SMS/WhatsApp, or use 1-tap WhatsApp links in Push Log).'}
+                </span>
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {onSendTestPush && (
+                <button
+                  type="button"
+                  disabled={testingPush}
+                  onClick={async () => {
+                    setTestingPush(true);
+                    try {
+                      await onSendTestPush();
+                    } finally {
+                      setTestingPush(false);
+                    }
+                  }}
+                  className="studio-btn-pop px-3 py-1.5 text-xs whitespace-nowrap shrink-0"
+                >
+                  <BellRing className="h-3.5 w-3.5" />
+                  {testingPush ? 'Sending Test...' : 'Send Test Push'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPhonesDrawerOpen(false)}
+                aria-label="Close Owner phone push settings"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border-2 border-[#14121E] bg-white text-[#14121E] hover:bg-[#F5F2EB]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Add Owner Phone Form */}
+          <form
+            onSubmit={handleAddPhoneTarget}
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 rounded-xl border-2 border-[#14121E] bg-white p-3.5"
+          >
+            <div className="lg:col-span-3">
+              <label
+                htmlFor="owner-phone-name"
+                className="block text-[10px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1"
+              >
+                Owner Name
+              </label>
+              <input
+                id="owner-phone-name"
+                type="text"
+                maxLength={100}
+                value={phoneOwnerName}
+                onChange={(e) => setPhoneOwnerName(e.target.value)}
+                placeholder={currentOwnerName || 'e.g., Devbrat'}
+                className="studio-input !py-1.5 text-xs font-bold"
+              />
+            </div>
+
+            <div className="lg:col-span-3">
+              <label
+                htmlFor="owner-phone-number"
+                className="block text-[10px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1"
+              >
+                Owner Mobile / WhatsApp
+              </label>
+              <input
+                id="owner-phone-number"
+                type="tel"
+                maxLength={20}
+                value={phoneNumberDraft}
+                onChange={(e) => setPhoneNumberDraft(e.target.value)}
+                placeholder="+91 98201 11223"
+                className="studio-input !py-1.5 text-xs font-mono font-bold"
+              />
+            </div>
+
+            <div className="lg:col-span-2">
+              <label
+                htmlFor="owner-phone-channel"
+                className="block text-[10px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1"
+              >
+                Channel
+              </label>
+              <select
+                id="owner-phone-channel"
+                value={phoneChannelDraft}
+                onChange={(e) => setPhoneChannelDraft(e.target.value as OwnerPhoneChannel)}
+                className="studio-input !py-1.5 text-xs font-bold"
+              >
+                <option value="sms_whatsapp">SMS + WhatsApp</option>
+                <option value="whatsapp">WhatsApp</option>
+                <option value="sms">SMS Only</option>
+                <option value="webhook">Webhook</option>
+              </select>
+            </div>
+
+            <div className="lg:col-span-2">
+              <label
+                htmlFor="owner-phone-priority"
+                className="block text-[10px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1"
+              >
+                Push Rule
+              </label>
+              <select
+                id="owner-phone-priority"
+                value={phoneMinPriorityDraft}
+                onChange={(e) => setPhoneMinPriorityDraft(e.target.value as OwnerPhoneMinPriority)}
+                className="studio-input !py-1.5 text-xs font-bold"
+              >
+                <option value="all">All Created &amp; Updated</option>
+                <option value="p1_p2_urgent">Urgent / P1–P2 Only</option>
+              </select>
+            </div>
+
+            <div className="lg:col-span-2 flex items-end">
+              <button
+                type="submit"
+                disabled={savingPhone}
+                className="studio-btn-primary w-full justify-center py-1.5 text-xs whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5 text-[#D7FF40]" />
+                {savingPhone ? 'Saving...' : 'Add Owner Phone'}
+              </button>
+            </div>
+
+            {phoneFormError && (
+              <p role="alert" className="lg:col-span-12 text-xs font-bold text-[#DC2626]">
+                {phoneFormError}
+              </p>
+            )}
+          </form>
+
+          {/* Registered Owner Phones List */}
+          {phoneTargets.length === 0 ? (
+            <div className="rounded-xl border-2 border-dashed border-[#14121E]/30 bg-white p-4 text-center text-xs font-medium text-[#58546B]">
+              No Owner phone numbers added yet. Add each Co-Owner&apos;s phone number above so creates and updates push immediately.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {phoneTargets.map((target) => (
+                <div
+                  key={target.id}
+                  className={`rounded-xl border-2 border-[#14121E] px-3.5 py-2.5 flex items-center justify-between gap-2 ${
+                    target.enabled ? 'bg-white' : 'bg-[#F1F5F9] opacity-75'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-display text-xs font-extrabold text-[#14121E] truncate">
+                        {target.ownerName}
+                      </span>
+                      <span className="rounded border border-[#14121E] bg-[#EDE9FE] px-1.5 py-0.5 text-[10px] font-extrabold text-[#4C1D95]">
+                        {CHANNEL_LABELS[target.channel]}
+                      </span>
+                      <span className="rounded border border-[#14121E]/30 bg-[#FFFBF4] px-1.5 py-0.5 text-[10px] font-bold text-[#58546B]">
+                        {target.minPriority === 'p1_p2_urgent' ? 'P1–P2 / Urgent' : 'All Notes'}
+                      </span>
+                    </div>
+                    <div className="font-mono text-xs font-bold text-[#14121E] tabular-nums mt-0.5">
+                      {target.phoneNumber}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onUpdatePhoneTarget && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUpdatePhoneTarget(target.id, { enabled: !target.enabled })
+                        }
+                        className={`rounded-lg border-2 border-[#14121E] px-2 py-1 text-[10px] font-extrabold whitespace-nowrap shrink-0 ${
+                          target.enabled
+                            ? 'bg-[#D7FF40] text-[#14121E]'
+                            : 'bg-white text-[#58546B]'
+                        }`}
+                      >
+                        {target.enabled ? 'Active' : 'Paused'}
+                      </button>
+                    )}
+                    {onDeletePhoneTarget && (
+                      <ConfirmDeleteButton
+                        ariaLabel={`Remove Owner phone ${target.ownerName}`}
+                        label="Remove"
+                        confirmLabel="Confirm"
+                        onConfirm={() => onDeletePhoneTarget(target.id)}
+                        size="xs"
+                        className="px-2 py-1 !text-[10px]"
+                      />
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Push Notification Delivery History Drawer */}
+      {historyDrawerOpen && (
+        <div className="border-b-2 border-[#14121E] bg-[#F8FAFC] p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm font-extrabold text-[#14121E] flex items-center gap-2">
+                <History className="h-4 w-4 text-[#0D9488]" />
+                Push Notification Dispatch Log (Create &amp; Update Triggers)
+              </h3>
+              <p className="text-xs text-[#58546B] mt-0.5">
+                Live record of App Notifications and Owner Phone Push dispatches triggered on Important Note creations and updates.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setHistoryDrawerOpen(false)}
+              aria-label="Close push delivery log"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border-2 border-[#14121E] bg-white text-[#14121E] hover:bg-[#F5F2EB]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {pushLogs.length === 0 ? (
+            <div className="rounded-xl border-2 border-dashed border-[#14121E]/25 bg-white p-4 text-center text-xs font-medium text-[#58546B]">
+              No push notifications dispatched in this session yet. Create or update any Important Note to trigger an automatic push.
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-64 overflow-y-auto">
+              {pushLogs.map((log) => {
+                const pMeta = getOwnerPriorityMeta(log.priorityLevel);
+                return (
+                  <div
+                    key={log.id}
+                    className="rounded-xl border-2 border-[#14121E] bg-white p-3 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-extrabold">
+                        <span
+                          className={`rounded border border-[#14121E] px-1.5 py-0.5 ${PRIORITY_BADGE_CLASS[log.priorityLevel]}`}
+                        >
+                          {pMeta.code}
+                        </span>
+                        <span className="rounded border border-[#14121E] bg-[#14121E] px-1.5 py-0.5 text-[#D7FF40] uppercase">
+                          {log.trigger}
+                        </span>
+                        <span className="text-xs text-[#14121E]">{log.noteTitle}</span>
+                      </div>
+                      <span className="font-mono text-[10px] text-[#58546B] tabular-nums">
+                        {new Date(log.dispatchedAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                        })}{' '}
+                        · {log.appNotified ? 'App Notified' : 'In-App Radar'}
+                      </span>
+                    </div>
+
+                    {log.recipients.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {log.recipients.map((rec, idx) => (
+                          <div
+                            key={`${log.id}_r_${idx}`}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#14121E]/30 bg-[#FFFBF4] px-2 py-1 text-[11px]"
+                          >
+                            <span className="font-bold text-[#14121E]">{rec.ownerName}</span>
+                            <span className="font-mono text-[#58546B]">{rec.phoneNumber}</span>
+                            <span
+                              className={`rounded px-1 py-0.2 text-[9px] font-extrabold uppercase ${
+                                rec.status === 'delivered'
+                                  ? 'bg-[#D1FAE5] text-[#065F46]'
+                                  : rec.status === 'queued'
+                                    ? 'bg-[#FEF3C7] text-[#92400E]'
+                                    : 'bg-[#E2E8F0] text-[#475569]'
+                              }`}
+                            >
+                              {rec.status}
+                            </span>
+                            {rec.waLink && rec.status !== 'skipped' && (
+                              <a
+                                href={rec.waLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 font-extrabold text-[#0D9488] hover:underline"
+                              >
+                                WA
+                                <ExternalLink className="h-2.5 w-2.5" />
+                              </a>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] font-medium text-[#58546B]">
+                        Dispatched to App Notification &amp; SLA Radar (add Owner phone numbers to push to mobile numbers).
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live Composer Drawer */}
+      {composerOpen && (
+        <form
+          onSubmit={handleSubmitNote}
+          className="border-b-2 border-[#14121E] bg-[#FFFBF4] p-4 sm:p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-sm font-extrabold text-[#14121E]">
+              Live Post to Priority Board &amp; Owner Phones
+            </h3>
+            <button
+              type="button"
+              onClick={() => {
+                setComposerOpen(false);
+                setFormError(null);
+              }}
+              aria-label="Close important note composer"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border-2 border-[#14121E] bg-white text-[#14121E] hover:bg-[#F5F2EB] shrink-0"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* Type, Priority & Selections Row */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+            <div className="md:col-span-4">
+              <span className="block text-[11px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1.5">
+                Alert Type Selection
+              </span>
+              <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Select alert severity">
+                {OWNER_NOTE_SEVERITIES.map((opt) => {
+                  const selected = severityDraft === opt.value;
+                  const isUrgent = opt.value === 'urgent';
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => {
+                        setSeverityDraft(opt.value);
+                        if (opt.value === 'urgent' && (priorityDraft === 'p3_normal' || priorityDraft === 'p4_low')) {
+                          setPriorityDraft('p1_critical');
+                        } else if (opt.value === 'minor' && priorityDraft === 'p1_critical') {
+                          setPriorityDraft('p3_normal');
+                        }
+                      }}
+                      className={`rounded-xl border-2 border-[#14121E] px-3 py-2 text-left transition ${
+                        selected
+                          ? isUrgent
+                            ? 'bg-[#DC2626] text-white shadow-[2px_2px_0_#14121E]'
+                            : 'bg-[#FDE68A] text-[#14121E] shadow-[2px_2px_0_#14121E]'
+                          : 'bg-white text-[#14121E] hover:bg-[#F5F2EB]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-extrabold">
+                        {isUrgent ? (
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <Info className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        {opt.label}
+                      </div>
+                      <div
+                        className={`text-[10px] mt-0.5 leading-tight ${
+                          selected && isUrgent ? 'text-white/85' : 'text-[#58546B]'
+                        }`}
+                      >
+                        {opt.hint}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="md:col-span-3">
+              <label
+                htmlFor="owner-note-priority"
+                className="block text-[11px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1.5"
+              >
+                Priority Listing Tier
+              </label>
+              <select
+                id="owner-note-priority"
+                value={priorityDraft}
+                onChange={(e) => setPriorityDraft(e.target.value as OwnerNotePriorityLevel)}
+                className="studio-input !py-2 text-xs font-bold"
+              >
+                {OWNER_NOTE_PRIORITIES.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-3">
+              <label
+                htmlFor="owner-note-category"
+                className="block text-[11px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1.5"
+              >
+                Work / Topic Selection
+              </label>
+              <select
+                id="owner-note-category"
+                value={categoryDraft}
+                onChange={(e) => setCategoryDraft(e.target.value as OwnerNoteCategory)}
+                className="studio-input !py-2 text-xs font-bold"
+              >
+                {OWNER_NOTE_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <label
+                htmlFor="owner-note-target"
+                className="block text-[11px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1.5"
+              >
+                Attention Of
+              </label>
+              <select
+                id="owner-note-target"
+                value={targetOwnerDraft}
+                onChange={(e) => setTargetOwnerDraft(e.target.value)}
+                className="studio-input !py-2 text-xs font-bold"
+              >
+                {uniqueOwnerOptions.map((ownerName) => (
+                  <option key={ownerName} value={ownerName}>
+                    {ownerName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <label
+                htmlFor="owner-note-title"
+                className="block text-[11px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1"
+              >
+                Important Note / Urgent Work Headline
+              </label>
+              <input
+                id="owner-note-title"
+                type="text"
+                maxLength={160}
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                placeholder="e.g., Approve client ad budget increase before 6 PM shoot"
+                className="studio-input !py-2 text-sm font-bold"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="owner-note-details"
+                className="block text-[11px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1"
+              >
+                Business Context &amp; Action Needed
+              </label>
+              <textarea
+                id="owner-note-details"
+                rows={2}
+                maxLength={1200}
+                value={detailsDraft}
+                onChange={(e) => setDetailsDraft(e.target.value)}
+                placeholder="Share numbers, client expectations, blockers, or decisions needed from co-owners..."
+                className="studio-input !py-2 text-xs font-medium resize-y"
+              />
+            </div>
+          </div>
+
+          {formError && (
+            <p role="alert" className="text-xs font-bold text-[#DC2626]">
+              {formError}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-[#14121E] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pinnedDraft}
+                  onChange={(e) => setPinnedDraft(e.target.checked)}
+                  className="h-4 w-4 rounded border-2 border-[#14121E] accent-[#14121E]"
+                />
+                Pin at top
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-[#14121E] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pushCreateDraft}
+                  onChange={(e) => setPushCreateDraft(e.target.checked)}
+                  className="h-4 w-4 rounded border-2 border-[#14121E] accent-[#14121E]"
+                />
+                Push on Create
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-[#14121E] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pushUpdateDraft}
+                  onChange={(e) => setPushUpdateDraft(e.target.checked)}
+                  className="h-4 w-4 rounded border-2 border-[#14121E] accent-[#14121E]"
+                />
+                Push on Update
+              </label>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setComposerOpen(false)}
+                className="studio-btn-outline px-3 py-1.5 text-xs whitespace-nowrap shrink-0"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="studio-btn-primary px-4 py-1.5 text-xs whitespace-nowrap shrink-0"
+              >
+                <Send className="h-3.5 w-3.5 text-[#D7FF40]" />
+                {submitting ? 'Posting & Pushing...' : 'Post Live & Push'}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* Filter Tabs, Priority Filter, Category Selection & Search */}
+      <div className="px-4 py-3 bg-[#F5F2EB] border-b-2 border-[#14121E] flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <div
+          role="tablist"
+          aria-label="Filter owner important notes"
+          className="flex flex-wrap items-center gap-1 rounded-xl border-2 border-[#14121E] bg-white p-1 w-full lg:w-auto"
+        >
+          {filterTabs.map((tab) => {
+            const active = filterTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilterTab(tab.id)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-extrabold transition whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                  active
+                    ? 'bg-[#14121E] text-[#D7FF40]'
+                    : 'text-[#14121E] hover:bg-[#F5F2EB]'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span className="font-mono text-[11px] tabular-nums opacity-85">
+                  ({tab.count})
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <select
+            aria-label="Filter important notes by priority level"
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value as OwnerNotePriorityLevel | 'all')}
+            className="studio-input !w-auto !py-1.5 text-xs font-bold bg-white"
+          >
+            <option value="all">All Priorities (P1–P4)</option>
+            {OWNER_NOTE_PRIORITIES.map((p) => (
+              <option key={p.value} value={p.value}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter important notes by topic"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value as OwnerNoteCategory | 'all')}
+            className="studio-input !w-auto !py-1.5 text-xs font-bold bg-white"
+          >
+            <option value="all">All Topics</option>
+            {OWNER_NOTE_CATEGORIES.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
+
+          <div className="relative flex-1 sm:w-48">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#58546B]" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search notes & replies..."
+              aria-label="Search owner important notes"
+              className="studio-input !pl-8 !py-1.5 text-xs bg-white"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Priority Listings & Live Discussion Stream */}
+      <div className={`divide-y-2 divide-[#14121E]/15 ${compact ? 'max-h-[480px] overflow-y-auto' : ''}`}>
+        {filteredNotes.length === 0 ? (
+          <div className="p-6 sm:p-8 text-center space-y-3">
+            <p className="font-display text-sm font-extrabold text-[#14121E]">
+              {notes.length === 0
+                ? 'No Owner Urgent Alerts or Important Notes yet'
+                : 'No important notes match the current filter'}
+            </p>
+            <p className="text-xs text-[#58546B] max-w-lg mx-auto">
+              {notes.length === 0
+                ? 'Post urgent business tasks, client escalations, or minor updates with P1–P4 priorities. Every create and update triggers live App & Owner Phone push alerts.'
+                : 'Switch filter tabs or clear the search text to view other Owner notes.'}
+            </p>
+            {notes.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => openComposerWithSeverity('urgent')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#DC2626] px-3.5 py-2 text-xs font-extrabold text-white shadow-[2px_2px_0_#14121E] hover:brightness-110 transition whitespace-nowrap"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  Post First P1 Urgent Work
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openComposerWithSeverity('minor')}
+                  className="studio-btn-pop px-3.5 py-2 text-xs whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Post Minor Update
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setFilterTab('all');
+                  setPriorityFilter('all');
+                  setCategoryFilter('all');
+                  setSearchQuery('');
+                }}
+                className="studio-btn-outline px-3 py-1.5 text-xs"
+              >
+                Reset Filters
+              </button>
+            )}
+          </div>
+        ) : (
+          filteredNotes.map((note) => {
+            const isResolved = note.status === 'resolved';
+            const isUrgent = note.severity === 'urgent';
+            const priorityLevel = resolveOwnerNotePriority(note);
+            const priorityMeta = getOwnerPriorityMeta(priorityLevel);
+            const queueRank = priorityRankById.get(note.id);
+            const replies = Array.isArray(note.discussionLog) ? note.discussionLog : [];
+            const isThreadOpen =
+              expandedThreadId === note.id || (isUrgent && !isResolved && replies.length > 0);
+            const isEditing = editingNoteId === note.id;
+            const replyText = replyDrafts[note.id] ?? '';
+
+            return (
+              <article
+                key={note.id}
+                className={`p-4 sm:p-5 transition ${
+                  isResolved
+                    ? 'bg-[#F8FAFC]'
+                    : priorityLevel === 'p1_critical' || isUrgent
+                      ? 'bg-[#FFF5F5]'
+                      : priorityLevel === 'p2_high'
+                        ? 'bg-[#FFFBF2]'
+                        : 'bg-white'
+                }`}
+              >
+                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+                  {/* Left Note Content */}
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-extrabold">
+                      {!isResolved && queueRank !== undefined && (
+                        <span className="inline-flex items-center rounded-md border border-[#14121E] bg-[#14121E] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#D7FF40] tabular-nums">
+                          #{queueRank}
+                        </span>
+                      )}
+
+                      <span
+                        className={`inline-flex items-center rounded-md border border-[#14121E] px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
+                          isResolved
+                            ? 'bg-[#E2E8F0] text-[#475569]'
+                            : PRIORITY_BADGE_CLASS[priorityLevel]
+                        }`}
+                      >
+                        {priorityMeta.shortLabel}
+                      </span>
+
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-md border border-[#14121E] px-2 py-0.5 uppercase tracking-wider ${
+                          isResolved
+                            ? 'bg-[#ECFDF5] text-[#065F46]'
+                            : isUrgent
+                              ? 'bg-[#DC2626] text-white'
+                              : 'bg-[#FEF3C7] text-[#92400E]'
+                        }`}
+                      >
+                        {isResolved ? (
+                          <CheckCircle2 className="h-3 w-3" />
+                        ) : isUrgent ? (
+                          <AlertTriangle className="h-3 w-3" />
+                        ) : (
+                          <Info className="h-3 w-3" />
+                        )}
+                        {isResolved ? 'Resolved' : isUrgent ? 'Urgent' : 'Minor'}
+                      </span>
+
+                      {note.pinned && !isResolved && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#14121E]">
+                          <Pin className="h-3 w-3 text-[#7C3AED]" />
+                          Pinned Note
+                        </span>
+                      )}
+
+                      <span className="text-[#58546B]">{note.category}</span>
+                      <span className="text-[#58546B]" aria-hidden="true">·</span>
+                      <span className="text-[#14121E]">By {note.createdBy}</span>
+                      {note.targetOwner && (
+                        <>
+                          <span className="text-[#58546B]" aria-hidden="true">·</span>
+                          <span className="text-[#58546B]">For {note.targetOwner}</span>
+                        </>
+                      )}
+                      <span className="text-[#58546B]" aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums text-[#58546B]">
+                        {formatRelativeActivityTime(note.updatedAtMs)}
+                      </span>
+                    </div>
+
+                    {isEditing ? (
+                      <div className="space-y-2 rounded-xl border-2 border-[#14121E] bg-white p-3 mt-1">
+                        <input
+                          type="text"
+                          maxLength={160}
+                          value={editTitleDraft}
+                          onChange={(e) => setEditTitleDraft(e.target.value)}
+                          aria-label="Edit important note title"
+                          className="studio-input !py-1.5 text-sm font-bold"
+                        />
+                        <textarea
+                          rows={2}
+                          maxLength={1200}
+                          value={editDetailsDraft}
+                          onChange={(e) => setEditDetailsDraft(e.target.value)}
+                          aria-label="Edit important note details"
+                          className="studio-input !py-1.5 text-xs font-medium"
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              aria-label="Edit priority level"
+                              value={editPriorityDraft}
+                              onChange={(e) =>
+                                setEditPriorityDraft(e.target.value as OwnerNotePriorityLevel)
+                              }
+                              className="studio-input !w-auto !py-1 text-xs font-bold"
+                            >
+                              {OWNER_NOTE_PRIORITIES.map((p) => (
+                                <option key={p.value} value={p.value}>
+                                  {p.label}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              aria-label="Edit alert type"
+                              value={editSeverityDraft}
+                              onChange={(e) =>
+                                setEditSeverityDraft(e.target.value as OwnerNoteSeverity)
+                              }
+                              className="studio-input !w-auto !py-1 text-xs font-bold"
+                            >
+                              <option value="urgent">Urgent</option>
+                              <option value="minor">Minor</option>
+                            </select>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingNoteId(null)}
+                              className="studio-btn-outline px-2.5 py-1 text-xs"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveNoteEdit(note.id)}
+                              className="studio-btn-primary px-3 py-1 text-xs"
+                            >
+                              Save &amp; Push Update
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <h3
+                          className={`font-display text-sm sm:text-base font-extrabold leading-snug ${
+                            isResolved ? 'text-[#58546B] line-through' : 'text-[#14121E]'
+                          }`}
+                        >
+                          {note.title}
+                        </h3>
+
+                        {note.details && (
+                          <p className="text-xs sm:text-sm text-[#322E44] leading-relaxed whitespace-pre-line">
+                            {note.details}
+                          </p>
+                        )}
+                      </>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-[#58546B] pt-0.5">
+                      <span>
+                        Handler:{' '}
+                        <strong className="text-[#14121E]">
+                          {note.handledBy || 'Unclaimed (Any Owner)'}
+                        </strong>
+                      </span>
+                      {note.resolvedBy && isResolved && (
+                        <span>
+                          · Resolved by <strong className="text-[#065F46]">{note.resolvedBy}</strong>
+                        </span>
+                      )}
+                      {note.lastPushSummary && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-mono text-[#0D9488]">
+                          <BellRing className="h-3 w-3" />
+                          {note.lastPushSummary}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right Owner Action Controls */}
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {!isResolved && (
+                      <select
+                        aria-label={`Set priority for "${note.title}"`}
+                        value={priorityLevel}
+                        onChange={(e) =>
+                          void onUpdateNote(note.id, {
+                            priorityLevel: e.target.value as OwnerNotePriorityLevel,
+                          })
+                        }
+                        className="rounded-lg border-2 border-[#14121E] bg-white px-2 py-1 text-[11px] font-extrabold text-[#14121E]"
+                      >
+                        {OWNER_NOTE_PRIORITIES.map((p) => (
+                          <option key={p.value} value={p.value}>
+                            {p.code}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {!isResolved && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUpdateNote(note.id, {
+                            status: 'acknowledged',
+                            handledBy: currentOwnerName || 'Owner',
+                          })
+                        }
+                        aria-label={`Handle "${note.title}"`}
+                        className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition whitespace-nowrap shrink-0"
+                      >
+                        <UserCheck className="h-3 w-3" />
+                        {note.handledBy === currentOwnerName ? 'Handling' : 'Claim / Handle'}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => startEditingNote(note)}
+                      aria-label={`Edit "${note.title}"`}
+                      className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#F5F2EB] transition whitespace-nowrap shrink-0"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      Edit
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onUpdateNote(note.id, {
+                          severity: isUrgent ? 'minor' : 'urgent',
+                        })
+                      }
+                      aria-label={`Switch "${note.title}" to ${isUrgent ? 'Minor' : 'Urgent'}`}
+                      className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#F5F2EB] transition whitespace-nowrap shrink-0"
+                    >
+                      {isUrgent ? 'Make Minor' : 'Make Urgent'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onUpdateNote(note.id, {
+                          pinned: !note.pinned,
+                        })
+                      }
+                      aria-label={`${note.pinned ? 'Unpin' : 'Pin'} "${note.title}"`}
+                      className={`inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-[11px] font-extrabold transition whitespace-nowrap shrink-0 ${
+                        note.pinned
+                          ? 'bg-[#EDE9FE] text-[#4C1D95]'
+                          : 'bg-white text-[#14121E] hover:bg-[#F5F2EB]'
+                      }`}
+                    >
+                      <Pin className="h-3 w-3" />
+                      {note.pinned ? 'Pinned' : 'Pin'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedThreadId((prev) => (prev === note.id ? null : note.id))
+                      }
+                      aria-expanded={isThreadOpen}
+                      aria-label={`Discuss "${note.title}"`}
+                      className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#F5F2EB] transition whitespace-nowrap shrink-0"
+                    >
+                      <MessageSquare className="h-3 w-3" />
+                      Discuss ({replies.length})
+                    </button>
+
+                    {isResolved ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUpdateNote(note.id, {
+                            status: 'open',
+                            resolvedBy: '',
+                          })
+                        }
+                        aria-label={`Reopen "${note.title}"`}
+                        className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition whitespace-nowrap shrink-0"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Reopen
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUpdateNote(note.id, {
+                            status: 'resolved',
+                            handledBy: note.handledBy || currentOwnerName || 'Owner',
+                            resolvedBy: currentOwnerName || 'Owner',
+                          })
+                        }
+                        aria-label={`Mark "${note.title}" resolved`}
+                        className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#10B981] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-105 transition whitespace-nowrap shrink-0"
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        Resolve
+                      </button>
+                    )}
+
+                    <ConfirmDeleteButton
+                      ariaLabel={`Delete "${note.title}"`}
+                      label="Delete"
+                      confirmLabel="Confirm"
+                      onConfirm={() => onDeleteNote(note.id)}
+                      size="xs"
+                      className="px-2.5 py-1 !text-[11px]"
+                    />
+                  </div>
+                </div>
+
+                {/* Inline Owner Discussion Thread */}
+                {isThreadOpen && (
+                  <div className="mt-3 pt-3 border-t border-[#14121E]/15 space-y-2.5">
+                    {replies.length > 0 && (
+                      <div className="space-y-1.5">
+                        {replies.map((entry, idx) => {
+                          const parsed = parseOwnerDiscussionEntry(entry);
+                          return (
+                            <div
+                              key={`${note.id}_rep_${idx}`}
+                              className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-lg border border-[#14121E]/15 bg-white px-3 py-1.5 text-xs"
+                            >
+                              <span className="font-extrabold text-[#14121E]">
+                                {parsed.author}
+                              </span>
+                              {parsed.timeLabel && (
+                                <span className="font-mono text-[11px] tabular-nums text-[#58546B]">
+                                  {parsed.timeLabel}
+                                </span>
+                              )}
+                              <span className="text-[#322E44] break-words">
+                                {parsed.text}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        maxLength={170}
+                        value={replyText}
+                        onChange={(e) =>
+                          setReplyDrafts((prev) => ({ ...prev, [note.id]: e.target.value }))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSendReply(note.id);
+                          }
+                        }}
+                        placeholder="Add live owner discussion update (auto-pushes to Owner phones)..."
+                        aria-label={`Reply to "${note.title}"`}
+                        className="studio-input !py-1.5 text-xs bg-white flex-1"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleSendReply(note.id)}
+                        disabled={!replyText.trim()}
+                        className="studio-btn-primary px-3 py-1.5 text-xs whitespace-nowrap shrink-0 disabled:opacity-50"
+                      >
+                        <Send className="h-3 w-3 text-[#D7FF40]" />
+                        Send Update
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </article>
+            );
+          })
+        )}
+      </div>
+    </section>
+  );
+};

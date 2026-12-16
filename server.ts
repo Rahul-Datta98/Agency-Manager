@@ -23,6 +23,7 @@ import {
 } from './api/_lib/securityAuth.ts';
 import { handleLeadSearchRequest } from './api/_lib/leadSearch.ts';
 import { handleLeadAnalyzeRequest } from './api/_lib/leadAnalyzer.ts';
+import { getOwnerPushProviderStatus, handleOwnerPushRequest } from './api/_lib/ownerPush.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -161,6 +162,18 @@ async function startServer() {
 
   app.post('/api/leads/search', async (req, res) => {
     const result = await handleLeadSearchRequest(
+      req.body,
+      req.ip || req.socket.remoteAddress || 'unknown',
+    );
+    res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/owner-notes/push-status', (_req, res) => {
+    res.status(200).json(getOwnerPushProviderStatus());
+  });
+
+  app.post('/api/owner-notes/push', async (req, res) => {
+    const result = await handleOwnerPushRequest(
       req.body,
       req.ip || req.socket.remoteAddress || 'unknown',
     );

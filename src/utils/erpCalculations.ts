@@ -969,11 +969,12 @@ export interface AgencyNotification {
     | 'Follow-Up'
     | 'ESCALATED'
     | 'AD GUARDRAIL'
-    | 'BACKUP DUE';
+    | 'BACKUP DUE'
+    | 'OWNER ALERT';
   title: string;
   detail: string;
   phone?: string;
-  targetSection: 'finance' | 'helpdesk' | 'hr' | 'sales' | 'calendar' | 'crm' | 'admin' | 'campaigns';
+  targetSection: 'home' | 'finance' | 'helpdesk' | 'hr' | 'sales' | 'calendar' | 'crm' | 'admin' | 'campaigns';
   subTab?: 'sheet' | 'reminders' | 'pipeline';
 }
 
@@ -1257,6 +1258,8 @@ export function countDatasetRecords(data: {
   calendarEvents?: unknown[];
   recurringExpenses?: unknown[];
   leadContacts?: unknown[];
+  ownerNotes?: unknown[];
+  ownerPhoneTargets?: unknown[];
 }): number {
   return (
     data.clients.length +
@@ -1279,7 +1282,9 @@ export function countDatasetRecords(data: {
     data.mediaPlans.length +
     (data.calendarEvents?.length ?? 0) +
     (data.recurringExpenses?.length ?? 0) +
-    (data.leadContacts?.length ?? 0)
+    (data.leadContacts?.length ?? 0) +
+    (data.ownerNotes?.length ?? 0) +
+    (data.ownerPhoneTargets?.length ?? 0)
   );
 }
 

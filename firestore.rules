@@ -53,6 +53,10 @@ service cloud.firestore {
       return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 160));
     }
 
+    function isBoundedOwnerReplyList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 240));
+    }
+
     // --- Multi-User Workspace RBAC Helpers ---
     function isSharedHq(ownerId) {
       return ownerId == 'desi_muchads_hq';
@@ -1663,6 +1667,123 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(remId) && canEditOperations(existing().ownerId);
+    }
+
+    // 27. Owner Important Notes & Urgent Discussions (Strictly Restricted to All Workspace Owners)
+    match /ownerNotes/{noteId} {
+      function isValidOwnerNote(data) {
+        return data.keys().hasAll([
+            'ownerId', 'title', 'details', 'severity', 'category', 'status',
+            'pinned', 'targetOwner', 'handledBy', 'createdBy', 'resolvedBy',
+            'discussionLog', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'title', 'details', 'severity', 'category', 'status',
+            'pinned', 'targetOwner', 'handledBy', 'createdBy', 'resolvedBy',
+            'discussionLog', 'priorityLevel', 'pushNotifyOnCreate', 'pushNotifyOnUpdate',
+            'lastPushAt', 'lastPushSummary', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.title, 1, 160) &&
+          isStringBounds(data.details, 0, 1200) &&
+          data.severity in ['urgent', 'minor'] &&
+          (!('priorityLevel' in data) || data.priorityLevel in ['p1_critical', 'p2_high', 'p3_normal', 'p4_low']) &&
+          data.category in [
+            'Urgent Work',
+            'Business Update',
+            'Client Escalation',
+            'Finance & Cashflow',
+            'Team Decision',
+            'Operations'
+          ] &&
+          data.status in ['open', 'acknowledged', 'resolved'] &&
+          data.pinned is bool &&
+          isStringBounds(data.targetOwner, 0, 100) &&
+          isStringBounds(data.handledBy, 0, 100) &&
+          isStringBounds(data.createdBy, 1, 100) &&
+          isStringBounds(data.resolvedBy, 0, 100) &&
+          isBoundedOwnerReplyList(data.discussionLog, 15) &&
+          (!('pushNotifyOnCreate' in data) || data.pushNotifyOnCreate is bool) &&
+          (!('pushNotifyOnUpdate' in data) || data.pushNotifyOnUpdate is bool) &&
+          (!('lastPushAt' in data) || isStringBounds(data.lastPushAt, 0, 64)) &&
+          (!('lastPushSummary' in data) || isStringBounds(data.lastPushSummary, 0, 200)) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(noteId) && isWorkspaceOwner(existing().ownerId);
+      allow list: if isVerified() && isWorkspaceOwner(resource.data.ownerId);
+      allow create: if isVerified() && isValidId(noteId) &&
+        isValidOwnerNote(incoming()) &&
+        isWorkspaceOwner(incoming().ownerId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(noteId) && isValidOwnerNote(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isWorkspaceOwner(existing().ownerId) && (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'handledBy', 'resolvedBy', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'severity', 'priorityLevel', 'pinned', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'lastPushAt', 'lastPushSummary', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'discussionLog', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'details', 'severity', 'priorityLevel', 'category', 'status', 'pinned',
+                'targetOwner', 'handledBy', 'resolvedBy', 'discussionLog',
+                'pushNotifyOnCreate', 'pushNotifyOnUpdate', 'lastPushAt', 'lastPushSummary', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerified() && isValidId(noteId) && isWorkspaceOwner(existing().ownerId);
+    }
+
+    // 28. Owner Phone Push Targets (Strict PII Isolation to Workspace Owners Only)
+    match /ownerPhoneTargets/{targetId} {
+      function isValidOwnerPhoneTarget(data) {
+        return data.keys().hasAll([
+            'ownerId', 'ownerName', 'phoneNumber', 'channel', 'minPriority',
+            'enabled', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'ownerName', 'phoneNumber', 'channel', 'minPriority',
+            'enabled', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.ownerName, 1, 100) &&
+          data.phoneNumber is string &&
+          data.phoneNumber.matches('^\\+[1-9][0-9]{7,14}$') &&
+          data.channel in ['sms_whatsapp', 'sms', 'whatsapp', 'webhook'] &&
+          data.minPriority in ['all', 'p1_p2_urgent'] &&
+          data.enabled is bool &&
+          (!('notes' in data) || isStringBounds(data.notes, 0, 200)) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(targetId) && isWorkspaceOwner(existing().ownerId);
+      allow list: if isVerified() && isWorkspaceOwner(resource.data.ownerId);
+      allow create: if isVerified() && isValidId(targetId) &&
+        isValidOwnerPhoneTarget(incoming()) &&
+        isWorkspaceOwner(incoming().ownerId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(targetId) &&
+        isValidOwnerPhoneTarget(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isWorkspaceOwner(existing().ownerId);
+      allow delete: if isVerified() && isValidId(targetId) && isWorkspaceOwner(existing().ownerId);
     }
   }
 }

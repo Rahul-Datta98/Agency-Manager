@@ -94,6 +94,9 @@ import type {
   LeaveStatus,
   MediaPlanRow,
   NavSection,
+  OwnerNote,
+  OwnerPhoneTarget,
+  OwnerPushDispatchLog,
   QuotaCounters,
   Quotation,
   QuotationStatus,
@@ -110,6 +113,25 @@ import type {
   WorkspaceRoleType,
 } from './types/erp';
 import { WORKSPACE_ROLES } from './types/erp';
+import {
+  appendOwnerDiscussionReply,
+  buildOwnerNoteSignature,
+  findRemoteOwnerNoteChanges,
+  getOwnerPriorityMeta,
+  resolveOwnerNotePriority,
+  sanitizeOwnerNoteInput,
+  sanitizeOwnerPhoneTargetInput,
+  sortOwnerNotes,
+} from './utils/ownerNotes';
+import {
+  dispatchOwnerNotePushNotifications,
+  fetchOwnerPushProviderStatus,
+  getAppNotificationPermission,
+  requestAppNotificationPermission,
+  sendAppPushNotification,
+  type AppNotificationPermissionState,
+  type DispatchPushStatusInfo,
+} from './utils/ownerPushNotifications';
 import {
   computeAgencyNotifications,
   computeAgencySummary,
@@ -201,6 +223,26 @@ const DEFAULT_STUDIO_THEME: StudioThemeId = 'pop';
 const MRR_GOAL_KEY = 'meridian_mrr_goal_v1';
 const ACTIVE_ROLE_KEY = 'meridian_active_role_v1';
 const LAST_WORKSPACE_KEY_PREFIX = 'meridian_last_workspace_v1_';
+const OWNER_PUSH_LOGS_KEY = 'meridian_owner_push_logs_v1';
+
+function loadLocalOwnerPushLogs(): OwnerPushDispatchLog[] {
+  try {
+    const raw = window.localStorage.getItem(OWNER_PUSH_LOGS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as OwnerPushDispatchLog[]).slice(0, 25) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalOwnerPushLogs(logs: OwnerPushDispatchLog[]): void {
+  try {
+    window.localStorage.setItem(OWNER_PUSH_LOGS_KEY, JSON.stringify(logs.slice(0, 25)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function readLocalEmployeePdfMap(): Record<string, EmployeePdfDocument> {
   try {
@@ -310,6 +352,8 @@ function loadLocalWorkspace(): ErpDataset {
           employeeProfiles: Array.isArray(parsed.employeeProfiles) ? parsed.employeeProfiles : [],
           salesPerformance: Array.isArray(parsed.salesPerformance) ? parsed.salesPerformance : [],
           followUpReminders: Array.isArray(parsed.followUpReminders) ? parsed.followUpReminders : [],
+          ownerNotes: Array.isArray(parsed.ownerNotes) ? parsed.ownerNotes : [],
+          ownerPhoneTargets: Array.isArray(parsed.ownerPhoneTargets) ? parsed.ownerPhoneTargets : [],
         };
         // Auto-upgrade empty legacy default profile to Desi Muchads + INR + 18% GST
         if (countDatasetRecords(merged) === 0) {
@@ -430,6 +474,22 @@ export default function App() {
   const seenLogIdsRef = useRef<Set<string>>(new Set());
   const localEmittedLogIdsRef = useRef<Set<string>>(new Set());
   const chatterHydratedRef = useRef(false);
+  const seenOwnerNoteIdsRef = useRef<Set<string>>(new Set());
+  const localEmittedOwnerNoteIdsRef = useRef<Set<string>>(new Set());
+  const ownerNoteSignaturesRef = useRef<Map<string, string>>(new Map());
+  const localEmittedOwnerNoteSigsRef = useRef<Set<string>>(new Set());
+  const ownerNotesHydratedRef = useRef(false);
+  const [appPushPermission, setAppPushPermission] = useState<AppNotificationPermissionState>(() =>
+    getAppNotificationPermission(),
+  );
+  const [ownerPushProviderStatus, setOwnerPushProviderStatus] = useState<DispatchPushStatusInfo>({
+    smsConfigured: false,
+    whatsappConfigured: false,
+    webhookConfigured: false,
+  });
+  const [ownerPushLogs, setOwnerPushLogs] = useState<OwnerPushDispatchLog[]>(() =>
+    loadLocalOwnerPushLogs(),
+  );
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -493,9 +553,29 @@ export default function App() {
   const isRevoked = permissions.isRevoked;
   const canManageTeam = permissions.canManageTeam;
   const canEditAccess = canManageTeam && activeRole === 'owner';
+  const isOwnerNotesVisible = canManageTeam && activeRole === 'owner';
   const canOpenAdminPanel =
     activeRole === 'owner' ? canManageTeam : activeRole === 'account_manager';
   const canEditActiveWorkspace = permissions.canEditOperations;
+
+  const currentOwnerDisplayName = useMemo(
+    () =>
+      (user?.displayName || data.profile.displayName || user?.email || 'Agency Owner')
+        .trim()
+        .slice(0, 100),
+    [user?.displayName, user?.email, data.profile.displayName],
+  );
+
+  const ownerCandidates = useMemo(() => {
+    const set = new Set<string>();
+    if (currentOwnerDisplayName) set.add(currentOwnerDisplayName);
+    for (const r of data.workspaceRoles) {
+      if (r.role === 'owner' && r.status !== 'revoked' && r.name.trim()) {
+        set.add(r.name.trim());
+      }
+    }
+    return Array.from(set);
+  }, [currentOwnerDisplayName, data.workspaceRoles]);
 
   const allowedSections = useMemo(
     () =>
@@ -1143,9 +1223,57 @@ export default function App() {
 
     chatterHydratedRef.current = false;
     seenLogIdsRef.current = new Set();
+    ownerNotesHydratedRef.current = false;
+    seenOwnerNoteIdsRef.current = new Set();
+    ownerNoteSignaturesRef.current = new Map();
 
     const unsubscribeRealtime = subscribeToWorkspaceRealtime(activeWorkspaceOwnerId, {
       onCollectionData: (colName, items, meta) => {
+        if (colName === 'ownerNotes') {
+          const incomingOwnerNotes = items as unknown as OwnerNote[];
+          if (!ownerNotesHydratedRef.current) {
+            for (const n of incomingOwnerNotes) {
+              seenOwnerNoteIdsRef.current.add(n.id);
+              ownerNoteSignaturesRef.current.set(n.id, buildOwnerNoteSignature(n));
+            }
+            ownerNotesHydratedRef.current = true;
+          } else if (!meta.hasPendingWrites && canManageTeam) {
+            const remoteChanges = findRemoteOwnerNoteChanges(
+              incomingOwnerNotes,
+              ownerNoteSignaturesRef.current,
+              localEmittedOwnerNoteSigsRef.current,
+            );
+            const nextSigMap = new Map<string, string>();
+            for (const n of incomingOwnerNotes) {
+              seenOwnerNoteIdsRef.current.add(n.id);
+              nextSigMap.set(n.id, buildOwnerNoteSignature(n));
+            }
+            ownerNoteSignaturesRef.current = nextSigMap;
+            if (remoteChanges.length > 0) {
+              const latestChange = remoteChanges[0];
+              const latestNote = latestChange.note;
+              const pMeta = getOwnerPriorityMeta(resolveOwnerNotePriority(latestNote));
+              const verb = latestChange.trigger === 'created' ? 'Posted' : 'Updated';
+              showToast(
+                `[${pMeta.code} ${latestNote.severity === 'urgent' ? 'URGENT' : 'NOTE'} · ${verb}] ${latestNote.title}`,
+                'View Board',
+                'home',
+                {
+                  subtitle: `By ${latestNote.handledBy || latestNote.createdBy} · ${latestNote.category}`,
+                  isRemoteLive: true,
+                },
+              );
+              void sendAppPushNotification({
+                title: `${pMeta.code} Important Note ${verb}`,
+                body: `${latestNote.title} (${latestNote.category} · ${latestNote.handledBy || latestNote.createdBy})`,
+                tag: `owner-note-${latestNote.id}`,
+                requireInteraction:
+                  latestNote.severity === 'urgent' ||
+                  resolveOwnerNotePriority(latestNote) === 'p1_critical',
+              });
+            }
+          }
+        }
         if (colName === 'chatterLogs') {
           const incomingLogs = items as unknown as ChatterLog[];
           if (!chatterHydratedRef.current) {
@@ -2680,6 +2808,275 @@ export default function App() {
     );
   };
 
+  // Fetch external phone push provider status when Owner views the Important Notes board
+  useEffect(() => {
+    if (activeRole !== 'owner' && !adminSession) return;
+    let cancelled = false;
+    void fetchOwnerPushProviderStatus().then((status) => {
+      if (!cancelled) setOwnerPushProviderStatus(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRole, adminSession]);
+
+  const recordAndBroadcastOwnerPush = async (
+    note: OwnerNote,
+    trigger: 'created' | 'updated',
+  ): Promise<OwnerPushDispatchLog> => {
+    const targets = data.ownerPhoneTargets ?? [];
+    const receipt = await dispatchOwnerNotePushNotifications({
+      note,
+      trigger,
+      targets,
+      agencyName: data.profile.agencyName,
+    });
+    setOwnerPushLogs((prev) => {
+      const next = [receipt, ...prev].slice(0, 25);
+      saveLocalOwnerPushLogs(next);
+      return next;
+    });
+
+    const pMeta = getOwnerPriorityMeta(resolveOwnerNotePriority(note));
+    const activeTargets = receipt.recipients.filter((r) => r.status !== 'skipped').length;
+    const summaryText = `${trigger === 'created' ? 'Created' : 'Updated'} · ${pMeta.code} · ${
+      receipt.deliveredCount > 0
+        ? `Sent to ${receipt.deliveredCount} phone(s)`
+        : activeTargets > 0
+          ? `Pushed to ${activeTargets} Owner phone(s)`
+          : receipt.appNotified
+            ? 'App Push sent'
+            : 'App Alert logged'
+    }`;
+
+    setData((prev) => ({
+      ...prev,
+      ownerNotes: (prev.ownerNotes ?? []).map((n) =>
+        n.id === note.id ? { ...n, lastPushAt: receipt.dispatchedAt, lastPushSummary: summaryText } : n,
+      ),
+    }));
+    if (user && !localEmittedOwnerNoteSigsRef.current.has(`${note.id}::receipt`)) {
+      void updateFirestoreRecord(
+        'ownerNotes',
+        note.id,
+        { lastPushAt: receipt.dispatchedAt, lastPushSummary: summaryText },
+        bumpQuota,
+      ).catch(() => {
+        // Non-fatal metadata stamp
+      });
+    }
+    return receipt;
+  };
+
+  // Owner Important Notes & Urgent Discussions (Private to Workspace Owners, Never Logged to Shared Chatter)
+  const handleCreateOwnerNote = async (note: OwnerNote) => {
+    const clean = sanitizeOwnerNoteInput({
+      ...note,
+      ownerId,
+      createdBy: currentOwnerDisplayName || note.createdBy || 'Agency Owner',
+      updatedAtMs: Date.now(),
+    });
+    const sig = buildOwnerNoteSignature(clean);
+    localEmittedOwnerNoteIdsRef.current.add(clean.id);
+    seenOwnerNoteIdsRef.current.add(clean.id);
+    localEmittedOwnerNoteSigsRef.current.add(`${clean.id}::${sig}`);
+    ownerNoteSignaturesRef.current.set(clean.id, sig);
+    const ok = await persistCloud(() => createFirestoreRecord('ownerNotes', clean, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      ownerNotes: [clean, ...(prev.ownerNotes ?? []).filter((n) => n.id !== clean.id)],
+    }));
+    const receipt = await recordAndBroadcastOwnerPush(clean, 'created');
+    const phoneTargetsHit = receipt.recipients.filter((r) => r.status !== 'skipped').length;
+    showToast(
+      `${getOwnerPriorityMeta(resolveOwnerNotePriority(clean)).code} note posted live${
+        phoneTargetsHit > 0 ? ` · pushed to ${phoneTargetsHit} Owner phone(s)` : ''
+      }.`,
+    );
+  };
+
+  const handleUpdateOwnerNote = async (id: string, patch: Partial<OwnerNote>) => {
+    const existing = (data.ownerNotes ?? []).find((n) => n.id === id);
+    if (!existing) return;
+    const sanitizedPatch: Partial<OwnerNote> = {
+      ...patch,
+      ...(patch.title !== undefined ? { title: patch.title.trim().slice(0, 160) || existing.title } : {}),
+      ...(patch.details !== undefined ? { details: patch.details.trim().slice(0, 1200) } : {}),
+      ...(patch.handledBy !== undefined ? { handledBy: patch.handledBy.trim().slice(0, 100) } : {}),
+      ...(patch.resolvedBy !== undefined ? { resolvedBy: patch.resolvedBy.trim().slice(0, 100) } : {}),
+    };
+    const nowMs = Date.now();
+    const updatedNote = sanitizeOwnerNoteInput({
+      ...existing,
+      ...sanitizedPatch,
+      updatedAtMs: nowMs,
+    });
+    const sig = buildOwnerNoteSignature(updatedNote);
+    localEmittedOwnerNoteSigsRef.current.add(`${id}::${sig}`);
+    ownerNoteSignaturesRef.current.set(id, sig);
+
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord('ownerNotes', id, sanitizedPatch as Record<string, unknown>, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      ownerNotes: (prev.ownerNotes ?? []).map((n) => (n.id === id ? updatedNote : n)),
+    }));
+    const receipt = await recordAndBroadcastOwnerPush(updatedNote, 'updated');
+    const phoneTargetsHit = receipt.recipients.filter((r) => r.status !== 'skipped').length;
+    showToast(
+      `Note updated (${getOwnerPriorityMeta(resolveOwnerNotePriority(updatedNote)).code})${
+        phoneTargetsHit > 0 ? ` · pushed update to ${phoneTargetsHit} Owner phone(s)` : ''
+      }.`,
+    );
+  };
+
+  const handleReplyOwnerNote = async (id: string, message: string) => {
+    const existing = (data.ownerNotes ?? []).find((n) => n.id === id);
+    if (!existing) return;
+    const nextLog = appendOwnerDiscussionReply(
+      existing.discussionLog,
+      currentOwnerDisplayName || 'Owner',
+      message,
+    );
+    const nowMs = Date.now();
+    const updatedNote = sanitizeOwnerNoteInput({
+      ...existing,
+      discussionLog: nextLog,
+      updatedAtMs: nowMs,
+    });
+    const sig = buildOwnerNoteSignature(updatedNote);
+    localEmittedOwnerNoteSigsRef.current.add(`${id}::${sig}`);
+    ownerNoteSignaturesRef.current.set(id, sig);
+
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord('ownerNotes', id, { discussionLog: nextLog }, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      ownerNotes: (prev.ownerNotes ?? []).map((n) => (n.id === id ? updatedNote : n)),
+    }));
+    await recordAndBroadcastOwnerPush(updatedNote, 'updated');
+  };
+
+  const handleDeleteOwnerNote = async (id: string) => {
+    const ok = await persistCloud(() => deleteFirestoreRecord('ownerNotes', id, bumpQuota));
+    if (!ok) return;
+    ownerNoteSignaturesRef.current.delete(id);
+    setData((prev) => ({
+      ...prev,
+      ownerNotes: (prev.ownerNotes ?? []).filter((n) => n.id !== id),
+    }));
+  };
+
+  // Owner Phone Targets CRUD (Strict Owner PII Isolation)
+  const handleCreateOwnerPhoneTarget = async (target: OwnerPhoneTarget) => {
+    const res = sanitizeOwnerPhoneTargetInput({
+      ...target,
+      ownerId,
+      updatedAtMs: Date.now(),
+    });
+    if (res.ok === false) {
+      showToast(res.error);
+      return;
+    }
+    const ok = await persistCloud(() =>
+      createFirestoreRecord('ownerPhoneTargets', res.target, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      ownerPhoneTargets: [
+        res.target,
+        ...(prev.ownerPhoneTargets ?? []).filter((t) => t.id !== res.target.id),
+      ],
+    }));
+    showToast(`Added Owner push phone ${res.target.phoneNumber} (${res.target.ownerName}).`);
+  };
+
+  const handleUpdateOwnerPhoneTarget = async (id: string, patch: Partial<OwnerPhoneTarget>) => {
+    const existing = (data.ownerPhoneTargets ?? []).find((t) => t.id === id);
+    if (!existing) return;
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord('ownerPhoneTargets', id, patch as Record<string, unknown>, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      ownerPhoneTargets: (prev.ownerPhoneTargets ?? []).map((t) =>
+        t.id === id ? { ...t, ...patch, updatedAtMs: Date.now() } : t,
+      ),
+    }));
+  };
+
+  const handleDeleteOwnerPhoneTarget = async (id: string) => {
+    const ok = await persistCloud(() =>
+      deleteFirestoreRecord('ownerPhoneTargets', id, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      ownerPhoneTargets: (prev.ownerPhoneTargets ?? []).filter((t) => t.id !== id),
+    }));
+    showToast('Removed Owner phone push target.');
+  };
+
+  const handleEnableOwnerAppPush = async () => {
+    const nextPerm = await requestAppNotificationPermission();
+    setAppPushPermission(nextPerm);
+    if (nextPerm === 'granted') {
+      await sendAppPushNotification({
+        title: `${data.profile.agencyName} · App Push Active`,
+        body: 'Important Notes & Priority alerts will now notify you on create and update.',
+        tag: 'owner-push-enabled',
+      });
+      showToast('App push notifications enabled for Important Notes.');
+    } else if (nextPerm === 'denied') {
+      showToast('Browser notifications are blocked in site permissions. Enable them in your browser settings.');
+    } else if (nextPerm === 'unsupported') {
+      showToast('Browser OS Notifications API unavailable here; live SLA Radar & Phone Push remain active.');
+    }
+  };
+
+  const handleSendOwnerTestPush = async () => {
+    const sampleNote = sanitizeOwnerNoteInput({
+      id: `test_${Date.now()}`,
+      ownerId,
+      title: 'Test Priority Push Alert — Owner Notification System',
+      details: 'Verifying live App Push + Owner Phone dispatch pipeline.',
+      severity: 'urgent',
+      priorityLevel: 'p1_critical',
+      category: 'Operations',
+      status: 'open',
+      pinned: true,
+      targetOwner: 'All Owners',
+      handledBy: currentOwnerDisplayName || 'Owner',
+      createdBy: currentOwnerDisplayName || 'Owner',
+      resolvedBy: '',
+      discussionLog: [],
+    });
+    const receipt = await dispatchOwnerNotePushNotifications({
+      note: sampleNote,
+      trigger: 'created',
+      targets: data.ownerPhoneTargets ?? [],
+      agencyName: data.profile.agencyName,
+    });
+    setOwnerPushLogs((prev) => {
+      const next = [receipt, ...prev].slice(0, 25);
+      saveLocalOwnerPushLogs(next);
+      return next;
+    });
+    const activeCount = receipt.recipients.filter((r) => r.status !== 'skipped').length;
+    showToast(
+      `Test push complete: ${receipt.appNotified ? 'App Notification sent' : 'SLA Radar updated'}${
+        activeCount > 0 ? ` · ${activeCount} Owner phone(s) dispatched` : ''
+      }.`,
+    );
+  };
+
   // Quotations (Sales)
   const handleAddQuotation = (input: Omit<Quotation, 'id' | 'ownerId'>) => {
     const rec: Quotation = { ...input, id: generateSafeId('quo'), ownerId };
@@ -4062,10 +4459,30 @@ export default function App() {
       }
     }
 
+    // Owner Urgent Alerts & Priority-Ordered Important Notes surfaced in SLA Radar for Owners only
+    if (isOwnerNotesVisible) {
+      const priorityNotes = sortOwnerNotes(
+        (data.ownerNotes ?? []).filter((n) => n.status !== 'resolved'),
+      );
+      for (const n of priorityNotes.slice(0, 6)) {
+        const pLevel = resolveOwnerNotePriority(n);
+        const pMeta = getOwnerPriorityMeta(pLevel);
+        extraItems.push({
+          id: `owner_note_${n.id}`,
+          severity: pLevel === 'p1_critical' || n.severity === 'urgent' ? 'critical' : 'warning',
+          category: 'OWNER ALERT',
+          title: `[${pMeta.code}] ${n.title}`,
+          detail: `${n.category} · By ${n.createdBy}${n.handledBy ? ` · Handling: ${n.handledBy}` : ' · Unclaimed'}`,
+          targetSection: 'home',
+        });
+      }
+    }
+
     return [...extraItems, ...base];
   }, [
     data,
     activeRole,
+    isOwnerNotesVisible,
     lastBackupIso,
     automationConfig.adminEscalationEnabled,
     automationConfig.escalationThresholdMinutes,
@@ -4694,6 +5111,15 @@ export default function App() {
           summary={summary}
           counts={badgeCounts}
           chatterLogs={data.chatterLogs}
+          ownerNotes={data.ownerNotes ?? []}
+          ownerPhoneTargets={data.ownerPhoneTargets ?? []}
+          ownerPushLogs={ownerPushLogs}
+          appPushPermission={appPushPermission}
+          ownerPushProviderStatus={ownerPushProviderStatus}
+          ownerId={ownerId}
+          currentOwnerName={currentOwnerDisplayName}
+          ownerCandidates={ownerCandidates}
+          isOwnerView={isOwnerNotesVisible}
           syncState={syncState}
           mrrGoal={mrrGoal}
           onChangeMrrGoal={handleChangeMrrGoal}
@@ -4712,6 +5138,15 @@ export default function App() {
             navigateTo('admin');
           }}
           onJumpToRecord={handleJumpToRecord}
+          onCreateOwnerNote={handleCreateOwnerNote}
+          onUpdateOwnerNote={handleUpdateOwnerNote}
+          onReplyOwnerNote={handleReplyOwnerNote}
+          onDeleteOwnerNote={handleDeleteOwnerNote}
+          onCreateOwnerPhoneTarget={handleCreateOwnerPhoneTarget}
+          onUpdateOwnerPhoneTarget={handleUpdateOwnerPhoneTarget}
+          onDeleteOwnerPhoneTarget={handleDeleteOwnerPhoneTarget}
+          onEnableOwnerAppPush={handleEnableOwnerAppPush}
+          onSendOwnerTestPush={handleSendOwnerTestPush}
         />
       ) : (
         <main className="flex-1 px-3 pt-4 pb-24 sm:p-6 lg:p-7 md:pb-10 max-w-[1440px] w-full mx-auto space-y-5">
@@ -4857,6 +5292,15 @@ export default function App() {
                   invoices={data.invoices}
                   expenses={data.expenses}
                   chatterLogs={data.chatterLogs}
+                  ownerNotes={data.ownerNotes ?? []}
+                  ownerPhoneTargets={data.ownerPhoneTargets ?? []}
+                  ownerPushLogs={ownerPushLogs}
+                  appPushPermission={appPushPermission}
+                  ownerPushProviderStatus={ownerPushProviderStatus}
+                  ownerId={ownerId}
+                  currentOwnerName={currentOwnerDisplayName}
+                  ownerCandidates={ownerCandidates}
+                  isOwnerView={isOwnerNotesVisible}
                   syncState={syncState}
                   activeRole={activeRole}
                   onNavigate={navigateTo}
@@ -4870,6 +5314,15 @@ export default function App() {
                     void handleUpdateInvoice(invoiceId, { status: 'paid' });
                     showToast('Invoice marked paid.');
                   }}
+                  onCreateOwnerNote={handleCreateOwnerNote}
+                  onUpdateOwnerNote={handleUpdateOwnerNote}
+                  onReplyOwnerNote={handleReplyOwnerNote}
+                  onDeleteOwnerNote={handleDeleteOwnerNote}
+                  onCreateOwnerPhoneTarget={handleCreateOwnerPhoneTarget}
+                  onUpdateOwnerPhoneTarget={handleUpdateOwnerPhoneTarget}
+                  onDeleteOwnerPhoneTarget={handleDeleteOwnerPhoneTarget}
+                  onEnableOwnerAppPush={handleEnableOwnerAppPush}
+                  onSendOwnerTestPush={handleSendOwnerTestPush}
                 />
               )}
 
