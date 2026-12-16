@@ -20,10 +20,23 @@ export interface UniversalLeadParseOptions {
   maxRows?: number;
 }
 
+export type UniversalLeadFormatKind =
+  | 'pdf'
+  | 'image'
+  | 'spreadsheet'
+  | 'docx'
+  | 'json'
+  | 'vcard'
+  | 'html'
+  | 'text'
+  | 'binary';
+
 export interface UniversalLeadParseResult {
   leads: LeadContact[];
   formatLabel: string;
+  formatKind?: UniversalLeadFormatKind;
   rawPreviewText: string;
+  rawFullText?: string;
   truncatedCount: number;
   warning?: string;
 }
@@ -454,6 +467,8 @@ function parseJsonToLeads(
     const followUpDate = pickStr(rec, ['followupdate', 'followup', 'nextcall', 'duedate']);
     const estValRaw = pickStr(rec, ['estimatedvalue', 'estvalue', 'value', 'budget', 'retainer', 'amount', 'dealvalue']);
     const website = pickStr(rec, ['website', 'url', 'link', 'instagram', 'social']);
+    const companyAbout = pickStr(rec, ['companyabout', 'aboutcompany', 'aboutbrand', 'about', 'companyoverview', 'overview', 'companydetails', 'brandinfo']);
+    const pitchAngle = pickStr(rec, ['pitchangle', 'pitch', 'whattopitch', 'salespitch', 'proposal', 'recommendedpitch']);
     const notes = pickStr(rec, ['notes', 'note', 'remarks', 'comments', 'description', 'details']);
 
     const fallbackName = businessName || contactPerson || phone || email;
@@ -474,6 +489,8 @@ function parseJsonToLeads(
           followUpDate,
           estimatedValue: parseEstimatedValue(estValRaw),
           website,
+          companyAbout,
+          pitchAngle,
           notes,
         },
         options.ownerId,
@@ -661,13 +678,14 @@ function extractReadableRunsFromBinary(bytes: Uint8Array): string[] {
 function parseRowsOrFallback(
   rows: string[][],
   options: UniversalLeadParseOptions,
-): { leads: LeadContact[]; rawPreviewText: string; truncatedCount: number } {
+): { leads: LeadContact[]; rawPreviewText: string; rawFullText: string; truncatedCount: number } {
   const tsv = rowsToTsv(rows);
   const parsed = parseSpreadsheetPasteOrCsv(tsv, options);
   if (parsed.leads.length > 0) {
     return {
       leads: parsed.leads,
       rawPreviewText: tsv.slice(0, 8000),
+      rawFullText: tsv.slice(0, 150_000),
       truncatedCount: parsed.truncatedCount,
     };
   }
@@ -676,6 +694,7 @@ function parseRowsOrFallback(
   return {
     leads: fallbackLeads,
     rawPreviewText: tsv.slice(0, 8000),
+    rawFullText: tsv.slice(0, 150_000),
     truncatedCount: 0,
   };
 }
@@ -683,7 +702,7 @@ function parseRowsOrFallback(
 function parsePlainOrDelimitedText(
   rawText: string,
   options: UniversalLeadParseOptions,
-): { leads: LeadContact[]; label: string; rawPreviewText: string; truncatedCount: number } {
+): { leads: LeadContact[]; label: string; rawPreviewText: string; rawFullText: string; truncatedCount: number } {
   const text = rawText.replace(/^\uFEFF/, '');
   const lines = text
     .split(/\r?\n/)
@@ -691,7 +710,7 @@ function parsePlainOrDelimitedText(
     .filter(Boolean);
 
   if (lines.length === 0) {
-    return { leads: [], label: 'Text Document', rawPreviewText: '', truncatedCount: 0 };
+    return { leads: [], label: 'Text Document', rawPreviewText: '', rawFullText: '', truncatedCount: 0 };
   }
 
   // Check if semicolon-delimited CSV (common in European Excel exports)
@@ -711,6 +730,7 @@ function parsePlainOrDelimitedText(
         leads: parsed.leads,
         label: 'CSV (Semicolon-Separated)',
         rawPreviewText: asTsv.slice(0, 8000),
+        rawFullText: asTsv.slice(0, 150_000),
         truncatedCount: parsed.truncatedCount,
       };
     }
@@ -726,6 +746,7 @@ function parsePlainOrDelimitedText(
         leads: parsed.leads,
         label: parsed.delimiter === '\t' ? 'TSV / Spreadsheet' : 'CSV Spreadsheet',
         rawPreviewText: text.slice(0, 8000),
+        rawFullText: text.slice(0, 150_000),
         truncatedCount: parsed.truncatedCount,
       };
     }
@@ -734,10 +755,12 @@ function parsePlainOrDelimitedText(
   // Otherwise use smart line/key-value/pipe/directory extractor
   const smartLeads = parseExtractedPdfLinesToLeads(lines, options);
   if (smartLeads.length > 0) {
+    const joined = lines.join('\n');
     return {
       leads: smartLeads,
       label: 'Document Text Extractor',
-      rawPreviewText: lines.join('\n').slice(0, 8000),
+      rawPreviewText: joined.slice(0, 8000),
+      rawFullText: joined.slice(0, 150_000),
       truncatedCount: 0,
     };
   }
@@ -748,6 +771,7 @@ function parsePlainOrDelimitedText(
     leads: fallback.leads,
     label: 'Text Document',
     rawPreviewText: text.slice(0, 8000),
+    rawFullText: text.slice(0, 150_000),
     truncatedCount: fallback.truncatedCount,
   };
 }
@@ -789,6 +813,7 @@ export async function parseUniversalLeadBuffer(
   if (ext === '.pdf' || mime === 'application/pdf' || isPdfSignature(bytes)) {
     const { lines, decompressedStreams } = await extractPdfTextLines(bytes);
     const leads = parseExtractedPdfLinesToLeads(lines, options);
+    const joinedText = lines.join('\n');
     const formatLabel =
       decompressedStreams > 0
         ? `PDF (${decompressedStreams} stream${decompressedStreams === 1 ? '' : 's'})`
@@ -796,14 +821,35 @@ export async function parseUniversalLeadBuffer(
     return {
       leads,
       formatLabel,
-      rawPreviewText: lines.join('\n').slice(0, 8000),
+      formatKind: 'pdf',
+      rawPreviewText: joinedText.slice(0, 8000),
+      rawFullText: joinedText.slice(0, 150_000),
       truncatedCount: 0,
       warning:
         leads.length === 0
           ? lines.length === 0
-            ? 'This PDF appears to be a scanned image without selectable text. Export as a text PDF, XLSX, or CSV, or paste rows below.'
-            : 'Text was read from the PDF, but no lead rows with phone numbers, emails, or tabular columns were detected. Adjust the extracted lines below to import.'
+            ? 'This PDF appears to be a scanned/image or font-encoded PDF. Deep AI Reader can inspect all pages automatically.'
+            : 'Text was read from the PDF, but no lead rows with phone numbers, emails, or tabular columns were detected locally.'
           : undefined,
+    };
+  }
+
+  // 1b. Image screenshots / scans (.png, .jpg, .jpeg, .webp, .gif) -> handled via Deep AI Reader
+  if (
+    mime.startsWith('image/') ||
+    ext === '.png' ||
+    ext === '.jpg' ||
+    ext === '.jpeg' ||
+    ext === '.webp' ||
+    ext === '.gif'
+  ) {
+    return {
+      leads: [],
+      formatLabel: 'Image / Screenshot',
+      formatKind: 'image',
+      rawPreviewText: '',
+      rawFullText: '',
+      truncatedCount: 0,
     };
   }
 
@@ -843,7 +889,9 @@ export async function parseUniversalLeadBuffer(
       return {
         leads: res.leads,
         formatLabel: `Excel (.XLSX · ${sheetNames.length} sheet${sheetNames.length === 1 ? '' : 's'})`,
+        formatKind: 'spreadsheet',
         rawPreviewText: res.rawPreviewText,
+        rawFullText: res.rawFullText,
         truncatedCount: res.truncatedCount,
         warning:
           res.leads.length === 0
@@ -862,20 +910,25 @@ export async function parseUniversalLeadBuffer(
           return {
             leads: res.leads,
             formatLabel: 'Word (.DOCX Table)',
+            formatKind: 'docx',
             rawPreviewText: res.rawPreviewText,
+            rawFullText: res.rawFullText,
             truncatedCount: res.truncatedCount,
           };
         }
       }
       const leads = parseExtractedPdfLinesToLeads(lines, options);
+      const joinedLines = lines.join('\n');
       return {
         leads,
         formatLabel: 'Word (.DOCX Document)',
-        rawPreviewText: lines.join('\n').slice(0, 8000),
+        formatKind: 'docx',
+        rawPreviewText: joinedLines.slice(0, 8000),
+        rawFullText: joinedLines.slice(0, 150_000),
         truncatedCount: 0,
         warning:
           leads.length === 0
-            ? 'Text was extracted from the Word document, but no lead rows with contacts/phones were detected. Edit the lines below to import.'
+            ? 'Text was extracted from the Word document, but no lead rows with contacts/phones were detected locally.'
             : undefined,
       };
     }
@@ -889,7 +942,9 @@ export async function parseUniversalLeadBuffer(
         return {
           leads: res.leads,
           formatLabel: 'OpenDocument Spreadsheet (.ODS)',
+          formatKind: 'spreadsheet',
           rawPreviewText: res.rawPreviewText,
+          rawFullText: res.rawFullText,
           truncatedCount: res.truncatedCount,
           warning:
             res.leads.length === 0
@@ -902,10 +957,13 @@ export async function parseUniversalLeadBuffer(
         .map((l) => l.trim())
         .filter(Boolean);
       const leads = parseExtractedPdfLinesToLeads(plainLines, options);
+      const joinedPlain = plainLines.join('\n');
       return {
         leads,
         formatLabel: 'OpenDocument (.ODT)',
-        rawPreviewText: plainLines.join('\n').slice(0, 8000),
+        formatKind: 'text',
+        rawPreviewText: joinedPlain.slice(0, 8000),
+        rawFullText: joinedPlain.slice(0, 150_000),
         truncatedCount: 0,
       };
     }
@@ -925,7 +983,9 @@ export async function parseUniversalLeadBuffer(
       return {
         leads: jsonResult.leads,
         formatLabel: 'JSON Lead File',
+        formatKind: 'json',
         rawPreviewText: preview.slice(0, 8000),
+        rawFullText: utf8Text.slice(0, 150_000),
         truncatedCount: jsonResult.truncatedCount,
         warning:
           jsonResult.leads.length === 0
@@ -944,7 +1004,9 @@ export async function parseUniversalLeadBuffer(
     return {
       leads: vcfResult.leads,
       formatLabel: 'vCard Contacts (.VCF)',
+      formatKind: 'vcard',
       rawPreviewText: preview.slice(0, 8000),
+      rawFullText: utf8Text.slice(0, 150_000),
       truncatedCount: vcfResult.truncatedCount,
       warning:
         vcfResult.leads.length === 0
@@ -960,7 +1022,9 @@ export async function parseUniversalLeadBuffer(
     return {
       leads: res.leads,
       formatLabel: 'Rich Text (.RTF)',
+      formatKind: 'text',
       rawPreviewText: res.rawPreviewText,
+      rawFullText: res.rawFullText,
       truncatedCount: res.truncatedCount,
       warning:
         res.leads.length === 0
@@ -984,7 +1048,9 @@ export async function parseUniversalLeadBuffer(
       return {
         leads: res.leads,
         formatLabel: ext === '.xls' ? 'Excel HTML/XML (.XLS)' : 'Table Document (HTML/XML)',
+        formatKind: 'html',
         rawPreviewText: res.rawPreviewText,
+        rawFullText: res.rawFullText,
         truncatedCount: res.truncatedCount,
         warning:
           res.leads.length === 0
@@ -1002,10 +1068,13 @@ export async function parseUniversalLeadBuffer(
       .map((l) => l.trim())
       .filter(Boolean);
     const leads = parseExtractedPdfLinesToLeads(strippedLines, options);
+    const joinedStripped = strippedLines.join('\n');
     return {
       leads,
       formatLabel: 'HTML / XML Document',
-      rawPreviewText: strippedLines.join('\n').slice(0, 8000),
+      formatKind: 'html',
+      rawPreviewText: joinedStripped.slice(0, 8000),
+      rawFullText: joinedStripped.slice(0, 150_000),
       truncatedCount: 0,
     };
   }
@@ -1020,6 +1089,7 @@ export async function parseUniversalLeadBuffer(
   if (looksBinary) {
     const runs = extractReadableRunsFromBinary(bytes);
     const leads = parseExtractedPdfLinesToLeads(runs, options);
+    const joinedRuns = runs.join('\n');
     return {
       leads,
       formatLabel:
@@ -1028,7 +1098,9 @@ export async function parseUniversalLeadBuffer(
           : ext === '.doc'
             ? 'Legacy Word (.DOC)'
             : 'Document Scanner',
+      formatKind: 'binary',
       rawPreviewText: runs.slice(0, 200).join('\n').slice(0, 8000),
+      rawFullText: joinedRuns.slice(0, 150_000),
       truncatedCount: 0,
       warning:
         leads.length === 0
@@ -1042,7 +1114,9 @@ export async function parseUniversalLeadBuffer(
   return {
     leads: textResult.leads,
     formatLabel: textResult.label,
+    formatKind: ext === '.csv' || ext === '.tsv' ? 'spreadsheet' : 'text',
     rawPreviewText: textResult.rawPreviewText,
+    rawFullText: textResult.rawFullText,
     truncatedCount: textResult.truncatedCount,
     warning:
       textResult.leads.length === 0

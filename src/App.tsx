@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   AlertTriangle,
+  ArrowLeft,
   Bell,
   Briefcase,
   CalendarDays,
@@ -162,6 +163,7 @@ import {
 } from './utils/odooFeatures';
 import { evaluateFollowUpReminders } from './utils/employeeAndReminders';
 import { buildDealFromLeadContact, buildSafeTelHref } from './utils/leadSheetUtils';
+import { generateUniqueRecordCode } from './utils/uniqueIdLookup';
 import type { ParsedBackupSummary } from './utils/backupRestore';
 import {
   applyRoundRobinAndDedupe,
@@ -395,6 +397,9 @@ export default function App() {
   const [crmSubTab, setCrmSubTab] = useState<'pipeline' | 'clients' | 'sheet' | 'reminders'>(
     'pipeline',
   );
+  const [navHistory, setNavHistory] = useState<
+    Array<{ nav: NavSection; crmSubTab?: 'pipeline' | 'clients' | 'sheet' | 'reminders' }>
+  >([]);
   const [adminInitialTab, setAdminInitialTab] = useState<
     'access' | 'automations' | 'employees' | 'reminders' | undefined
   >(undefined);
@@ -450,6 +455,10 @@ export default function App() {
   const accessHydratedRef = useRef(false);
 
   const [data, setData] = useState<ErpDataset>(() => loadLocalWorkspace());
+  const dealsRef = useRef<Deal[]>(data.deals);
+  useEffect(() => {
+    dealsRef.current = data.deals;
+  }, [data.deals]);
   const [quota, setQuota] = useState<QuotaCounters>({ reads: 0, writes: 0, deletes: 0 });
 
   const activeMembership = useMemo(
@@ -684,6 +693,14 @@ export default function App() {
         showToast('Access to that section is restricted by the Desi Muchads Admin.');
         return;
       }
+      if (section === 'home') {
+        setNavHistory([]);
+      } else if (section !== activeNav) {
+        setNavHistory((prev) => [
+          ...prev.slice(-29),
+          { nav: activeNav, crmSubTab: activeNav === 'crm' ? crmSubTab : undefined },
+        ]);
+      }
       setActiveNav(section);
       setCommandOpen(false);
       setNotifOpen(false);
@@ -692,16 +709,58 @@ export default function App() {
         window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
       }
     },
-    [allowedSections, showToast],
+    [allowedSections, showToast, activeNav, crmSubTab],
   );
 
   const openCrmTab = useCallback(
     (subTab: 'pipeline' | 'clients' | 'sheet' | 'reminders') => {
+      if (activeNav !== 'crm' || crmSubTab !== subTab) {
+        setNavHistory((prev) => [
+          ...prev.slice(-29),
+          { nav: activeNav, crmSubTab: activeNav === 'crm' ? crmSubTab : undefined },
+        ]);
+      }
       setCrmSubTab(subTab);
-      navigateTo('crm');
+      if (activeNav !== 'crm') {
+        setActiveNav('crm');
+      }
+      setCommandOpen(false);
+      setNotifOpen(false);
+      setCommandQuery('');
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      }
     },
-    [navigateTo],
+    [activeNav, crmSubTab],
   );
+
+  const goBack = useCallback(() => {
+    setCommandOpen(false);
+    setNotifOpen(false);
+    setNavHistory((prev) => {
+      for (let i = prev.length - 1; i >= 0; i -= 1) {
+        const entry = prev[i];
+        const allowed =
+          entry.nav === 'home' ||
+          (entry.nav === 'admin' ? canOpenAdminPanel : isSectionAllowed(entry.nav, allowedSections));
+        if (allowed) {
+          setActiveNav(entry.nav);
+          if (entry.nav === 'crm' && entry.crmSubTab) {
+            setCrmSubTab(entry.crmSubTab);
+          }
+          return prev.slice(0, i);
+        }
+      }
+      const fallback = isSectionAllowed('home', allowedSections)
+        ? 'home'
+        : Array.from(allowedSections)[0] ?? 'home';
+      setActiveNav(fallback);
+      return [];
+    });
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    }
+  }, [allowedSections, canOpenAdminPanel]);
 
   const bumpQuota = useCallback((delta: Partial<QuotaCounters>) => {
     setQuota((prev) => ({
@@ -1484,7 +1543,15 @@ export default function App() {
   // --- CRUD Handlers (Unified Cloud Firestore + Local Sandbox) ---
 
   const handleCreateClient = async (client: Client) => {
-    const record: Client = { ...client, ownerId };
+    const existingCodes = [
+      ...data.clients.map((c) => c.uniqueCode).filter(Boolean),
+      ...data.deals.map((d) => d.uniqueCode).filter(Boolean),
+    ] as string[];
+    const uniqueCode =
+      client.uniqueCode && client.uniqueCode.trim()
+        ? client.uniqueCode.trim().toUpperCase()
+        : generateUniqueRecordCode('CL', existingCodes);
+    const record: Client = { ...client, uniqueCode, ownerId };
     const ok = await persistCloud(() => createFirestoreRecord('clients', record, bumpQuota));
     if (!ok) return;
     setData((prev) => ({
@@ -1549,9 +1616,18 @@ export default function App() {
   };
 
   const handleCreateDeal = async (deal: Deal) => {
-    const record: Deal = { ...deal, ownerId };
+    const existingCodes = [
+      ...data.clients.map((c) => c.uniqueCode).filter(Boolean),
+      ...data.deals.map((d) => d.uniqueCode).filter(Boolean),
+    ] as string[];
+    const uniqueCode =
+      deal.uniqueCode && deal.uniqueCode.trim()
+        ? deal.uniqueCode.trim().toUpperCase()
+        : generateUniqueRecordCode('PL', existingCodes);
+    const record: Deal = { ...deal, uniqueCode, ownerId };
     const ok = await persistCloud(() => createFirestoreRecord('deals', record, bumpQuota));
     if (!ok) return;
+    dealsRef.current = [record, ...dealsRef.current.filter((d) => d.id !== record.id)];
     setData((prev) => ({
       ...prev,
       deals: [record, ...prev.deals.filter((d) => d.id !== record.id)],
@@ -1691,7 +1767,15 @@ export default function App() {
   };
 
   const handleConvertDealToClient = async (deal: Deal, newClient: Client) => {
-    const clientRecord: Client = { ...newClient, ownerId };
+    const existingCodes = [
+      ...data.clients.map((c) => c.uniqueCode).filter(Boolean),
+      ...data.deals.map((d) => d.uniqueCode).filter(Boolean),
+    ] as string[];
+    const uniqueCode =
+      newClient.uniqueCode && newClient.uniqueCode.trim()
+        ? newClient.uniqueCode.trim().toUpperCase()
+        : generateUniqueRecordCode('CL', existingCodes);
+    const clientRecord: Client = { ...newClient, uniqueCode, ownerId };
     const ok = await persistCloud(async () => {
       await createFirestoreRecord('clients', clientRecord, bumpQuota);
       await updateFirestoreRecord('deals', deal.id, { stage: 'won', probability: 100 }, bumpQuota);
@@ -1873,7 +1957,7 @@ export default function App() {
       automationConfig.autoPromoteQualifiedLead &&
       (patch.status === 'qualified' || patch.status === 'converted')
     ) {
-      const existsInDeals = data.deals.some(
+      const existsInDeals = dealsRef.current.some(
         (d) => d.companyName.trim().toLowerCase() === mergedLead.businessName.trim().toLowerCase(),
       );
       if (!existsInDeals) {
@@ -4610,6 +4694,50 @@ export default function App() {
         />
       ) : (
         <main className="flex-1 px-3 pt-4 pb-24 sm:p-6 lg:p-7 md:pb-10 max-w-[1440px] w-full mx-auto space-y-5">
+          {/* Universal Sticky Back & Breadcrumb Bar across all panels & options */}
+          <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-[#14121E] bg-white px-3.5 py-2.5 shadow-[4px_4px_0_#14121E]">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={goBack}
+                aria-label="Go back to previous screen"
+                className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1.5 text-xs font-extrabold text-[#14121E] hover:brightness-95 transition shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                {navHistory.length > 0
+                  ? `Back to ${APP_META[navHistory[navHistory.length - 1].nav].label}`
+                  : 'Back to Apps'}
+              </button>
+              {isSectionAllowed('home', allowedSections) && (
+                <button
+                  type="button"
+                  onClick={() => navigateTo('home')}
+                  className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#FFFBF4] px-2.5 py-1.5 text-xs font-extrabold text-[#14121E] hover:bg-[#F5F2EB] transition shrink-0"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">All Apps</span>
+                </button>
+              )}
+              <span className="text-xs font-bold text-[#5B586B] truncate">
+                {currentMeta.label}
+                {activeNav === 'crm'
+                  ? ` · ${
+                      crmSubTab === 'sheet'
+                        ? 'Lead Datasheet & Rush Dialer'
+                        : crmSubTab === 'clients'
+                          ? 'Client Directory'
+                          : crmSubTab === 'reminders'
+                            ? 'Follow-Up Reminders'
+                            : 'Sales Pipeline'
+                    }`
+                  : ''}
+              </span>
+            </div>
+            <span className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-[#14121E]/25 bg-[#F5F2EB] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E]">
+              {WORKSPACE_ROLES.find((r) => r.value === activeRole)?.label ?? activeRole}
+            </span>
+          </div>
+
           {authError && (
             <div
               role="alert"
@@ -4740,6 +4868,8 @@ export default function App() {
                   ownerId={ownerId}
                   currency={data.profile.currency}
                   currentUserName={user?.displayName || data.profile.displayName}
+                  isOwner={activeRole === 'owner' && canManageTeam}
+                  onBack={goBack}
                   clients={data.clients}
                   deals={data.deals}
                   leadContacts={data.leadContacts ?? []}
@@ -4756,6 +4886,15 @@ export default function App() {
                   repPool={activeRepPool}
                   onLogCallClick={handleLogCallClick}
                   initialSubTab={crmSubTab}
+                  onSubTabChange={(nextTab) => {
+                    if (nextTab !== crmSubTab) {
+                      setNavHistory((prev) => [
+                        ...prev.slice(-29),
+                        { nav: 'crm', crmSubTab },
+                      ]);
+                      setCrmSubTab(nextTab);
+                    }
+                  }}
                   onCreateClient={handleCreateClient}
                   onUpdateClient={handleUpdateClient}
                   onDeleteClient={handleDeleteClient}
@@ -4926,6 +5065,7 @@ export default function App() {
                   leadContacts={data.leadContacts ?? []}
                   onFetchEmployeePdf={handleFetchEmployeePdf}
                   onOpenAdminPanel={canManageTeam ? () => navigateTo('admin') : undefined}
+                  onBack={goBack}
                   onNotify={(msg) => showToast(msg)}
                   teamMembers={data.teamMembers}
                   leaveRequests={data.leaveRequests}
@@ -5069,6 +5209,7 @@ export default function App() {
                     setAdminSession(null);
                     showToast('Admin Panel session expired. Enter your password to unlock.');
                   }}
+                  onBack={goBack}
                   onReturnHome={() => navigateTo('home')}
                   onNotify={(msg) => showToast(msg)}
                 />

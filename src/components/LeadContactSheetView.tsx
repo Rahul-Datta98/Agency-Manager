@@ -2,24 +2,30 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightCircle,
   BellRing,
+  Building2,
   CalendarClock,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
   FileSpreadsheet,
   Flame,
   LayoutGrid,
+  Lightbulb,
   Mail,
   MessageCircle,
   PhoneCall,
   Plus,
   Search,
+  Sparkles,
   Table2,
   Upload,
   UserPlus,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import type {
@@ -61,6 +67,7 @@ import { Modal } from './Modal';
 
 interface LeadContactSheetViewProps {
   ownerId: string;
+  agencyName?: string;
   currency: CurrencyCode;
   currentUserName: string;
   leadContacts: LeadContact[];
@@ -159,8 +166,110 @@ function SheetCellInput({
   );
 }
 
+const MAX_INLINE_AI_BYTES = 7_200_000;
+
+async function readFileAsBase64Payload(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Could not read file payload.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function mergeLocalAndAiLeads(
+  localLeads: LeadContact[],
+  aiItems: Array<Record<string, unknown>>,
+  ownerId: string,
+  defaultSource: LeadContactSource,
+  defaultGeneratedBy: string,
+): LeadContact[] {
+  const aiLeads = aiItems
+    .slice(0, LEAD_SHEET_MAX_IMPORT_ROWS)
+    .map((item) =>
+      sanitizeLeadContact(
+        {
+          businessName: String(item.businessName ?? ''),
+          contactPerson: String(item.contactPerson ?? ''),
+          phone: String(item.phone ?? ''),
+          email: String(item.email ?? ''),
+          area: String(item.area ?? ''),
+          category: String(item.category ?? ''),
+          source: normalizeLeadSourceSafe(item.source, defaultSource),
+          generatedBy: defaultGeneratedBy,
+          status: 'new',
+          estimatedValue: Number(item.estimatedValue) || 0,
+          website: String(item.website ?? ''),
+          companyAbout: String(item.companyAbout ?? ''),
+          pitchAngle: String(item.pitchAngle ?? ''),
+          notes: String(item.notes ?? ''),
+        },
+        ownerId,
+      ),
+    )
+    .filter((l) => Boolean(l.businessName));
+
+  if (localLeads.length === 0) return aiLeads;
+  if (aiLeads.length === 0) return localLeads;
+
+  const digitsOf = (p: string) => p.replace(/[^0-9]/g, '').slice(-10);
+  const nameKey = (n: string) => n.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  const merged = localLeads.map((l) => ({ ...l }));
+  for (const ai of aiLeads) {
+    const aiDigits = digitsOf(ai.phone);
+    const aiEmail = ai.email.trim().toLowerCase();
+    const aiName = nameKey(ai.businessName);
+    const idx = merged.findIndex((loc) => {
+      const locDigits = digitsOf(loc.phone);
+      if (aiDigits.length >= 8 && locDigits.length >= 8 && aiDigits === locDigits) return true;
+      if (aiEmail && loc.email.trim().toLowerCase() === aiEmail) return true;
+      return Boolean(aiName && nameKey(loc.businessName) === aiName);
+    });
+    if (idx >= 0) {
+      const cur = merged[idx];
+      merged[idx] = {
+        ...cur,
+        contactPerson: cur.contactPerson || ai.contactPerson,
+        phone: cur.phone || ai.phone,
+        email: cur.email || ai.email,
+        area: cur.area || ai.area,
+        category: cur.category || ai.category,
+        website: cur.website || ai.website,
+        companyAbout: ai.companyAbout || cur.companyAbout,
+        pitchAngle: ai.pitchAngle || cur.pitchAngle,
+        estimatedValue: cur.estimatedValue > 0 ? cur.estimatedValue : ai.estimatedValue,
+        notes: cur.notes || ai.notes,
+      };
+    } else if (merged.length < LEAD_SHEET_MAX_IMPORT_ROWS) {
+      merged.push(ai);
+    }
+  }
+  return merged;
+}
+
+function normalizeLeadSourceSafe(raw: unknown, fallback: LeadContactSource): LeadContactSource {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!s) return fallback;
+  const match = LEAD_CONTACT_SOURCES.find((src) => src.toLowerCase() === s);
+  if (match && match !== 'Area Lead Search') return match;
+  if (s.includes('whatsapp')) return 'WhatsApp';
+  if (s.includes('instagram') || s.includes('dm')) return 'Instagram / DM';
+  if (s.includes('google') || s.includes('meta') || s.includes('facebook') || s.includes('ads'))
+    return 'Meta / Google Ads';
+  if (s.includes('linkedin') || s.includes('cold')) return 'Cold Call';
+  if (s.includes('refer') || s.includes('partner')) return 'Referral / Partner';
+  if (s.includes('web')) return 'Website Form';
+  return fallback;
+}
+
 export function LeadContactSheetView({
   ownerId,
+  agencyName = 'Desi Muchads',
   currency,
   currentUserName,
   leadContacts,
@@ -178,6 +287,8 @@ export function LeadContactSheetView({
 }: LeadContactSheetViewProps) {
   const todayIso = useMemo(() => formatIsoDateLocal(new Date()), []);
   const [viewMode, setViewMode] = useState<'sheet' | 'cards'>('sheet');
+  const [rushHourOpen, setRushHourOpen] = useState(false);
+  const [rushHourIndex, setRushHourIndex] = useState(0);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | LeadContactStatus>('all');
   const [sourceFilter, setSourceFilter] = useState<'all' | LeadContactSource>('all');
@@ -207,6 +318,8 @@ export function LeadContactSheetView({
   const [docImportState, setDocImportState] = useState<{
     fileName: string;
     formatLabel: string;
+    aiSummary?: string;
+    aiUsed?: boolean;
     warning?: string;
     truncatedCount: number;
     leads: LeadContact[];
@@ -256,6 +369,8 @@ export function LeadContactSheetView({
         lead.area.toLowerCase().includes(q) ||
         lead.category.toLowerCase().includes(q) ||
         lead.generatedBy.toLowerCase().includes(q) ||
+        (lead.companyAbout ?? '').toLowerCase().includes(q) ||
+        (lead.pitchAngle ?? '').toLowerCase().includes(q) ||
         lead.notes.toLowerCase().includes(q) ||
         phoneDigitsMatch
       );
@@ -267,6 +382,16 @@ export function LeadContactSheetView({
     }
     return matched;
   }, [leadContacts, search, statusFilter, sourceFilter, generatorFilter, scoringEnabled, sortByScore]);
+
+  useEffect(() => {
+    if (filteredLeads.length === 0) {
+      setRushHourIndex(0);
+    } else if (rushHourIndex >= filteredLeads.length) {
+      setRushHourIndex(filteredLeads.length - 1);
+    }
+  }, [filteredLeads.length, rushHourIndex]);
+
+  const rushLead = filteredLeads[rushHourIndex] ?? null;
 
   const parsedImport = useMemo(() => {
     if (docImportState) {
@@ -355,22 +480,93 @@ export function LeadContactSheetView({
         defaultGeneratedBy: importDefaultGenerator,
         maxRows: LEAD_SHEET_MAX_IMPORT_ROWS,
       });
+
+      let finalLeads = result.leads;
+      let finalLabel = result.formatLabel;
+      let finalWarning = result.warning;
+      let aiSummary: string | undefined;
+      let aiUsed = false;
+
+      const isPdfOrImage = result.formatKind === 'pdf' || result.formatKind === 'image';
+      const missingPitchOrAbout =
+        finalLeads.length === 0 ||
+        finalLeads.some((l) => !l.companyAbout?.trim() || !l.pitchAngle?.trim() || !l.phone?.trim());
+
+      if (isPdfOrImage || missingPitchOrAbout || Boolean(result.rawFullText)) {
+        try {
+          const canSendBinary = isPdfOrImage && file.size > 0 && file.size <= MAX_INLINE_AI_BYTES;
+          const fileBase64 = canSendBinary ? await readFileAsBase64Payload(file) : undefined;
+          const textContent = (result.rawFullText || result.rawPreviewText || '').trim();
+          const lowerName = (file.name || '').toLowerCase();
+          const effectiveMime =
+            file.type ||
+            (lowerName.endsWith('.pdf')
+              ? 'application/pdf'
+              : lowerName.endsWith('.png')
+                ? 'image/png'
+                : lowerName.endsWith('.webp')
+                  ? 'image/webp'
+                  : lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')
+                    ? 'image/jpeg'
+                    : 'text/plain');
+
+          if (fileBase64 || textContent) {
+            const resp = await fetch('/api/leads/analyze', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                fileName: file.name,
+                mimeType: effectiveMime,
+                fileBase64,
+                textContent,
+                agencyName,
+                defaultSource: importDefaultSource,
+              }),
+            });
+            const payload = (await resp.json().catch(() => ({}))) as {
+              leads?: Array<Record<string, unknown>>;
+              documentSummary?: string;
+              error?: string;
+            };
+            if (resp.ok && Array.isArray(payload.leads) && payload.leads.length > 0) {
+              finalLeads = mergeLocalAndAiLeads(
+                finalLeads,
+                payload.leads,
+                ownerId,
+                importDefaultSource,
+                importDefaultGenerator,
+              );
+              aiUsed = true;
+              aiSummary = payload.documentSummary;
+              finalLabel = `${result.formatLabel} · Deep AI Extracted`;
+              finalWarning = undefined;
+            } else if (!resp.ok && finalLeads.length === 0 && payload.error) {
+              finalWarning = payload.error;
+            }
+          }
+        } catch {
+          // Graceful fallback to local parser results
+        }
+      }
+
       setDocImportState({
         fileName: file.name,
-        formatLabel: result.formatLabel,
-        warning: result.warning,
+        formatLabel: finalLabel,
+        aiSummary,
+        aiUsed,
+        warning: finalWarning,
         truncatedCount: result.truncatedCount,
-        leads: result.leads,
+        leads: finalLeads,
       });
       setImportText(result.rawPreviewText);
       setImportOpen(true);
-      if (result.leads.length > 0) {
+      if (finalLeads.length > 0) {
         onNotify?.(
-          `Extracted ${result.leads.length} lead${result.leads.length === 1 ? '' : 's'} from "${file.name}" (${result.formatLabel}). Review and click Import.`,
+          `Extracted ${finalLeads.length} lead${finalLeads.length === 1 ? '' : 's'} from "${file.name}" (${finalLabel}). Review and click Import.`,
         );
       } else {
         onNotify?.(
-          result.warning ||
+          finalWarning ||
             `Opened "${file.name}" — review or paste lead rows below to import.`,
         );
       }
@@ -491,11 +687,13 @@ export function LeadContactSheetView({
       generatedBy: 100,
       followUpDate: 20,
       website: 300,
+      companyAbout: 600,
+      pitchAngle: 600,
       notes: 1000,
     };
     const nextStr = sanitizeText(rawValue, maxMap[field] ?? 140);
     if (field === 'businessName' && !nextStr) return;
-    if (nextStr === lead[field]) return;
+    if (nextStr === (lead[field] ?? '')) return;
     void onUpdateLeadContact(lead.id, { [field]: nextStr } as Partial<LeadContact>);
   };
 
@@ -649,13 +847,28 @@ export function LeadContactSheetView({
 
             <button
               type="button"
+              onClick={() => setRushHourOpen((prev) => !prev)}
+              aria-pressed={rushHourOpen}
+              title="Open 1-lead-at-a-time high-speed Rush-Hour Dialer with Company Info & Pitch script"
+              className={`inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] px-3.5 py-2 text-xs font-extrabold transition ${
+                rushHourOpen
+                  ? 'bg-[#D7FF40] text-[#14121E] shadow-[3px_3px_0_#14121E]'
+                  : 'bg-[#14121E] text-[#D7FF40] hover:brightness-110'
+              }`}
+            >
+              <Zap className="w-3.5 h-3.5" />
+              {rushHourOpen ? 'Close Rush Dialer' : 'Rush-Hour Dialer'}
+            </button>
+
+            <button
+              type="button"
               disabled={docParsing}
               onClick={() => universalUploadInputRef.current?.click()}
-              title="Upload CSV, PDF, XLSX, XLS, ODS, DOCX, DOC, JSON, VCF, HTML, XML, RTF, TXT, or any document"
+              title="Upload PDF, CSV, XLSX, XLS, ODS, DOCX, DOC, JSON, VCF, Images, HTML, or any document — full AI + local extraction"
               className="studio-btn-primary px-4 py-2 text-xs disabled:opacity-60"
             >
               <Upload className="w-3.5 h-3.5" />
-              {docParsing ? 'Reading Document...' : 'Upload Leads'}
+              {docParsing ? 'Analyzing All Leads...' : 'Upload Leads'}
             </button>
 
             <button
@@ -751,6 +964,221 @@ export function LeadContactSheetView({
           </div>
         </div>
       </div>
+
+      {/* ⚡ Rush-Hour Dialer Cockpit (High-Speed 1-Lead-at-a-Time Focus Card) */}
+      {rushHourOpen && rushLead && (
+        <section
+          aria-label="Rush-Hour Dialer Focus Mode"
+          className="rounded-2xl border-2 border-[#14121E] bg-[#14121E] text-white p-4 sm:p-5 shadow-[6px_6px_0_#D7FF40] space-y-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-lg bg-[#D7FF40] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E]">
+                <Zap className="w-3.5 h-3.5" />
+                RUSH-HOUR DIALER · LEAD {rushHourIndex + 1} / {filteredLeads.length}
+              </span>
+              {rushLead.area && (
+                <span className="rounded-lg border border-white/25 bg-white/10 px-2.5 py-1 text-xs font-bold text-white">
+                  Area: {rushLead.area}
+                </span>
+              )}
+              {rushLead.category && (
+                <span className="rounded-lg border border-white/25 bg-white/10 px-2.5 py-1 text-xs font-bold text-[#D7FF40]">
+                  {rushLead.category}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={rushHourIndex <= 0}
+                onClick={() => setRushHourIndex((i) => Math.max(0, i - 1))}
+                className="inline-flex items-center gap-1 rounded-xl border border-white/30 bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-white/20 disabled:opacity-40"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                Prev
+              </button>
+              <button
+                type="button"
+                disabled={rushHourIndex >= filteredLeads.length - 1}
+                onClick={() =>
+                  setRushHourIndex((i) => Math.min(filteredLeads.length - 1, i + 1))
+                }
+                className="inline-flex items-center gap-1 rounded-xl border border-[#D7FF40] bg-[#D7FF40] px-3 py-1.5 text-xs font-extrabold text-[#14121E] hover:brightness-95 disabled:opacity-40"
+              >
+                Next Lead
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
+            <div className="lg:col-span-5 space-y-2">
+              <h3 className="font-display text-xl sm:text-2xl font-extrabold text-white leading-tight">
+                {rushLead.businessName}
+              </h3>
+              <p className="text-xs text-white/75">
+                {rushLead.contactPerson ? `Contact: ${rushLead.contactPerson}` : 'Primary Contact: Not listed'}
+                {rushLead.email ? ` · ${rushLead.email}` : ''}
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {buildSafeTelHref(rushLead.phone) ? (
+                  <a
+                    href={buildSafeTelHref(rushLead.phone)!}
+                    onClick={() => handleDialClick(rushLead)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white bg-[#16A34A] px-4 py-2 text-xs font-extrabold text-white hover:brightness-110 transition"
+                  >
+                    <PhoneCall className="w-4 h-4" />
+                    Call {rushLead.phone}
+                  </a>
+                ) : (
+                  <span className="rounded-xl border border-white/25 bg-white/10 px-3 py-2 text-xs text-white/60">
+                    No phone saved
+                  </span>
+                )}
+                {normalizeLeadWhatsappDigits(rushLead.phone) && (
+                  <a
+                    href={`https://wa.me/${normalizeLeadWhatsappDigits(rushLead.phone)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/30 bg-[#22C55E] px-3 py-2 text-xs font-extrabold text-white hover:brightness-95"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    WhatsApp
+                  </a>
+                )}
+                {rushLead.email && (
+                  <a
+                    href={`mailto:${rushLead.email}`}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/30 bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/20"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    Email
+                  </a>
+                )}
+                {rushLead.phone && (
+                  <button
+                    type="button"
+                    onClick={() => handleCopyPhone(rushLead)}
+                    className="inline-flex items-center gap-1 rounded-xl border border-white/30 bg-white/10 px-2.5 py-2 text-xs font-bold text-white hover:bg-white/20"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="rounded-xl border border-white/20 bg-white/10 p-3 space-y-1">
+                <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[#D7FF40]">
+                  <Building2 className="w-3.5 h-3.5" />
+                  About the Company / Brand
+                </div>
+                <p className="text-xs text-white/90 leading-relaxed">
+                  {rushLead.companyAbout || rushLead.notes || 'No brand details added yet — click cell M in the sheet to add.'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#D7FF40]/60 bg-[#D7FF40]/15 p-3 space-y-1">
+                <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[#D7FF40]">
+                  <Lightbulb className="w-3.5 h-3.5" />
+                  What to Pitch
+                </div>
+                <p className="text-xs font-semibold text-white leading-relaxed">
+                  {rushLead.pitchAngle || 'Pitch custom Reels/UGC production, Meta/Google performance ads & local footfall growth.'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* 1-Tap Outcome Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/15">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-bold text-white/70 mr-1">1-Tap Outcome:</span>
+              {(
+                [
+                  { id: 'contacted', label: 'Contacted' },
+                  { id: 'follow_up', label: 'Needs Follow-Up' },
+                  { id: 'qualified', label: 'Qualified Hot' },
+                  { id: 'not_interested', label: 'Not Interested' },
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => {
+                    void onUpdateLeadContact(rushLead.id, { status: st.id });
+                    if (rushHourIndex < filteredLeads.length - 1) {
+                      setRushHourIndex((i) => Math.min(filteredLeads.length - 1, i + 1));
+                    }
+                  }}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-extrabold transition ${
+                    rushLead.status === st.id
+                      ? 'border-[#D7FF40] bg-[#D7FF40] text-[#14121E]'
+                      : 'border-white/30 bg-white/10 text-white hover:bg-white/20'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onScheduleFollowUp && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onScheduleFollowUp({
+                      leadId: rushLead.id,
+                      businessName: rushLead.businessName,
+                      contactName: rushLead.contactPerson,
+                      phone: rushLead.phone,
+                      clientRemarks: rushLead.pitchAngle || rushLead.notes,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#14121E] bg-[#FEF08A] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E]"
+                >
+                  <BellRing className="w-3 h-3" />
+                  Schedule Reminder
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={rushLead.status === 'converted' || promotingId === rushLead.id}
+                onClick={() => void handlePromoteToPipeline(rushLead)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#14121E] bg-[#0D9488] px-2.5 py-1 text-[11px] font-extrabold text-white disabled:opacity-50"
+              >
+                <ArrowRightCircle className="w-3 h-3" />
+                {rushLead.status === 'converted' ? 'In Pipeline' : 'Send to Pipeline'}
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+      {rushHourOpen && !rushLead && (
+        <section
+          aria-label="Rush-Hour Dialer Empty State"
+          className="rounded-2xl border-2 border-[#14121E] bg-[#14121E] text-white p-4 shadow-[5px_5px_0_#D7FF40] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div>
+            <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#D7FF40] px-2 py-0.5 text-[11px] font-extrabold text-[#14121E]">
+              <Zap className="w-3.5 h-3.5" />
+              RUSH-HOUR DIALER READY
+            </div>
+            <p className="text-xs text-white/85 mt-1.5">
+              Upload any PDF/CSV/Excel lead document or add a lead row below to start 1-tap calling with Brand Summary &amp; Pitch Angle side by side.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => universalUploadInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#D7FF40] bg-[#D7FF40] px-3.5 py-2 text-xs font-extrabold text-[#14121E] hover:brightness-95 shrink-0"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Upload Leads Now
+          </button>
+        </section>
+      )}
 
       {/* Category 2 Automation: Post-Call Summary Prompt Banner */}
       {lastCalledLead && (
@@ -971,7 +1399,7 @@ export function LeadContactSheetView({
       ) : viewMode === 'sheet' ? (
         <div className="studio-card overflow-hidden">
           <div className="overflow-x-auto max-w-full">
-            <table className="w-full min-w-[1380px] border-collapse text-left">
+            <table className="w-full min-w-[1780px] border-collapse text-left">
               <thead>
                 {/* Spreadsheet Column Letter Row */}
                 <tr className="bg-[#F5F2EB] border-b border-[#14121E]/20 text-[10px] font-mono font-bold text-[#58546B] text-center select-none">
@@ -992,6 +1420,8 @@ export function LeadContactSheetView({
                   <th className="py-1 border-r border-[#14121E]/15">J</th>
                   <th className="py-1 border-r border-[#14121E]/15">K</th>
                   <th className="py-1 border-r border-[#14121E]/15">L</th>
+                  <th className="py-1 border-r border-[#14121E]/15">M</th>
+                  <th className="py-1 border-r border-[#14121E]/15">N</th>
                   <th className="py-1">Actions</th>
                 </tr>
                 {/* Column Header Titles */}
@@ -1032,7 +1462,13 @@ export function LeadContactSheetView({
                   <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[140px]">
                     Website / Social
                   </th>
-                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[200px]">
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[220px]">
+                    About Brand / Company
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[220px]">
+                    What to Pitch
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[180px]">
                     Notes
                   </th>
                   <th className="py-2 px-2.5 text-center min-w-[110px]">
@@ -1303,7 +1739,30 @@ export function LeadContactSheetView({
                         </div>
                       </td>
 
-                      {/* L: Notes */}
+                      {/* L: About Company / Brand */}
+                      <td className="border-r border-[#14121E]/15 p-0">
+                        <SheetCellInput
+                          value={lead.companyAbout ?? ''}
+                          maxLength={600}
+                          placeholder="What the brand does..."
+                          ariaLabel={`About brand for ${lead.businessName}`}
+                          onCommit={(val) => commitField(lead, 'companyAbout', val)}
+                        />
+                      </td>
+
+                      {/* M: What to Pitch */}
+                      <td className="border-r border-[#14121E]/15 p-0 bg-[#FEFCE8]/40">
+                        <SheetCellInput
+                          value={lead.pitchAngle ?? ''}
+                          maxLength={600}
+                          placeholder="Pitch angle / offer..."
+                          ariaLabel={`What to pitch ${lead.businessName}`}
+                          onCommit={(val) => commitField(lead, 'pitchAngle', val)}
+                          className="font-semibold text-[#6D28D9]"
+                        />
+                      </td>
+
+                      {/* N: Notes */}
                       <td className="border-r border-[#14121E]/15 p-0">
                         <SheetCellInput
                           value={lead.notes}
@@ -1501,10 +1960,28 @@ export function LeadContactSheetView({
                     </div>
                   )}
 
-                  {lead.notes && (
-                    <p className="text-xs text-[#58546B] leading-relaxed">
-                      {lead.notes}
-                    </p>
+                  {(lead.companyAbout || lead.pitchAngle || lead.notes) && (
+                    <div className="space-y-1.5 text-xs">
+                      {lead.companyAbout && (
+                        <div className="rounded-lg border border-[#14121E]/15 bg-[#F5F2EB] px-2.5 py-1.5 text-[#14121E]">
+                          <span className="font-extrabold uppercase text-[10px] text-[#58546B] block">
+                            About Brand
+                          </span>
+                          {lead.companyAbout}
+                        </div>
+                      )}
+                      {lead.pitchAngle && (
+                        <div className="rounded-lg border border-[#7C3AED]/30 bg-[#EDE9FE]/60 px-2.5 py-1.5 text-[#14121E]">
+                          <span className="font-extrabold uppercase text-[10px] text-[#6D28D9] block">
+                            What to Pitch
+                          </span>
+                          {lead.pitchAngle}
+                        </div>
+                      )}
+                      {lead.notes && (
+                        <p className="text-[#58546B] leading-relaxed">{lead.notes}</p>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -1651,7 +2128,10 @@ export function LeadContactSheetView({
           {parsedImport && (
             <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[#14121E]">
-                <span>
+                <span className="inline-flex items-center gap-1.5">
+                  {docImportState?.aiUsed && (
+                    <Sparkles className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  )}
                   Source:{' '}
                   <span className="font-mono text-[#0D9488]">{parsedImport.sourceLabel}</span>
                 </span>
@@ -1673,6 +2153,12 @@ export function LeadContactSheetView({
                 </div>
               </div>
 
+              {docImportState?.aiSummary && (
+                <p className="rounded-lg border border-[#7C3AED]/30 bg-[#EDE9FE]/70 px-2.5 py-1.5 text-[11px] font-bold text-[#4C1D95]">
+                  Document Analysis: {docImportState.aiSummary}
+                </p>
+              )}
+
               {parsedImport.warning && (
                 <p className="rounded-lg border border-[#D97706] bg-[#FEF3C7] px-2.5 py-1.5 text-[11px] font-bold text-[#92400E]">
                   {parsedImport.warning}
@@ -1685,33 +2171,46 @@ export function LeadContactSheetView({
                     <thead>
                       <tr className="bg-[var(--studio-soft)] border-b border-[#14121E]/20 font-extrabold text-[#14121E]">
                         <th className="py-1.5 px-2">Business</th>
-                        <th className="py-1.5 px-2">Contact</th>
                         <th className="py-1.5 px-2">Phone</th>
-                        <th className="py-1.5 px-2">Assigned / Generated By</th>
+                        <th className="py-1.5 px-2">Email</th>
                         <th className="py-1.5 px-2">Area</th>
+                        <th className="py-1.5 px-2">About &amp; Pitch</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#14121E]/10">
-                      {(automatedImportPreview?.uniqueLeads ?? []).slice(0, 6).map((row) => (
+                      {(automatedImportPreview?.uniqueLeads ?? []).slice(0, 8).map((row) => (
                         <tr key={row.id}>
                           <td className="py-1.5 px-2 font-bold text-[#14121E]">
                             {row.businessName}
-                          </td>
-                          <td className="py-1.5 px-2 text-[#58546B]">
-                            {row.contactPerson || '—'}
+                            {row.contactPerson && (
+                              <span className="block text-[10px] font-medium text-[#58546B]">
+                                {row.contactPerson}
+                              </span>
+                            )}
                           </td>
                           <td className="py-1.5 px-2 font-mono">{row.phone || '—'}</td>
-                          <td className="py-1.5 px-2 text-[#6D28D9] font-semibold">
-                            {row.generatedBy || '—'}
-                          </td>
+                          <td className="py-1.5 px-2 font-mono">{row.email || '—'}</td>
                           <td className="py-1.5 px-2 text-[#58546B]">{row.area || '—'}</td>
+                          <td className="py-1.5 px-2 text-[#58546B] max-w-[260px]">
+                            {row.companyAbout && (
+                              <span className="block truncate" title={row.companyAbout}>
+                                {row.companyAbout}
+                              </span>
+                            )}
+                            {row.pitchAngle && (
+                              <span className="block truncate font-semibold text-[#6D28D9]" title={row.pitchAngle}>
+                                Pitch: {row.pitchAngle}
+                              </span>
+                            )}
+                            {!row.companyAbout && !row.pitchAngle && '—'}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
-                  {(automatedImportPreview?.uniqueLeads.length ?? 0) > 6 && (
+                  {(automatedImportPreview?.uniqueLeads.length ?? 0) > 8 && (
                     <p className="px-2 py-1 text-[10px] font-bold text-[#58546B] bg-[#FAF8F2]">
-                      + {(automatedImportPreview?.uniqueLeads.length ?? 0) - 6} more unique rows ready to import
+                      + {(automatedImportPreview?.uniqueLeads.length ?? 0) - 8} more unique rows ready to import
                     </p>
                   )}
                 </div>

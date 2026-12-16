@@ -379,8 +379,8 @@ export function LoginView({
                     : 'text-[#14121E] hover:bg-white'
                 }`}
               >
-                <Unlock className="w-3.5 h-3.5" />
-                Admin (Unlocked)
+                <Lock className="w-3.5 h-3.5" />
+                Admin Login
               </button>
             </div>
 
@@ -585,148 +585,127 @@ export function LoginView({
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="rounded-xl border-2 border-[#14121E] bg-[#ECFDF5] p-4 space-y-2">
+                <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-3.5 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 font-display text-xs font-extrabold text-[#14121E] uppercase tracking-wider">
-                      <Unlock className="w-4 h-4 text-[#0F766E]" />
-                      Admin Access Unlocked
+                      <Lock className="w-3.5 h-3.5 text-[#6D28D9]" />
+                      Admin Panel Password Gate
                     </span>
-                    <span className="text-[11px] font-extrabold text-[#0F766E]">
-                      No Password Needed
+                    <span className="rounded border border-[#14121E] bg-[#D7FF40] px-2 py-0.5 font-mono text-[10px] font-extrabold text-[#14121E]">
+                      ID: {authStatus?.adminUsername || 'admin_muchads'}
                     </span>
                   </div>
                   <p className="text-xs text-[#5B586B] leading-relaxed">
-                    Admin ID <span className="font-mono font-bold text-[#14121E]">{authStatus?.adminUsername || 'admin_muchads'}</span> is
-                    temporarily unlocked for direct access. Open the Admin Panel or full Desi Muchads workspace immediately below.
+                    {authStatus?.needsSetup
+                      ? 'Set your Admin Panel password below (min 8 chars) to lock and enter the Admin Panel.'
+                      : authStatus?.configuredViaEnv
+                        ? 'Enter your Admin ID and server Admin password (managed via Settings → Secrets).'
+                        : 'Sign in with your Admin ID and password to unlock Admin Panel & security audit logs.'}
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <form onSubmit={handleAdminSubmit} className="space-y-3" noValidate>
+                  {adminError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border-2 border-[#E11D48] bg-[#FFE4E6] p-3 text-xs font-bold text-[#9F1239] flex items-start gap-2"
+                    >
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <p>{adminError}</p>
+                        {lockoutSeconds > 0 && (
+                          <p className="font-mono mt-1">
+                            Retry available in {Math.floor(lockoutSeconds / 60)}m{' '}
+                            {lockoutSeconds % 60}s
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label htmlFor="admin-id" className="block text-xs font-bold text-[#14121E] mb-1">
+                      Admin ID
+                    </label>
+                    <input
+                      id="admin-id"
+                      type="text"
+                      autoComplete="username"
+                      value={adminUsername}
+                      onChange={(e) => setAdminUsername(e.target.value)}
+                      placeholder={authStatus?.adminUsername || 'admin_muchads'}
+                      className="studio-input font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="admin-pass" className="block text-xs font-bold text-[#14121E] mb-1">
+                      {authStatus?.needsSetup ? 'Set Admin Password (min 8 chars)' : 'Admin Password'}
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="admin-pass"
+                        type={showAdminPassword ? 'text' : 'password'}
+                        autoComplete={authStatus?.needsSetup ? 'new-password' : 'current-password'}
+                        value={adminPassword}
+                        onChange={(e) => setAdminPassword(e.target.value)}
+                        placeholder="Enter admin password"
+                        className="studio-input pr-11"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAdminPassword((v) => !v)}
+                        aria-label={showAdminPassword ? 'Hide admin password' : 'Show admin password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#5B586B] hover:text-[#14121E]"
+                      >
+                        {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {authStatus?.needsSetup && (
+                    <div>
+                      <label
+                        htmlFor="admin-pass-confirm"
+                        className="block text-xs font-bold text-[#14121E] mb-1"
+                      >
+                        Confirm Admin Password
+                      </label>
+                      <input
+                        id="admin-pass-confirm"
+                        type={showAdminPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={adminConfirmPassword}
+                        onChange={(e) => setAdminConfirmPassword(e.target.value)}
+                        placeholder="Re-enter admin password"
+                        className="studio-input"
+                      />
+                    </div>
+                  )}
+
                   <button
-                    type="button"
-                    onClick={() => onEnterUnlockedAdmin('admin')}
-                    className="studio-btn-primary w-full justify-center py-3 text-xs sm:text-sm"
+                    type="submit"
+                    disabled={adminLoading || lockoutSeconds > 0}
+                    className="studio-btn-primary w-full justify-center py-3 text-xs sm:text-sm disabled:opacity-60"
                   >
-                    <Unlock className="w-4 h-4" />
-                    Open Admin Panel
+                    <KeyRound className="w-4 h-4" />
+                    {adminLoading
+                      ? 'Verifying...'
+                      : authStatus?.needsSetup
+                        ? 'Set Admin Password & Enter'
+                        : 'Unlock Admin Panel'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onEnterUnlockedAdmin('home')}
-                    className="studio-btn-pop w-full justify-center py-3 text-xs sm:text-sm"
-                  >
-                    <ArrowRight className="w-4 h-4" />
-                    Open Full Workspace
-                  </button>
-                </div>
+                </form>
 
                 <div className="pt-2 border-t border-[#14121E]/15">
                   <button
                     type="button"
-                    onClick={() => setShowPasswordVault((v) => !v)}
-                    className="w-full flex items-center justify-between text-xs font-bold text-[#5B586B] hover:text-[#14121E] py-1"
+                    onClick={() => onEnterUnlockedAdmin('home')}
+                    className="studio-btn-outline w-full justify-center py-2.5 text-xs"
                   >
-                    <span className="inline-flex items-center gap-1.5">
-                      <KeyRound className="w-3.5 h-3.5" />
-                      Optional: Sign in with Server Admin Password (Audit Logs)
-                    </span>
-                    <span>{showPasswordVault ? 'Hide' : 'Show'}</span>
+                    <Unlock className="w-3.5 h-3.5" />
+                    Open Local CRM Workspace (Admin stays password-protected)
                   </button>
-
-                  {showPasswordVault && (
-                    <form onSubmit={handleAdminSubmit} className="space-y-3 mt-3" noValidate>
-                      {adminError && (
-                        <div
-                          role="alert"
-                          className="rounded-xl border-2 border-[#E11D48] bg-[#FFE4E6] p-3 text-xs font-bold text-[#9F1239] flex items-start gap-2"
-                        >
-                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                          <div>
-                            <p>{adminError}</p>
-                            {lockoutSeconds > 0 && (
-                              <p className="font-mono mt-1">
-                                Retry available in {Math.floor(lockoutSeconds / 60)}m{' '}
-                                {lockoutSeconds % 60}s
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      )}
-
-                      <div>
-                        <label htmlFor="admin-id" className="block text-xs font-bold text-[#14121E] mb-1">
-                          Admin ID
-                        </label>
-                        <input
-                          id="admin-id"
-                          type="text"
-                          autoComplete="username"
-                          value={adminUsername}
-                          onChange={(e) => setAdminUsername(e.target.value)}
-                          placeholder="admin_muchads"
-                          className="studio-input font-mono"
-                        />
-                      </div>
-
-                      <div>
-                        <label htmlFor="admin-pass" className="block text-xs font-bold text-[#14121E] mb-1">
-                          {authStatus?.needsSetup ? 'Set Admin Password (min 8 chars)' : 'Admin Password'}
-                        </label>
-                        <div className="relative">
-                          <input
-                            id="admin-pass"
-                            type={showAdminPassword ? 'text' : 'password'}
-                            autoComplete={authStatus?.needsSetup ? 'new-password' : 'current-password'}
-                            value={adminPassword}
-                            onChange={(e) => setAdminPassword(e.target.value)}
-                            placeholder="Enter admin password"
-                            className="studio-input pr-11"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowAdminPassword((v) => !v)}
-                            aria-label={showAdminPassword ? 'Hide admin password' : 'Show admin password'}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#5B586B] hover:text-[#14121E]"
-                          >
-                            {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          </button>
-                        </div>
-                      </div>
-
-                      {authStatus?.needsSetup && (
-                        <div>
-                          <label
-                            htmlFor="admin-pass-confirm"
-                            className="block text-xs font-bold text-[#14121E] mb-1"
-                          >
-                            Confirm Admin Password
-                          </label>
-                          <input
-                            id="admin-pass-confirm"
-                            type={showAdminPassword ? 'text' : 'password'}
-                            autoComplete="new-password"
-                            value={adminConfirmPassword}
-                            onChange={(e) => setAdminConfirmPassword(e.target.value)}
-                            placeholder="Re-enter admin password"
-                            className="studio-input"
-                          />
-                        </div>
-                      )}
-
-                      <button
-                        type="submit"
-                        disabled={adminLoading || lockoutSeconds > 0}
-                        className="studio-btn-outline w-full justify-center py-2.5 text-xs disabled:opacity-60"
-                      >
-                        <Lock className="w-3.5 h-3.5" />
-                        {adminLoading
-                          ? 'Verifying...'
-                          : authStatus?.needsSetup
-                            ? 'Initialize & Verify Vault'
-                            : 'Verify Server Admin Session'}
-                      </button>
-                    </form>
-                  )}
                 </div>
               </div>
             )}

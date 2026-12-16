@@ -286,21 +286,35 @@ export function AdminPasswordGate({
               )}
 
               <div>
-                <label
-                  htmlFor="admin-gate-username"
-                  className="block text-[11px] font-extrabold uppercase tracking-wider text-[#14121E] mb-1.5"
-                >
-                  Admin ID
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="admin-gate-username"
+                    className="block text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]"
+                  >
+                    Admin ID
+                  </label>
+                  {authStatus?.adminUsername && (
+                    <span className="rounded border border-[#14121E] bg-[#D7FF40] px-2 py-0.5 font-mono text-[10px] font-extrabold text-[#14121E]">
+                      Active ID: {authStatus.adminUsername}
+                    </span>
+                  )}
+                </div>
                 <input
                   id="admin-gate-username"
                   type="text"
                   autoComplete="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  className="w-full rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] px-3.5 py-2.5 text-sm font-bold text-[#14121E] focus:outline-none focus:ring-2 focus:ring-[#6D28D9]"
+                  className="w-full rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] px-3.5 py-2.5 text-sm font-bold font-mono text-[#14121E] focus:outline-none focus:ring-2 focus:ring-[#6D28D9]"
                   required
                 />
+                {authStatus?.configuredViaEnv && (
+                  <p className="mt-1 text-[11px] text-[#5B586B]">
+                    Using <code className="font-mono font-bold">ADMIN_USERNAME</code> &amp;{' '}
+                    <code className="font-mono font-bold">ADMIN_PASSWORD</code> from{' '}
+                    <strong>Settings → Secrets</strong>.
+                  </p>
+                )}
               </div>
 
               <div>

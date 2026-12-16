@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   BarChart3,
   BellRing,
   FileSpreadsheet,
   GripVertical,
   Kanban,
+  KeyRound,
   List,
   MessageSquare,
   Pencil,
@@ -54,13 +56,20 @@ import {
 import { LeadContactSheetView } from './LeadContactSheetView';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { ClientDetailPanel } from './ClientDetailPanel';
+import { OwnerUniqueIdLookupModal } from './OwnerUniqueIdLookupModal';
 import type { AutomationConfig } from '../utils/automationEngine';
+import {
+  generateUniqueRecordCode,
+  getEffectiveUniqueCode,
+} from '../utils/uniqueIdLookup';
 
 interface CrmPipelineViewProps {
   ownerId: string;
   agencyName?: string;
   currency: CurrencyCode;
   currentUserName?: string;
+  isOwner?: boolean;
+  onBack?: () => void;
   automationConfig?: AutomationConfig;
   repPool?: string[];
   onLogCallClick?: (targetName: string) => void;
@@ -101,6 +110,7 @@ interface CrmPipelineViewProps {
   onOpenChatter?: (ctx: ChatterRecordContext) => void;
   onNotify?: (msg: string) => void;
   initialSubTab?: 'pipeline' | 'clients' | 'sheet' | 'reminders';
+  onSubTabChange?: (tab: 'pipeline' | 'clients' | 'sheet' | 'reminders') => void;
 }
 
 const STAGE_ACCENT: Record<DealStage, string> = {
@@ -117,6 +127,8 @@ export function CrmPipelineView({
   agencyName = 'Desi Muchads',
   currency,
   currentUserName = '',
+  isOwner = false,
+  onBack,
   automationConfig,
   repPool = [],
   onLogCallClick,
@@ -157,12 +169,18 @@ export function CrmPipelineView({
   onOpenChatter,
   onNotify,
   initialSubTab,
+  onSubTabChange,
 }: CrmPipelineViewProps) {
   const [subTab, setSubTab] = useState<'pipeline' | 'clients' | 'sheet' | 'reminders'>(
     initialSubTab ?? 'pipeline',
   );
   const [pendingReminderPrefill, setPendingReminderPrefill] =
     useState<FollowUpReminderPrefill | null>(null);
+
+  const switchSubTab = (next: 'pipeline' | 'clients' | 'sheet' | 'reminders') => {
+    setSubTab(next);
+    onSubTabChange?.(next);
+  };
 
   useEffect(() => {
     if (initialSubTab) {
@@ -182,8 +200,10 @@ export function CrmPipelineView({
   const [dragDealId, setDragDealId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<DealStage | null>(null);
 
-  // Client 360° Panel & Bulk multi-select state
+  // Client 360° Panel, Owner ID Lookup & Bulk multi-select state
   const [detailClientId, setDetailClientId] = useState<string | null>(null);
+  const [ownerLookupOpen, setOwnerLookupOpen] = useState(false);
+  const [ownerLookupQuery, setOwnerLookupQuery] = useState('');
   const [selectedClientIds, setSelectedClientIds] = useState<string[]>([]);
   const [selectedDealIds, setSelectedDealIds] = useState<string[]>([]);
   const [bulkDealStage, setBulkDealStage] = useState<DealStage>('proposal');
@@ -244,7 +264,9 @@ export function CrmPipelineView({
     return clients.filter((c) => {
       if (statusFilter !== 'all' && c.status !== statusFilter) return false;
       if (!q) return true;
+      const code = getEffectiveUniqueCode('CL', c).toLowerCase();
       return (
+        code.includes(q) ||
         c.name.toLowerCase().includes(q) ||
         c.industry.toLowerCase().includes(q) ||
         c.contactName.toLowerCase().includes(q) ||
@@ -258,7 +280,9 @@ export function CrmPipelineView({
     return deals.filter((d) => {
       if (stageFilter !== 'all' && d.stage !== stageFilter) return false;
       if (!q) return true;
+      const code = getEffectiveUniqueCode('PL', d).toLowerCase();
       return (
+        code.includes(q) ||
         d.title.toLowerCase().includes(q) ||
         d.companyName.toLowerCase().includes(q) ||
         d.contactName.toLowerCase().includes(q)
@@ -356,11 +380,16 @@ export function CrmPipelineView({
         notes: sanitizeText(cNotes, BLUEPRINT_LIMITS.notesMax),
       };
       if (editingClient) {
-        await onUpdateClient(editingClient.id, commonFields);
+        await onUpdateClient(editingClient.id, {
+          ...commonFields,
+          uniqueCode: editingClient.uniqueCode || getEffectiveUniqueCode('CL', editingClient),
+        });
       } else {
+        const existingClientCodes = clients.map((c) => getEffectiveUniqueCode('CL', c));
         const record: Client = {
           id: generateSafeId('cli'),
           ownerId,
+          uniqueCode: generateUniqueRecordCode('CL', existingClientCodes),
           ...commonFields,
         };
         await onCreateClient(record);
@@ -444,11 +473,16 @@ export function CrmPipelineView({
         notes: sanitizeText(dNotes, BLUEPRINT_LIMITS.notesMax),
       };
       if (editingDeal) {
-        await onUpdateDeal(editingDeal.id, payload);
+        await onUpdateDeal(editingDeal.id, {
+          ...payload,
+          uniqueCode: editingDeal.uniqueCode || getEffectiveUniqueCode('PL', editingDeal),
+        });
       } else {
+        const existingDealCodes = deals.map((d) => getEffectiveUniqueCode('PL', d));
         await onCreateDeal({
           id: generateSafeId('deal'),
           ownerId,
+          uniqueCode: generateUniqueRecordCode('PL', existingDealCodes),
           ...payload,
         });
       }
@@ -472,9 +506,11 @@ export function CrmPipelineView({
   };
 
   const handleConvertDeal = async (deal: Deal) => {
+    const existingClientCodes = clients.map((c) => getEffectiveUniqueCode('CL', c));
     const newClient: Client = {
       id: generateSafeId('cli'),
       ownerId,
+      uniqueCode: generateUniqueRecordCode('CL', existingClientCodes),
       name: sanitizeText(deal.companyName, BLUEPRINT_LIMITS.nameMax),
       industry: 'Growth Account',
       contactName: sanitizeText(deal.contactName, 100),
@@ -486,7 +522,7 @@ export function CrmPipelineView({
       billingCycle: 'monthly',
       accountManager: 'Unassigned',
       renewalDate: '2027-12-31',
-      notes: `Converted from deal: ${deal.title}. Services: ${deal.serviceLines.join(', ')}`.slice(
+      notes: `Converted from deal (${getEffectiveUniqueCode('PL', deal)}): ${deal.title}. Services: ${deal.serviceLines.join(', ')}`.slice(
         0,
         BLUEPRINT_LIMITS.notesMax,
       ),
@@ -513,11 +549,22 @@ export function CrmPipelineView({
     <div className="space-y-6">
       {/* Studio Control Toolbar */}
       <div className="studio-card-sm px-5 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Go back from CRM"
+              className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] px-3 py-1.5 text-xs font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition whitespace-nowrap"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back</span>
+            </button>
+          )}
           <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[var(--studio-canvas)] border-2 border-[#14121E] rounded-xl max-w-full">
             <button
               type="button"
-              onClick={() => setSubTab('pipeline')}
+              onClick={() => switchSubTab('pipeline')}
               className={`px-3.5 py-1.5 text-xs font-extrabold rounded-lg transition whitespace-nowrap ${
                 subTab === 'pipeline'
                   ? 'bg-[#14121E] text-[var(--studio-pop)]'
@@ -528,7 +575,7 @@ export function CrmPipelineView({
             </button>
             <button
               type="button"
-              onClick={() => setSubTab('clients')}
+              onClick={() => switchSubTab('clients')}
               className={`px-3.5 py-1.5 text-xs font-extrabold rounded-lg transition whitespace-nowrap ${
                 subTab === 'clients'
                   ? 'bg-[#14121E] text-[var(--studio-pop)]'
@@ -539,7 +586,7 @@ export function CrmPipelineView({
             </button>
             <button
               type="button"
-              onClick={() => setSubTab('sheet')}
+              onClick={() => switchSubTab('sheet')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-extrabold rounded-lg transition whitespace-nowrap ${
                 subTab === 'sheet'
                   ? 'bg-[#14121E] text-[var(--studio-pop)]'
@@ -551,7 +598,7 @@ export function CrmPipelineView({
             </button>
             <button
               type="button"
-              onClick={() => setSubTab('reminders')}
+              onClick={() => switchSubTab('reminders')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-extrabold rounded-lg transition whitespace-nowrap ${
                 subTab === 'reminders'
                   ? 'bg-[#14121E] text-[var(--studio-pop)]'
@@ -562,7 +609,20 @@ export function CrmPipelineView({
               Call Reminders ({activeRemindersCount})
             </button>
           </div>
-          <span className="hidden xl:inline text-xs font-medium text-[#58546B]">
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => {
+                setOwnerLookupQuery('');
+                setOwnerLookupOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#EDE9FE] px-3 py-1.5 text-xs font-extrabold text-[#4C1D95] hover:bg-[#D7FF40] hover:text-[#14121E] transition whitespace-nowrap"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              Owner ID Lookup
+            </button>
+          )}
+          <span className="hidden 2xl:inline text-xs font-medium text-[#58546B]">
             {subTab === 'pipeline'
               ? 'Drag cards across columns to advance opportunities'
               : subTab === 'clients'
@@ -581,9 +641,9 @@ export function CrmPipelineView({
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={subTab === 'clients' ? 'Search clients...' : 'Search deals...'}
+                placeholder={subTab === 'clients' ? 'Search clients or DM-CL ID...' : 'Search deals or DM-PL ID...'}
                 aria-label="Search CRM records"
-                className="studio-input !pl-9 !py-1.5 !w-52 !text-xs"
+                className="studio-input !pl-9 !py-1.5 !w-56 !text-xs"
               />
             </div>
 
@@ -657,6 +717,7 @@ export function CrmPipelineView({
       {subTab === 'sheet' && (
         <LeadContactSheetView
           ownerId={ownerId}
+          agencyName={agencyName}
           currency={currency}
           currentUserName={currentUserName}
           leadContacts={leadContacts}
@@ -852,18 +913,25 @@ export function CrmPipelineView({
                             />
                           </td>
                           <td className="py-3.5 px-4">
-                            <button
-                              type="button"
-                              onClick={() => setDetailClientId(client.id)}
-                              className="text-left group"
-                            >
-                              <p className="font-bold text-[#14121E] group-hover:text-[#7C3AED] group-hover:underline">
-                                {client.name}
-                              </p>
-                              <p className="text-xs text-[#58546B] mt-0.5">
-                                {client.industry} · Renews {client.renewalDate || 'TBD'}
-                              </p>
-                            </button>
+                            <div className="flex flex-col items-start gap-1">
+                              <span
+                                className="inline-flex items-center gap-1 rounded border border-[#14121E] bg-[#F5F2EB] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#14121E]"
+                              >
+                                {getEffectiveUniqueCode('CL', client)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setDetailClientId(client.id)}
+                                className="text-left group"
+                              >
+                                <p className="font-bold text-[#14121E] group-hover:text-[#7C3AED] group-hover:underline">
+                                  {client.name}
+                                </p>
+                                <p className="text-xs text-[#58546B] mt-0.5">
+                                  {client.industry} · Renews {client.renewalDate || 'TBD'}
+                                </p>
+                              </button>
+                            </div>
                           </td>
                           <td className="py-3.5 px-4">
                             <p className="font-medium text-[#14121E]">{client.contactName}</p>
@@ -1052,6 +1120,25 @@ export function CrmPipelineView({
                           >
                             <div className="flex items-start justify-between gap-1.5">
                               <div className="min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const code = getEffectiveUniqueCode('PL', deal);
+                                    if (isOwner) {
+                                      setOwnerLookupQuery(code);
+                                      setOwnerLookupOpen(true);
+                                    } else {
+                                      void navigator.clipboard?.writeText(code);
+                                      onNotify?.(`Copied Pipeline ID: ${code}`);
+                                    }
+                                  }}
+                                  title={isOwner ? 'Inspect full Owner dossier by Unique ID' : 'Copy Unique Pipeline ID'}
+                                  className="mb-1 inline-flex items-center gap-1 rounded border border-[#14121E] bg-[#F5F2EB] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
+                                >
+                                  <KeyRound className="w-2.5 h-2.5" />
+                                  {getEffectiveUniqueCode('PL', deal)}
+                                </button>
                                 <h4 className="font-display text-sm font-extrabold text-[#14121E] leading-snug">
                                   {deal.title}
                                 </h4>
@@ -1305,6 +1392,9 @@ export function CrmPipelineView({
                                 />
                               </td>
                               <td className="py-3.5 px-4">
+                                <span className="inline-flex items-center gap-1 rounded border border-[#14121E] bg-[#F5F2EB] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#14121E] mb-1">
+                                  {getEffectiveUniqueCode('PL', deal)}
+                                </span>
                                 <p className="font-bold text-[#14121E]">{deal.title}</p>
                                 <p className="text-xs text-[#58546B] mt-0.5">
                                   {deal.serviceLines.join(' · ') || 'General Retainer'} · Close{' '}
@@ -1998,6 +2088,29 @@ export function CrmPipelineView({
         onOpenChatter={onOpenChatter}
         onNotify={onNotify}
       />
+
+      {/* Owner Unique ID Full Dossier Lookup Modal */}
+      {isOwner && (
+        <OwnerUniqueIdLookupModal
+          open={ownerLookupOpen}
+          onClose={() => setOwnerLookupOpen(false)}
+          initialQuery={ownerLookupQuery}
+          currency={currency}
+          clients={clients}
+          deals={deals}
+          quotations={quotations}
+          campaigns={campaigns}
+          tasks={tasks}
+          timeEntries={timeEntries}
+          invoices={invoices}
+          tickets={tickets}
+          chatterLogs={chatterLogs}
+          leadContacts={leadContacts}
+          followUpReminders={followUpReminders}
+          onOpenClient360={(clientId) => setDetailClientId(clientId)}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 }

@@ -11,8 +11,9 @@ import {
   LEAD_CONTACT_STATUSES,
 } from '../types/erp';
 import { generateSafeId, sanitizeText, toCsv } from './erpCalculations';
+import { generateUniqueRecordCode } from './uniqueIdLookup';
 
-export const LEAD_SHEET_MAX_IMPORT_ROWS = 100;
+export const LEAD_SHEET_MAX_IMPORT_ROWS = 150;
 
 const VALID_SOURCES = new Set<string>(LEAD_CONTACT_SOURCES);
 const VALID_STATUSES = new Set<string>(LEAD_CONTACT_STATUSES.map((s) => s.value));
@@ -141,6 +142,8 @@ export function sanitizeLeadContact(
     followUpDate: normalizeFollowUpDate(input.followUpDate),
     estimatedValue: parseEstimatedValue(input.estimatedValue),
     website: sanitizeText(input.website ?? '', 300),
+    companyAbout: sanitizeText(input.companyAbout ?? '', 600),
+    pitchAngle: sanitizeText(input.pitchAngle ?? '', 600),
     notes: sanitizeText(input.notes ?? '', 1000),
   };
 }
@@ -230,6 +233,8 @@ type ColumnKey =
   | 'followUpDate'
   | 'estimatedValue'
   | 'website'
+  | 'companyAbout'
+  | 'pitchAngle'
   | 'notes';
 
 function isLikelyDataCell(rawCell: string): boolean {
@@ -282,6 +287,12 @@ function matchHeaderColumn(header: string): ColumnKey | null {
   }
   if (/^(website|web|url|link|instagram|social|website social|profile)$/.test(h)) {
     return 'website';
+  }
+  if (/^(about|about company|company about|brand info|about brand|overview|summary|bio|background|company details|business details|profile summary)$/.test(h)) {
+    return 'companyAbout';
+  }
+  if (/^(pitch|what to pitch|pitch angle|proposal|services needed|service pitch|angle|offer|recommendation|how to pitch|opportunity)$/.test(h)) {
+    return 'pitchAngle';
   }
   if (/^(notes|note|remarks|remark|comments|comment|details|description|brief|info)$/.test(h)) {
     return 'notes';
@@ -378,6 +389,8 @@ export function parseSpreadsheetPasteOrCsv(
           followUpDate: draft.followUpDate ?? '',
           estimatedValue: parseEstimatedValue(draft.estimatedValue),
           website: draft.website ?? '',
+          companyAbout: draft.companyAbout ?? '',
+          pitchAngle: draft.pitchAngle ?? '',
           notes: draft.notes ?? '',
         },
         options.ownerId,
@@ -461,6 +474,8 @@ export function buildLeadSheetCsv(leads: LeadContact[], currency: CurrencyCode):
     'Follow-Up Date',
     `Est. Value (${currency})`,
     'Website / Social',
+    'About Company / Brand',
+    'What to Pitch',
     'Notes',
   ];
 
@@ -478,6 +493,8 @@ export function buildLeadSheetCsv(leads: LeadContact[], currency: CurrencyCode):
     lead.followUpDate,
     lead.estimatedValue,
     lead.website,
+    lead.companyAbout ?? '',
+    lead.pitchAngle ?? '',
     lead.notes,
   ]);
 
@@ -490,6 +507,7 @@ export function buildDealFromLeadContact(
   dealId: string,
   defaultRetainer: number,
   expectedCloseDate?: string,
+  uniqueCode?: string,
 ): Deal {
   const closeDate =
     expectedCloseDate ?? new Date(Date.now() + 21 * 86400000).toISOString().slice(0, 10);
@@ -500,12 +518,15 @@ export function buildDealFromLeadContact(
     lead.area ? `Area: ${lead.area}` : '',
     lead.category ? `Category: ${lead.category}` : '',
     lead.website ? `Website: ${lead.website}` : '',
+    lead.companyAbout ? `About Brand: ${lead.companyAbout}` : '',
+    lead.pitchAngle ? `Pitch: ${lead.pitchAngle}` : '',
     lead.notes ? `Notes: ${lead.notes}` : '',
   ].filter(Boolean);
 
   return {
     id: dealId,
     ownerId,
+    uniqueCode: uniqueCode || generateUniqueRecordCode('PL'),
     title: sanitizeText(
       `${lead.businessName} — ${lead.category || 'Growth'} Retainer`,
       140,

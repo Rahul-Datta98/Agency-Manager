@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   BellRing,
   Briefcase,
   Building2,
@@ -173,6 +174,7 @@ interface AdminPanelViewProps {
   onLockAndSignOut: () => Promise<void>;
   onAdminUnlocked: (session: AdminSessionInfo) => void;
   onSessionExpired?: () => void;
+  onBack?: () => void;
   onReturnHome: () => void;
   onNotify?: (msg: string) => void;
 }
@@ -243,6 +245,7 @@ export function AdminPanelView({
   onLockAndSignOut,
   onAdminUnlocked,
   onSessionExpired,
+  onBack,
   onReturnHome,
   onNotify,
 }: AdminPanelViewProps) {
@@ -613,6 +616,14 @@ export function AdminPanelView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onBack ?? onReturnHome}
+              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white/30 bg-white/10 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-white/20 transition"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back
+            </button>
             <button
               type="button"
               onClick={() => void handleCopyInvite()}

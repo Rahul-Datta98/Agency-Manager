@@ -1,6 +1,7 @@
 import type { ErpDataset } from '../data/demoSeed';
 import type { NavSection } from '../types/erp';
 import { isSectionAllowed } from './erpCalculations';
+import { getEffectiveUniqueCode } from './uniqueIdLookup';
 
 export type CrmSubTab = 'pipeline' | 'clients' | 'sheet' | 'reminders';
 
@@ -122,24 +123,30 @@ export function buildCommandPaletteItems(
       crmTab: 'sheet' as CrmSubTab,
       keywords: `${lc.email || ''} ${lc.category || ''} ${lc.status} ${lc.notes || ''}`,
     })),
-    ...dataset.clients.map((c) => ({
-      id: `client-${c.id}`,
-      kind: 'Client',
-      label: c.name,
-      sub: `${c.industry} · ${c.accountManager}`,
-      nav: 'crm' as NavSection,
-      crmTab: 'clients' as CrmSubTab,
-      keywords: `${c.contactEmail || ''} ${c.status}`,
-    })),
-    ...dataset.deals.map((d) => ({
-      id: `deal-${d.id}`,
-      kind: 'Deal',
-      label: d.title,
-      sub: `${d.companyName} · ${d.stage}`,
-      nav: 'crm' as NavSection,
-      crmTab: 'pipeline' as CrmSubTab,
-      keywords: `${d.contactName} ${d.contactEmail} ${d.serviceLines.join(' ')}`,
-    })),
+    ...dataset.clients.map((c) => {
+      const code = getEffectiveUniqueCode('CL', c);
+      return {
+        id: `client-${c.id}`,
+        kind: 'Client',
+        label: `[${code}] ${c.name}`,
+        sub: `${c.industry} · ${c.accountManager}`,
+        nav: 'crm' as NavSection,
+        crmTab: 'clients' as CrmSubTab,
+        keywords: `${code} ${c.id} ${c.contactEmail || ''} ${c.contactPhone || ''} ${c.status}`,
+      };
+    }),
+    ...dataset.deals.map((d) => {
+      const code = getEffectiveUniqueCode('PL', d);
+      return {
+        id: `deal-${d.id}`,
+        kind: 'Deal',
+        label: `[${code}] ${d.title}`,
+        sub: `${d.companyName} · ${d.stage}`,
+        nav: 'crm' as NavSection,
+        crmTab: 'pipeline' as CrmSubTab,
+        keywords: `${code} ${d.id} ${d.contactName} ${d.contactEmail} ${d.serviceLines.join(' ')}`,
+      };
+    }),
     ...dataset.invoices.map((inv) => ({
       id: `inv-${inv.id}`,
       kind: 'Invoice',

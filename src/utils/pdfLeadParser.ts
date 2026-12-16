@@ -174,7 +174,7 @@ function extractLinesFromContentStream(content: string): string[] {
       flush();
     }
 
-    if (lines.length > 2000) break;
+    if (lines.length > 6000) break;
     m = tokenRegex.exec(content);
   }
 
@@ -220,7 +220,7 @@ export async function extractPdfTextLines(bytes: Uint8Array): Promise<{
         }
       }
     }
-    if (decompressedStreams >= 40) break;
+    if (decompressedStreams >= 120) break;
     match = streamStartRegex.exec(rawText);
   }
 
@@ -236,7 +236,7 @@ export async function extractPdfTextLines(bytes: Uint8Array): Promise<{
       if (txt.length >= 2 && /[a-zA-Z0-9]/.test(txt)) {
         allLines.push(txt);
       }
-      if (allLines.length > 1000) break;
+      if (allLines.length > 4000) break;
       lm = literalRegex.exec(rawText);
     }
   }
@@ -337,6 +337,8 @@ export function parseExtractedPdfLinesToLeads(
             generatedBy: current.generatedBy || defaultGeneratedBy,
             estimatedValue: current.estimatedValue ?? 0,
             website: current.website ?? '',
+            companyAbout: current.companyAbout ?? '',
+            pitchAngle: current.pitchAngle ?? '',
             notes: current.notes ?? '',
           },
           options.ownerId,
@@ -348,15 +350,29 @@ export function parseExtractedPdfLinesToLeads(
 
   let kvMatches = 0;
   for (const line of cleanLines) {
-    const kv = /^(Business(?:\s*Name)?|Company(?:\s*Name)?|Lead(?:\s*Name)?|Brand|Client|Contact(?:\s*Person|\s*Name)?|Phone(?:\s*No|\s*Number)?|Mobile|WhatsApp|Email|Area|City|Location|Category|Niche|Value|Budget|Est\.?\s*Value|Generated\s*By|Rep|Website|Notes?)\s*[:\-]\s*(.+)$/i.exec(
+    const kv = /^(Business(?:\s*Name)?|Company(?:\s*Name)?|Lead(?:\s*Name)?|Brand|Client|Contact(?:\s*Person|\s*Name)?|Phone(?:\s*No\.?|\s*Number)?|Mobile|WhatsApp|Email|Area|City|Location|Address|Locality|Category|Niche|Industry|Value|Budget|Est\.?\s*Value|Generated\s*By|Rep|Website|About(?:\s*(?:Company|Brand|Business))?|Brand\s*Info|Overview|Company\s*Details|What\s*to\s*Pitch|Pitch(?:\s*Angle|\s*Idea)?|Services?\s*(?:Needed|Pitch)|Proposal|Notes?)\s*[:\-]\s*(.+)$/i.exec(
       line,
     );
-    if (!kv) continue;
+    if (!kv) {
+      // Preserve continuation context for active block
+      if (current && line.length >= 4 && !/^(page\s+\d+|confidential)/i.test(line)) {
+        const inlinePhone = extractPhoneFromLine(line);
+        const inlineEmail = line.match(EMAIL_REGEX)?.[0];
+        if (inlinePhone && !current.phone) current.phone = inlinePhone;
+        if (inlineEmail && !current.email) current.email = inlineEmail;
+        if (!inlinePhone && !inlineEmail) {
+          current.companyAbout = current.companyAbout
+            ? `${current.companyAbout} ${line}`
+            : line;
+        }
+      }
+      continue;
+    }
     kvMatches += 1;
     const key = kv[1].toLowerCase();
     const val = kv[2].trim();
 
-    if (/^(business|company|lead|brand|client)/.test(key)) {
+    if (/^(business|company\s*name|company$|lead|brand$|client)/.test(key)) {
       if (current && (current.businessName || current.phone || current.email)) {
         commitKv();
       }
@@ -366,12 +382,18 @@ export function parseExtractedPdfLinesToLeads(
       if (/^(contact)/.test(key)) current.contactPerson = val;
       else if (/^(phone|mobile|whatsapp)/.test(key)) current.phone = val;
       else if (/^(email)/.test(key)) current.email = val;
-      else if (/^(area|city|location)/.test(key)) current.area = val;
-      else if (/^(category|niche)/.test(key)) current.category = val;
+      else if (/^(area|city|location|address|locality)/.test(key)) current.area = val;
+      else if (/^(category|niche|industry)/.test(key)) current.category = val;
       else if (/^(value|budget|est)/.test(key)) current.estimatedValue = parseEstimatedValue(val);
       else if (/^(generated|rep)/.test(key)) current.generatedBy = val;
       else if (/^(website)/.test(key)) current.website = val;
-      else if (/^(note)/.test(key)) current.notes = val;
+      else if (/^(about|brand\s*info|overview|company\s*details)/.test(key)) {
+        current.companyAbout = current.companyAbout ? `${current.companyAbout} ${val}` : val;
+      } else if (/^(what\s*to\s*pitch|pitch|services|proposal)/.test(key)) {
+        current.pitchAngle = current.pitchAngle ? `${current.pitchAngle}; ${val}` : val;
+      } else if (/^(note)/.test(key)) {
+        current.notes = current.notes ? `${current.notes} | ${val}` : val;
+      }
     }
     if (kvLeads.length >= maxRows) break;
   }
@@ -417,6 +439,7 @@ export function parseExtractedPdfLinesToLeads(
     const valueSeg = segments.find((s) => /(?:₹|rs\.?|inr|\$|k\b|lakh)/i.test(s));
     const estimatedValue = valueSeg ? parseEstimatedValue(valueSeg) : 0;
     const nonValueSegs = segments.filter((s) => s !== valueSeg);
+    const extraDetails = nonValueSegs.slice(3).join(' · ');
 
     smartLeads.push(
       sanitizeLeadContact(
@@ -430,7 +453,8 @@ export function parseExtractedPdfLinesToLeads(
           generatedBy: defaultGeneratedBy,
           estimatedValue,
           website,
-          notes: nonValueSegs.slice(3).join(' · '),
+          companyAbout: extraDetails,
+          notes: extraDetails,
         },
         options.ownerId,
       ),

@@ -22,6 +22,7 @@ import {
   handleSecurityAudit,
 } from './api/_lib/securityAuth';
 import { handleLeadSearchRequest } from './api/_lib/leadSearch';
+import { handleLeadAnalyzeRequest } from './api/_lib/leadAnalyzer';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -33,6 +34,21 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  // Larger body parser for full PDF/image/spreadsheet AI lead document analysis
+  app.post('/api/leads/analyze', express.json({ limit: '12mb' }), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const sec = getSecurityHeaders(IS_PROD);
+    for (const [k, v] of Object.entries(sec)) {
+      if (k !== 'Cache-Control') res.setHeader(k, v);
+    }
+    const result = await handleLeadAnalyzeRequest(
+      req.body,
+      req.ip || req.socket.remoteAddress || 'unknown',
+    );
+    res.status(result.status).json(result.body);
+  });
+
   app.use(express.json({ limit: '256kb' }));
 
   // Global security headers middleware (no X-Frame-Options so AI Studio preview iframe works)

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Award,
   Download,
   FileText,
@@ -34,6 +35,7 @@ interface EmployeeSelfPortalViewProps {
   leadContacts: LeadContact[];
   onFetchEmployeePdf: (empId: string) => Promise<EmployeePdfDocument | null>;
   onOpenAdminPanel?: () => void;
+  onBack?: () => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -47,6 +49,7 @@ export function EmployeeSelfPortalView({
   leadContacts,
   onFetchEmployeePdf,
   onOpenAdminPanel,
+  onBack,
   onNotify,
 }: EmployeeSelfPortalViewProps) {
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -106,16 +109,28 @@ export function EmployeeSelfPortalView({
               Only you and the Admin can view your personal details and uploaded PDF file. Other employees cannot see your private info.
             </p>
           </div>
-          {isAdmin && onOpenAdminPanel && (
-            <button
-              type="button"
-              onClick={onOpenAdminPanel}
-              className="studio-btn-primary px-3.5 py-2 text-xs shrink-0"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Manage All Employees in Admin Panel
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="studio-btn-outline px-3 py-2 text-xs"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back
+              </button>
+            )}
+            {isAdmin && onOpenAdminPanel && (
+              <button
+                type="button"
+                onClick={onOpenAdminPanel}
+                className="studio-btn-primary px-3.5 py-2 text-xs shrink-0"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Manage All Employees in Admin Panel
+              </button>
+            )}
+          </div>
         </div>
 
         {myProfile ? (

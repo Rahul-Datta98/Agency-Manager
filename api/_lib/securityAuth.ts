@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 
 export interface AuthResponse {
   status: number;
@@ -56,7 +58,34 @@ const LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
 const GENERAL_API_WINDOW_MS = 60 * 1000; // 1 minute
 const GENERAL_API_MAX = 80;
 
-let claimedAdminCred: ScryptCredential | null = null;
+const ADMIN_CRED_FILE = path.resolve(process.cwd(), '.data', 'admin-cred.json');
+const IS_NODE_TEST = Boolean(process.env.NODE_TEST_CONTEXT);
+
+function loadPersistedAdminCred(): ScryptCredential | null {
+  if (IS_NODE_TEST) return null;
+  try {
+    if (!fs.existsSync(ADMIN_CRED_FILE)) return null;
+    const raw = JSON.parse(fs.readFileSync(ADMIN_CRED_FILE, 'utf8')) as Partial<ScryptCredential>;
+    if (typeof raw.salt === 'string' && typeof raw.hashHex === 'string' && raw.salt && raw.hashHex) {
+      return { salt: raw.salt, hashHex: raw.hashHex };
+    }
+  } catch {
+    // ignore corrupted/missing local cred file
+  }
+  return null;
+}
+
+function savePersistedAdminCred(cred: ScryptCredential): void {
+  if (IS_NODE_TEST) return;
+  try {
+    fs.mkdirSync(path.dirname(ADMIN_CRED_FILE), { recursive: true });
+    fs.writeFileSync(ADMIN_CRED_FILE, JSON.stringify(cred), { mode: 0o600 });
+  } catch {
+    // non-fatal on read-only serverless filesystems
+  }
+}
+
+let claimedAdminCred: ScryptCredential | null = loadPersistedAdminCred();
 let sessionEpoch = 1;
 const revokedJtis = new Set<string>();
 const activeSessionJtis = new Map<string, number>(); // jti -> expMs
@@ -271,6 +300,7 @@ export function handleAdminSetup(body: unknown, ip: string): AuthResponse {
   }
 
   claimedAdminCred = hashPasswordScrypt(password);
+  savePersistedAdminCred(claimedAdminCred);
   const { token, expiresAt } = signSessionToken(ADMIN_USERNAME);
   recordAudit('ADMIN_SETUP_CLAIMED', ADMIN_USERNAME, ip, 'One-time admin password claimed and hashed via scrypt.');
 
@@ -515,6 +545,7 @@ export function handleAdminChangePassword(
   }
 
   claimedAdminCred = hashPasswordScrypt(newPassword);
+  savePersistedAdminCred(claimedAdminCred);
   sessionEpoch += 1;
   activeSessionJtis.clear();
   const { token, expiresAt } = signSessionToken(ADMIN_USERNAME);

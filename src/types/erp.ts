@@ -160,6 +160,7 @@ export interface UserProfile {
 export interface Client {
   id: string;
   ownerId: string;
+  uniqueCode?: string;
   name: string;
   industry: string;
   contactName: string;
@@ -194,6 +195,7 @@ export interface ServiceCatalogItem {
 export interface Deal {
   id: string;
   ownerId: string;
+  uniqueCode?: string;
   title: string;
   companyName: string;
   contactName: string;
@@ -221,6 +223,8 @@ export interface LeadContact {
   followUpDate: string; // '' or YYYY-MM-DD
   estimatedValue: number;
   website: string;
+  companyAbout?: string;
+  pitchAngle?: string;
   notes: string;
 }
 

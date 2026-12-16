@@ -4,10 +4,10 @@ import {
   Download,
   Play,
   Plus,
+  RotateCcw,
   Square,
   Timer,
   UserPlus,
-  Zap,
 } from 'lucide-react';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import type {
@@ -26,6 +26,7 @@ import {
   sanitizeText,
   toCsv,
 } from '../utils/erpCalculations';
+import { formatIsoDateLocal } from '../utils/calendarUtils';
 import { Modal } from './Modal';
 
 interface TimeCapacityViewProps {
@@ -57,6 +58,7 @@ export function TimeCapacityView({
   const [timerMemberId, setTimerMemberId] = useState(teamMembers[0]?.id ?? '');
   const [timerTask, setTimerTask] = useState('');
   const [timerBillable, setTimerBillable] = useState(true);
+  const [timerError, setTimerError] = useState<string | null>(null);
 
   const [clientFilter, setClientFilter] = useState('all');
   const [memberFilter, setMemberFilter] = useState('all');
@@ -67,15 +69,15 @@ export function TimeCapacityView({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const [entryForm, setEntryForm] = useState({
+  const [entryForm, setEntryForm] = useState(() => ({
     clientId: clients[0]?.id ?? '',
     memberId: teamMembers[0]?.id ?? '',
     taskTitle: '',
-    date: '2026-12-12',
+    date: formatIsoDateLocal(new Date()),
     hours: '2',
     billable: true,
     notes: '',
-  });
+  }));
 
   const [memberForm, setMemberForm] = useState({
     name: '',
@@ -87,6 +89,31 @@ export function TimeCapacityView({
     targetUtilization: '78',
     status: 'active' as TeamMemberStatus,
   });
+
+  // Sync timer and modal dropdown defaults when async Firestore data loads or records are removed
+  useEffect(() => {
+    setTimerClientId((prev) =>
+      clients.some((c) => c.id === prev) ? prev : (clients[0]?.id ?? ''),
+    );
+    setEntryForm((prev) => ({
+      ...prev,
+      clientId: clients.some((c) => c.id === prev.clientId)
+        ? prev.clientId
+        : (clients[0]?.id ?? ''),
+    }));
+  }, [clients]);
+
+  useEffect(() => {
+    setTimerMemberId((prev) =>
+      teamMembers.some((m) => m.id === prev) ? prev : (teamMembers[0]?.id ?? ''),
+    );
+    setEntryForm((prev) => ({
+      ...prev,
+      memberId: teamMembers.some((m) => m.id === prev.memberId)
+        ? prev.memberId
+        : (teamMembers[0]?.id ?? ''),
+    }));
+  }, [teamMembers]);
 
   useEffect(() => {
     if (!running) return;
@@ -128,11 +155,30 @@ export function TimeCapacityView({
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
-  const quickLogHours = async (hoursToLog: number, labelSuffix?: string) => {
+  const handleStartTimer = () => {
+    if (clients.length === 0) {
+      setTimerError('Add at least one client in CRM before starting the studio timer.');
+      return;
+    }
+    if (teamMembers.length === 0) {
+      setTimerError('Add a team member first using "Add Member" before starting the studio timer.');
+      return;
+    }
+    setTimerError(null);
+    setRunning(true);
+  };
+
+  const handleStopAndLog = async () => {
     const client = clients.find((c) => c.id === timerClientId) ?? clients[0];
     const member = teamMembers.find((m) => m.id === timerMemberId) ?? teamMembers[0];
-    if (!client || !member) return;
-
+    if (!client || !member) {
+      setRunning(false);
+      setTimerError('Select both a client and a team member to save this time entry.');
+      return;
+    }
+    setRunning(false);
+    setTimerError(null);
+    const hoursLogged = Math.max(0.25, Math.round((elapsedSeconds / 3600) * 4) / 4);
     await onCreateTimeEntry({
       id: generateSafeId('tim'),
       ownerId,
@@ -141,24 +187,24 @@ export function TimeCapacityView({
       memberId: member.id,
       memberName: member.name,
       taskTitle: sanitizeText(
-        timerTask || `Agency Sprint Session${labelSuffix ? ` (${labelSuffix})` : ''}`,
+        timerTask || 'Agency Sprint Session',
         BLUEPRINT_LIMITS.titleMax,
       ),
-      date: '2026-12-12',
-      hours: hoursToLog,
+      date: formatIsoDateLocal(new Date()),
+      hours: hoursLogged,
       billable: timerBillable,
       hourlyRate: member.billableRate,
       costRate: member.hourlyCostRate,
-      notes: labelSuffix ? `Quick-logged ${labelSuffix} from studio timer.` : 'Logged via studio stopwatch.',
+      notes: 'Logged via studio stopwatch.',
     });
-  };
-
-  const handleStopAndLog = async () => {
-    setRunning(false);
-    const hoursLogged = Math.max(0.25, Math.round((elapsedSeconds / 3600) * 4) / 4);
-    await quickLogHours(hoursLogged);
     setElapsedSeconds(0);
     setTimerTask('');
+  };
+
+  const handleResetTimer = () => {
+    setRunning(false);
+    setElapsedSeconds(0);
+    setTimerError(null);
   };
 
   const handleCreateEntry = async (e: React.FormEvent) => {
@@ -247,8 +293,10 @@ export function TimeCapacityView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'meridian-timesheets.csv';
+    a.download = `desimuchads-timesheets-${formatIsoDateLocal(new Date())}.csv`;
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
 
@@ -295,8 +343,9 @@ export function TimeCapacityView({
             onClick={() => {
               setEntryForm((f) => ({
                 ...f,
-                clientId: clients[0]?.id ?? '',
-                memberId: teamMembers[0]?.id ?? '',
+                date: formatIsoDateLocal(new Date()),
+                clientId: clients.some((c) => c.id === f.clientId) ? f.clientId : (clients[0]?.id ?? ''),
+                memberId: teamMembers.some((m) => m.id === f.memberId) ? f.memberId : (teamMembers[0]?.id ?? ''),
               }));
               setFormError(null);
               setEntryModalOpen(true);
@@ -309,7 +358,7 @@ export function TimeCapacityView({
         </div>
       </div>
 
-      {/* Live Studio Stopwatch & Quick-Log Presets */}
+      {/* Live Studio Stopwatch */}
       <div className="studio-card p-5 bg-[#14121E] text-white space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
@@ -326,7 +375,7 @@ export function TimeCapacityView({
                 Instant Retainer Burn Tracker
               </div>
               <p className="text-xs text-white/70 mt-0.5">
-                Start the live timer or tap a 1-click preset to log billable work directly to your client retainer.
+                Start the live stopwatch to track billable hours directly against a client retainer, or use Log Time for manual entries.
               </p>
             </div>
           </div>
@@ -335,11 +384,11 @@ export function TimeCapacityView({
             {!running ? (
               <button
                 type="button"
-                onClick={() => setRunning(true)}
+                onClick={handleStartTimer}
                 className="studio-btn-pop px-4 py-2 text-xs"
               >
                 <Play className="w-3.5 h-3.5" />
-                Start Timer
+                {elapsedSeconds > 0 ? 'Resume Timer' : 'Start Timer'}
               </button>
             ) : (
               <button
@@ -351,52 +400,81 @@ export function TimeCapacityView({
                 Stop &amp; Save
               </button>
             )}
-
-            <div className="inline-flex items-center gap-1.5 pl-1">
-              {[
-                { label: '+15m', hrs: 0.25 },
-                { label: '+30m', hrs: 0.5 },
-                { label: '+1h', hrs: 1 },
-              ].map((preset) => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() => void quickLogHours(preset.hrs, preset.label)}
-                  className="inline-flex items-center gap-1 rounded-xl border-2 border-white/25 bg-white/10 px-3 py-2 text-xs font-bold text-[#D7FF40] hover:bg-white/20 transition whitespace-nowrap"
-                >
-                  <Zap className="w-3 h-3" />
-                  {preset.label}
-                </button>
-              ))}
-            </div>
+            {elapsedSeconds > 0 && !running && (
+              <button
+                type="button"
+                onClick={() => void handleStopAndLog()}
+                className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white bg-[#0D9488] px-3.5 py-2 text-xs font-extrabold text-white hover:brightness-110 whitespace-nowrap"
+              >
+                Save Logged Time
+              </button>
+            )}
+            {(running || elapsedSeconds > 0) && (
+              <button
+                type="button"
+                onClick={handleResetTimer}
+                aria-label="Reset studio timer"
+                className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white/30 bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/20 whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset
+              </button>
+            )}
           </div>
         </div>
+
+        {timerError && (
+          <div
+            role="alert"
+            className="rounded-xl border-2 border-[#FCA5A5] bg-[#991B1B]/60 px-3 py-2 text-xs font-bold text-white"
+          >
+            {timerError}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-white/15">
           <select
             value={timerClientId}
-            onChange={(e) => setTimerClientId(e.target.value)}
+            onChange={(e) => {
+              setTimerClientId(e.target.value);
+              setTimerError(null);
+            }}
             aria-label="Timer client"
             className="rounded-xl border-2 border-white/25 bg-white/10 px-3 py-2 text-xs font-semibold text-white outline-none focus:border-[#D7FF40]"
           >
-            {clients.map((c) => (
-              <option key={c.id} value={c.id} className="text-[#14121E]">
-                {c.name}
+            {clients.length === 0 ? (
+              <option value="" className="text-[#14121E]">
+                No clients added yet
               </option>
-            ))}
+            ) : (
+              clients.map((c) => (
+                <option key={c.id} value={c.id} className="text-[#14121E]">
+                  {c.name}
+                </option>
+              ))
+            )}
           </select>
 
           <select
             value={timerMemberId}
-            onChange={(e) => setTimerMemberId(e.target.value)}
+            onChange={(e) => {
+              setTimerMemberId(e.target.value);
+              setTimerError(null);
+            }}
             aria-label="Timer team member"
             className="rounded-xl border-2 border-white/25 bg-white/10 px-3 py-2 text-xs font-semibold text-white outline-none focus:border-[#D7FF40]"
           >
-            {teamMembers.map((m) => (
-              <option key={m.id} value={m.id} className="text-[#14121E]">
-                {m.name} ({formatCurrency(m.billableRate, currency)}/h)
+            {teamMembers.length === 0 ? (
+              <option value="" className="text-[#14121E]">
+                No team members added yet
               </option>
-            ))}
+            ) : (
+              teamMembers.map((m) => (
+                <option key={m.id} value={m.id} className="text-[#14121E]">
+                  {m.name} ({formatCurrency(m.billableRate, currency)}/h)
+                </option>
+              ))
+            )}
           </select>
 
           <input

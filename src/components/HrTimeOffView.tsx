@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Briefcase,
   CalendarOff,
   Check,
@@ -53,6 +54,7 @@ interface HrTimeOffViewProps {
   leadContacts?: LeadContact[];
   onFetchEmployeePdf?: (empId: string) => Promise<EmployeePdfDocument | null>;
   onOpenAdminPanel?: () => void;
+  onBack?: () => void;
   onNotify?: (msg: string) => void;
   teamMembers: TeamMember[];
   leaveRequests: LeaveRequest[];
@@ -98,6 +100,7 @@ export function HrTimeOffView({
   leadContacts = [],
   onFetchEmployeePdf,
   onOpenAdminPanel,
+  onBack,
   onNotify,
   teamMembers,
   leaveRequests,
@@ -303,6 +306,16 @@ export function HrTimeOffView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="studio-btn-outline px-3 py-2 text-xs"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back
+            </button>
+          )}
           <div className="inline-flex flex-wrap rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-1 gap-0.5">
             <button
               type="button"
@@ -495,6 +508,7 @@ export function HrTimeOffView({
             onFetchEmployeePdf ?? (async () => null)
           }
           onOpenAdminPanel={isAdminViewer ? onOpenAdminPanel : undefined}
+          onBack={onBack}
           onNotify={onNotify}
         />
       ) : tab === 'directory' && isAdminViewer ? (

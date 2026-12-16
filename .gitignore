@@ -11,3 +11,5 @@ coverage/
 *.tsbuildinfo
 .env*
 !.env.example
+.data/
+
