@@ -5,6 +5,7 @@ import {
   appendOwnerDiscussionReply,
   buildOwnerNoteSignature,
   buildOwnerPushMessage,
+  collectOwnerNoteCategories,
   filterOwnerNotes,
   findNewRemoteOwnerNotes,
   findRemoteOwnerNoteChanges,
@@ -12,9 +13,11 @@ import {
   normalizeOwnerPhoneNumber,
   parseOwnerDiscussionEntry,
   resolveOwnerNotePriority,
+  sanitizeOwnerNoteCategory,
   sanitizeOwnerNoteInput,
   sanitizeOwnerPhoneTargetInput,
   shouldPushToOwnerTarget,
+  summarizeOwnerNoteCategories,
   summarizeOwnerNotePriorities,
   summarizeOwnerNotes,
 } from './ownerNotes';
@@ -241,5 +244,65 @@ test('findNewRemoteOwnerNotes and findRemoteOwnerNoteChanges detect both creatio
   assert.deepEqual(
     changes.map((c) => `${c.note.id}:${c.trigger}`),
     ['seen_1:updated', 'remote_3:created'],
+  );
+});
+
+test('sanitizeOwnerNoteCategory and custom department tags normalize, preserve, merge, and count accurately', () => {
+  assert.equal(sanitizeOwnerNoteCategory('  Media   Buying\n\t '), 'Media Buying');
+  assert.equal(sanitizeOwnerNoteCategory('   ', 'Urgent Work'), 'Urgent Work');
+  assert.equal(sanitizeOwnerNoteCategory('X'.repeat(80)).length, 48);
+
+  const customNote = sanitizeOwnerNoteInput({
+    id: 'own_dept_1',
+    ownerId: 'desi_muchads_hq',
+    title: 'Approve Retainer Legal Addendum',
+    details: 'Counsel sign-off needed by 4 PM.',
+    severity: 'urgent',
+    category: '  PR & Events  ',
+    createdBy: 'Owner',
+  });
+  assert.equal(customNote.category, 'PR & Events');
+
+  const financialNote = makeNote({
+    id: 'fin_1',
+    severity: 'urgent',
+    category: 'Financial',
+  });
+  const legalNote = makeNote({
+    id: 'leg_1',
+    severity: 'minor',
+    category: 'Legal',
+  });
+  const hrResolved = makeNote({
+    id: 'hr_1',
+    severity: 'urgent',
+    category: 'HR',
+    status: 'resolved',
+  });
+
+  const merged = collectOwnerNoteCategories([customNote, financialNote], ['pr & events', 'Compliance']);
+  assert.ok(merged.includes('Financial'));
+  assert.ok(merged.includes('Legal'));
+  assert.ok(merged.includes('Media Buying'));
+  assert.ok(merged.includes('HR'));
+  assert.ok(merged.includes('Compliance'));
+  assert.equal(merged.filter((c) => c.toLowerCase() === 'pr & events').length, 1);
+
+  assert.deepEqual(
+    filterOwnerNotes([customNote, financialNote, legalNote, hrResolved], {
+      tab: 'urgent',
+      category: 'financial',
+    }).map((n) => n.id),
+    ['fin_1'],
+  );
+
+  const counts = summarizeOwnerNoteCategories(
+    [customNote, financialNote, legalNote, hrResolved],
+    ['Financial', 'Legal', 'HR', 'PR & Events'],
+    false,
+  );
+  assert.deepEqual(
+    counts.map((c) => `${c.category}:${c.count}/${c.urgentCount}`),
+    ['Financial:1/1', 'Legal:1/0', 'HR:0/0', 'PR & Events:1/1'],
   );
 });

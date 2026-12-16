@@ -847,13 +847,18 @@ export const FOLLOW_UP_PRIORITIES: { value: FollowUpPriority; label: string }[] 
 export type OwnerNoteSeverity = 'urgent' | 'minor';
 export type OwnerNoteStatus = 'open' | 'acknowledged' | 'resolved';
 export type OwnerNotePriorityLevel = 'p1_critical' | 'p2_high' | 'p3_normal' | 'p4_low';
-export type OwnerNoteCategory =
+export type OwnerNoteDefaultCategory =
   | 'Urgent Work'
   | 'Business Update'
   | 'Client Escalation'
+  | 'Financial'
+  | 'Legal'
+  | 'Media Buying'
+  | 'HR'
   | 'Finance & Cashflow'
   | 'Team Decision'
   | 'Operations';
+export type OwnerNoteCategory = string;
 
 export interface OwnerNote {
   id: string;
@@ -877,10 +882,14 @@ export interface OwnerNote {
   updatedAtMs?: number;
 }
 
-export const OWNER_NOTE_CATEGORIES: OwnerNoteCategory[] = [
+export const OWNER_NOTE_CATEGORIES: OwnerNoteDefaultCategory[] = [
   'Urgent Work',
   'Business Update',
   'Client Escalation',
+  'Financial',
+  'Legal',
+  'Media Buying',
+  'HR',
   'Finance & Cashflow',
   'Team Decision',
   'Operations',

@@ -724,7 +724,9 @@
         "severity": { "type": "string", "enum": ["urgent", "minor"] },
         "category": {
           "type": "string",
-          "enum": ["Urgent Work", "Business Update", "Client Escalation", "Finance & Cashflow", "Team Decision", "Operations"]
+          "minLength": 1,
+          "maxLength": 48,
+          "description": "Department or custom category tag (e.g., Financial, Legal, Media Buying, HR, or owner-created tags)."
         },
         "status": { "type": "string", "enum": ["open", "acknowledged", "resolved"] },
         "pinned": { "type": "boolean" },

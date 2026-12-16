@@ -1688,14 +1688,7 @@ service cloud.firestore {
           isStringBounds(data.details, 0, 1200) &&
           data.severity in ['urgent', 'minor'] &&
           (!('priorityLevel' in data) || data.priorityLevel in ['p1_critical', 'p2_high', 'p3_normal', 'p4_low']) &&
-          data.category in [
-            'Urgent Work',
-            'Business Update',
-            'Client Escalation',
-            'Finance & Cashflow',
-            'Team Decision',
-            'Operations'
-          ] &&
+          isStringBounds(data.category, 1, 48) &&
           data.status in ['open', 'acknowledged', 'resolved'] &&
           data.pinned is bool &&
           isStringBounds(data.targetOwner, 0, 100) &&
@@ -1728,7 +1721,7 @@ service cloud.firestore {
                 'status', 'handledBy', 'resolvedBy', 'updatedAt'
               ]) ||
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'severity', 'priorityLevel', 'pinned', 'updatedAt'
+                'severity', 'priorityLevel', 'pinned', 'category', 'updatedAt'
               ]) ||
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'lastPushAt', 'lastPushSummary', 'updatedAt'

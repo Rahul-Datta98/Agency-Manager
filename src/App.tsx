@@ -119,6 +119,7 @@ import {
   findRemoteOwnerNoteChanges,
   getOwnerPriorityMeta,
   resolveOwnerNotePriority,
+  sanitizeOwnerNoteCategory,
   sanitizeOwnerNoteInput,
   sanitizeOwnerPhoneTargetInput,
   sortOwnerNotes,
@@ -2903,6 +2904,9 @@ export default function App() {
       ...patch,
       ...(patch.title !== undefined ? { title: patch.title.trim().slice(0, 160) || existing.title } : {}),
       ...(patch.details !== undefined ? { details: patch.details.trim().slice(0, 1200) } : {}),
+      ...(patch.category !== undefined
+        ? { category: sanitizeOwnerNoteCategory(patch.category, existing.category || 'Urgent Work') }
+        : {}),
       ...(patch.handledBy !== undefined ? { handledBy: patch.handledBy.trim().slice(0, 100) } : {}),
       ...(patch.resolvedBy !== undefined ? { resolvedBy: patch.resolvedBy.trim().slice(0, 100) } : {}),
     };

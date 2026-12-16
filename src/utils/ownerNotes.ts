@@ -1,4 +1,5 @@
 import {
+  OWNER_NOTE_CATEGORIES,
   OWNER_NOTE_PRIORITIES,
   type OwnerNote,
   type OwnerNoteCategory,
@@ -28,6 +29,12 @@ export interface OwnerNotePrioritySummary {
   p4: number;
 }
 
+export interface OwnerCategoryCount {
+  category: string;
+  count: number;
+  urgentCount: number;
+}
+
 export interface ParsedDiscussionReply {
   author: string;
   timeLabel: string;
@@ -37,6 +44,7 @@ export interface ParsedDiscussionReply {
 export const OWNER_NOTE_LIMITS = {
   titleMax: 160,
   detailsMax: 1200,
+  categoryMax: 48,
   actorMax: 100,
   maxReplies: 15,
   replyMaxChars: 220,
@@ -51,14 +59,6 @@ const VALID_PRIORITIES: readonly OwnerNotePriorityLevel[] = [
   'p3_normal',
   'p4_low',
 ];
-const VALID_CATEGORIES: readonly OwnerNoteCategory[] = [
-  'Urgent Work',
-  'Business Update',
-  'Client Escalation',
-  'Finance & Cashflow',
-  'Team Decision',
-  'Operations',
-];
 const VALID_CHANNELS: readonly OwnerPhoneChannel[] = [
   'sms_whatsapp',
   'sms',
@@ -66,6 +66,76 @@ const VALID_CHANNELS: readonly OwnerPhoneChannel[] = [
   'webhook',
 ];
 const VALID_MIN_PRIORITIES: readonly OwnerPhoneMinPriority[] = ['all', 'p1_p2_urgent'];
+
+export function sanitizeOwnerNoteCategory(
+  raw: string | undefined | null,
+  fallback: string = 'Urgent Work',
+): string {
+  const cleaned = String(raw ?? '')
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, OWNER_NOTE_LIMITS.categoryMax);
+  return cleaned || fallback;
+}
+
+export function collectOwnerNoteCategories(
+  notes: Pick<OwnerNote, 'category'>[],
+  customTags: string[] = [],
+  defaults: readonly string[] = OWNER_NOTE_CATEGORIES,
+): string[] {
+  const seenLower = new Set<string>();
+  const result: string[] = [];
+
+  const pushUnique = (raw: string | undefined | null) => {
+    const clean = sanitizeOwnerNoteCategory(raw, '');
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seenLower.has(key)) return;
+    seenLower.add(key);
+    result.push(clean);
+  };
+
+  for (const tag of defaults) pushUnique(tag);
+  for (const tag of customTags) pushUnique(tag);
+  for (const note of notes) pushUnique(note.category);
+
+  return result;
+}
+
+export function summarizeOwnerNoteCategories(
+  notes: Pick<OwnerNote, 'category' | 'status' | 'severity'>[],
+  categories: readonly string[],
+  includeResolved: boolean = false,
+): OwnerCategoryCount[] {
+  const bucket = new Map<string, { category: string; count: number; urgentCount: number }>();
+
+  for (const cat of categories) {
+    const clean = sanitizeOwnerNoteCategory(cat, '');
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!bucket.has(key)) {
+      bucket.set(key, { category: clean, count: 0, urgentCount: 0 });
+    }
+  }
+
+  for (const n of notes) {
+    if (!includeResolved && n.status === 'resolved') continue;
+    const clean = sanitizeOwnerNoteCategory(n.category);
+    const key = clean.toLowerCase();
+    let entry = bucket.get(key);
+    if (!entry) {
+      entry = { category: clean, count: 0, urgentCount: 0 };
+      bucket.set(key, entry);
+    }
+    entry.count += 1;
+    if (n.severity === 'urgent' && n.status !== 'resolved') {
+      entry.urgentCount += 1;
+    }
+  }
+
+  return Array.from(bucket.values());
+}
 
 export function resolveOwnerNotePriority(
   note: Pick<OwnerNote, 'priorityLevel' | 'severity'>,
@@ -128,9 +198,10 @@ export function sanitizeOwnerNoteInput(input: {
   const status: OwnerNoteStatus = VALID_STATUSES.includes(input.status as OwnerNoteStatus)
     ? (input.status as OwnerNoteStatus)
     : 'open';
-  const category: OwnerNoteCategory = VALID_CATEGORIES.includes(input.category)
-    ? input.category
-    : 'Urgent Work';
+  const category: OwnerNoteCategory = sanitizeOwnerNoteCategory(
+    input.category,
+    severity === 'urgent' ? 'Urgent Work' : 'Business Update',
+  );
 
   const cleanTitle = input.title.trim().slice(0, OWNER_NOTE_LIMITS.titleMax) || 'Owner Important Note';
   const cleanDetails = (input.details ?? '').trim().slice(0, OWNER_NOTE_LIMITS.detailsMax);
@@ -428,13 +499,20 @@ export function filterOwnerNotes(
   const category = options.category ?? 'all';
   const q = (options.query ?? '').trim().toLowerCase();
 
+  const normalizedCategoryFilter = category === 'all' ? 'all' : category.trim().toLowerCase();
+
   const filtered = notes.filter((n) => {
     if (tab === 'urgent' && (n.severity !== 'urgent' || n.status === 'resolved')) return false;
     if (tab === 'minor' && (n.severity !== 'minor' || n.status === 'resolved')) return false;
     if (tab === 'open' && n.status === 'resolved') return false;
     if (tab === 'resolved' && n.status !== 'resolved') return false;
     if (priority !== 'all' && resolveOwnerNotePriority(n) !== priority) return false;
-    if (category !== 'all' && n.category !== category) return false;
+    if (
+      normalizedCategoryFilter !== 'all' &&
+      n.category.trim().toLowerCase() !== normalizedCategoryFilter
+    ) {
+      return false;
+    }
     if (!q) return true;
     return (
       n.title.toLowerCase().includes(q) ||

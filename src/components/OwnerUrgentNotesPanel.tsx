@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -18,6 +18,7 @@ import {
   Send,
   ShieldAlert,
   Smartphone,
+  Tags,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -35,12 +36,15 @@ import {
   type OwnerPushDispatchLog,
 } from '../types/erp';
 import {
+  collectOwnerNoteCategories,
   filterOwnerNotes,
   getOwnerPriorityMeta,
   parseOwnerDiscussionEntry,
   resolveOwnerNotePriority,
+  sanitizeOwnerNoteCategory,
   sanitizeOwnerNoteInput,
   sanitizeOwnerPhoneTargetInput,
+  summarizeOwnerNoteCategories,
   summarizeOwnerNotePriorities,
   summarizeOwnerNotes,
   type OwnerNoteFilterTab,
@@ -89,6 +93,42 @@ const CHANNEL_LABELS: Record<OwnerPhoneChannel, string> = {
   webhook: 'Webhook',
 };
 
+const CUSTOM_CATEGORIES_STORAGE_KEY_PREFIX = 'meridian_owner_custom_categories_v1';
+const HIGHLIGHT_DEPARTMENT_DEFAULTS = new Set([
+  'financial',
+  'legal',
+  'media buying',
+  'hr',
+  'urgent work',
+]);
+
+function readCustomCategories(ownerId: string): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(`${CUSTOM_CATEGORIES_STORAGE_KEY_PREFIX}:${ownerId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) => sanitizeOwnerNoteCategory(String(item ?? ''), ''))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function writeCustomCategories(ownerId: string, tags: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      `${CUSTOM_CATEGORIES_STORAGE_KEY_PREFIX}:${ownerId}`,
+      JSON.stringify(tags),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
   ownerId,
   notes,
@@ -112,7 +152,21 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
 }) => {
   const [composerOpen, setComposerOpen] = useState(false);
   const [phonesDrawerOpen, setPhonesDrawerOpen] = useState(false);
+  const [tagsDrawerOpen, setTagsDrawerOpen] = useState(false);
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
+
+  // Custom Department Categories state
+  const [customCategories, setCustomCategories] = useState<string[]>(() =>
+    readCustomCategories(ownerId),
+  );
+  const [newTagDraft, setNewTagDraft] = useState('');
+  const [tagFormError, setTagFormError] = useState<string | null>(null);
+  const [composerCustomTagOpen, setComposerCustomTagOpen] = useState(false);
+  const [composerCustomTagDraft, setComposerCustomTagDraft] = useState('');
+
+  useEffect(() => {
+    setCustomCategories(readCustomCategories(ownerId));
+  }, [ownerId]);
 
   const [severityDraft, setSeverityDraft] = useState<OwnerNoteSeverity>('urgent');
   const [priorityDraft, setPriorityDraft] = useState<OwnerNotePriorityLevel>('p1_critical');
@@ -132,6 +186,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
   const [editDetailsDraft, setEditDetailsDraft] = useState('');
   const [editPriorityDraft, setEditPriorityDraft] = useState<OwnerNotePriorityLevel>('p1_critical');
   const [editSeverityDraft, setEditSeverityDraft] = useState<OwnerNoteSeverity>('urgent');
+  const [editCategoryDraft, setEditCategoryDraft] = useState<OwnerNoteCategory>('Urgent Work');
 
   // Add Owner Phone Number state
   const [phoneOwnerName, setPhoneOwnerName] = useState('');
@@ -156,6 +211,52 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
     () => phoneTargets.filter((t) => t.enabled),
     [phoneTargets],
   );
+
+  const allCategories = useMemo(
+    () => collectOwnerNoteCategories(notes, customCategories, OWNER_NOTE_CATEGORIES),
+    [notes, customCategories],
+  );
+
+  const defaultCategoryLowerSet = useMemo(
+    () => new Set(OWNER_NOTE_CATEGORIES.map((c) => c.toLowerCase())),
+    [],
+  );
+
+  const customTagCount = useMemo(
+    () => allCategories.filter((c) => !defaultCategoryLowerSet.has(c.toLowerCase())).length,
+    [allCategories, defaultCategoryLowerSet],
+  );
+
+  const notesForDepartmentCount = useMemo(
+    () =>
+      filterOwnerNotes(notes, {
+        tab: filterTab,
+        priority: priorityFilter,
+        category: 'all',
+        query: searchQuery,
+      }),
+    [notes, filterTab, priorityFilter, searchQuery],
+  );
+
+  const departmentCounts = useMemo(
+    () =>
+      summarizeOwnerNoteCategories(
+        notesForDepartmentCount,
+        allCategories,
+        filterTab === 'all' || filterTab === 'resolved',
+      ),
+    [notesForDepartmentCount, allCategories, filterTab],
+  );
+
+  const quickFilterCategories = useMemo(() => {
+    const customLowerSet = new Set(customCategories.map((c) => c.toLowerCase()));
+    return departmentCounts.filter(
+      (entry) =>
+        entry.count > 0 ||
+        HIGHLIGHT_DEPARTMENT_DEFAULTS.has(entry.category.toLowerCase()) ||
+        customLowerSet.has(entry.category.toLowerCase()),
+    );
+  }, [departmentCounts, customCategories]);
 
   const filteredNotes = useMemo(
     () =>
@@ -189,10 +290,69 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
     return Array.from(set);
   }, [currentOwnerName, ownerCandidates]);
 
+  const addCustomCategoryTag = (raw: string): { ok: true; tag: string } | { ok: false; error: string } => {
+    const clean = sanitizeOwnerNoteCategory(raw, '');
+    if (!clean) {
+      return { ok: false, error: 'Enter a department or tag name (e.g., PR & Events).' };
+    }
+    const existingMatch = allCategories.find((c) => c.toLowerCase() === clean.toLowerCase());
+    if (existingMatch) {
+      return { ok: true, tag: existingMatch };
+    }
+    const nextCustom = [...customCategories, clean];
+    setCustomCategories(nextCustom);
+    writeCustomCategories(ownerId, nextCustom);
+    return { ok: true, tag: clean };
+  };
+
+  const handleCreateCustomTag = (e: React.FormEvent) => {
+    e.preventDefault();
+    setTagFormError(null);
+    const clean = sanitizeOwnerNoteCategory(newTagDraft, '');
+    if (!clean) {
+      setTagFormError('Enter a department or custom tag name.');
+      return;
+    }
+    const dup = allCategories.find((c) => c.toLowerCase() === clean.toLowerCase());
+    if (dup) {
+      setTagFormError(`"${dup}" already exists.`);
+      setCategoryFilter(dup);
+      return;
+    }
+    const res = addCustomCategoryTag(clean);
+    if (!res.ok) {
+      setTagFormError(res.error);
+      return;
+    }
+    setNewTagDraft('');
+    setCategoryDraft(res.tag);
+  };
+
+  const handleRemoveCustomTag = (tagToRemove: string) => {
+    const next = customCategories.filter((c) => c.toLowerCase() !== tagToRemove.toLowerCase());
+    setCustomCategories(next);
+    writeCustomCategories(ownerId, next);
+    if (
+      typeof categoryFilter === 'string' &&
+      categoryFilter !== 'all' &&
+      categoryFilter.toLowerCase() === tagToRemove.toLowerCase()
+    ) {
+      setCategoryFilter('all');
+    }
+  };
+
   const openComposerWithSeverity = (nextSeverity: OwnerNoteSeverity) => {
     setSeverityDraft(nextSeverity);
     setPriorityDraft(nextSeverity === 'urgent' ? 'p1_critical' : 'p3_normal');
-    setCategoryDraft(nextSeverity === 'urgent' ? 'Urgent Work' : 'Business Update');
+    setCategoryDraft(
+      categoryFilter !== 'all'
+        ? categoryFilter
+        : nextSeverity === 'urgent'
+          ? 'Urgent Work'
+          : 'Business Update',
+    );
+    setComposerCustomTagOpen(false);
+    setComposerCustomTagDraft('');
     setPinnedDraft(nextSeverity === 'urgent');
     setPushCreateDraft(true);
     setPushUpdateDraft(true);
@@ -208,6 +368,14 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
       return;
     }
 
+    let resolvedCategory = categoryDraft;
+    if (composerCustomTagOpen && composerCustomTagDraft.trim()) {
+      const added = addCustomCategoryTag(composerCustomTagDraft);
+      if (added.ok) {
+        resolvedCategory = added.tag;
+      }
+    }
+
     setSubmitting(true);
     setFormError(null);
     try {
@@ -218,7 +386,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
         details: detailsDraft,
         severity: severityDraft,
         priorityLevel: priorityDraft,
-        category: categoryDraft,
+        category: resolvedCategory,
         status: 'open',
         pinned: pinnedDraft,
         targetOwner: targetOwnerDraft,
@@ -233,6 +401,8 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
       await onCreateNote(note);
       setTitleDraft('');
       setDetailsDraft('');
+      setComposerCustomTagOpen(false);
+      setComposerCustomTagDraft('');
       setComposerOpen(false);
     } finally {
       setSubmitting(false);
@@ -245,6 +415,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
     setEditDetailsDraft(note.details);
     setEditSeverityDraft(note.severity);
     setEditPriorityDraft(resolveOwnerNotePriority(note));
+    setEditCategoryDraft(note.category || 'Urgent Work');
   };
 
   const handleSaveNoteEdit = async (noteId: string) => {
@@ -255,6 +426,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
       details: editDetailsDraft.trim(),
       severity: editSeverityDraft,
       priorityLevel: editPriorityDraft,
+      category: sanitizeOwnerNoteCategory(editCategoryDraft, 'Urgent Work'),
     });
     setEditingNoteId(null);
   };
@@ -393,6 +565,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
               type="button"
               onClick={() => {
                 setPhonesDrawerOpen((prev) => !prev);
+                setTagsDrawerOpen(false);
                 setHistoryDrawerOpen(false);
               }}
               className={`inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] px-2.5 py-1.5 text-xs font-extrabold transition whitespace-nowrap shrink-0 ${
@@ -409,8 +582,26 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
           <button
             type="button"
             onClick={() => {
+              setTagsDrawerOpen((prev) => !prev);
+              setPhonesDrawerOpen(false);
+              setHistoryDrawerOpen(false);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] px-2.5 py-1.5 text-xs font-extrabold transition whitespace-nowrap shrink-0 ${
+              tagsDrawerOpen
+                ? 'bg-[#D7FF40] text-[#14121E]'
+                : 'bg-[#221E33] text-white border-white/25 hover:bg-[#2E2945]'
+            }`}
+          >
+            <Tags className="h-3.5 w-3.5 text-[#D7FF40]" />
+            Dept Tags ({allCategories.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               setHistoryDrawerOpen((prev) => !prev);
               setPhonesDrawerOpen(false);
+              setTagsDrawerOpen(false);
             }}
             className={`inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] px-2.5 py-1.5 text-xs font-extrabold transition whitespace-nowrap shrink-0 ${
               historyDrawerOpen
@@ -652,6 +843,131 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
         </div>
       )}
 
+      {/* Custom Department Tags Manager Drawer */}
+      {tagsDrawerOpen && (
+        <div className="border-b-2 border-[#14121E] bg-[#FFFBF4] p-4 sm:p-5 space-y-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm font-extrabold text-[#14121E] flex items-center gap-2">
+                <Tags className="h-4 w-4 text-[#7C3AED]" />
+                Department &amp; Custom Category Tags ({customTagCount} custom)
+              </h3>
+              <p className="text-xs text-[#58546B] mt-0.5">
+                Use Financial, Legal, Media Buying, HR, or add your own custom agency department tags to organize and filter urgent updates.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTagsDrawerOpen(false)}
+              aria-label="Close department tags manager"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border-2 border-[#14121E] bg-white text-[#14121E] hover:bg-[#F5F2EB] shrink-0"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <form
+            onSubmit={handleCreateCustomTag}
+            className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 rounded-xl border-2 border-[#14121E] bg-white p-3.5"
+          >
+            <div className="flex-1">
+              <label
+                htmlFor="owner-custom-dept-tag"
+                className="block text-[10px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1"
+              >
+                New Department / Category Tag
+              </label>
+              <input
+                id="owner-custom-dept-tag"
+                type="text"
+                maxLength={48}
+                value={newTagDraft}
+                onChange={(e) => {
+                  setNewTagDraft(e.target.value);
+                  setTagFormError(null);
+                }}
+                placeholder="e.g., PR & Events, Compliance, Production, Founder Sync"
+                className="studio-input !py-1.5 text-xs font-bold"
+              />
+            </div>
+            <button
+              type="submit"
+              className="studio-btn-primary px-4 py-1.5 text-xs justify-center whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5 text-[#D7FF40]" />
+              Add Category Tag
+            </button>
+          </form>
+
+          {tagFormError && (
+            <p role="alert" className="text-xs font-bold text-[#DC2626]">
+              {tagFormError}
+            </p>
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            {allCategories.map((cat) => {
+              const isCustom = !defaultCategoryLowerSet.has(cat.toLowerCase());
+              const isSavedCustom = customCategories.some(
+                (c) => c.toLowerCase() === cat.toLowerCase(),
+              );
+              const isSelected =
+                categoryFilter !== 'all' &&
+                categoryFilter.toLowerCase() === cat.toLowerCase();
+              const stats = departmentCounts.find(
+                (d) => d.category.toLowerCase() === cat.toLowerCase(),
+              );
+              return (
+                <div
+                  key={cat}
+                  className={`inline-flex items-center rounded-xl border-2 border-[#14121E] text-xs font-extrabold transition ${
+                    isSelected
+                      ? 'bg-[#14121E] text-[#D7FF40]'
+                      : 'bg-white text-[#14121E]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCategoryFilter((prev) =>
+                        prev !== 'all' && prev.toLowerCase() === cat.toLowerCase() ? 'all' : cat,
+                      )
+                    }
+                    className="px-2.5 py-1 inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <span>{cat}</span>
+                    {isCustom && (
+                      <span
+                        className={`text-[10px] font-mono ${
+                          isSelected ? 'text-[#D7FF40]/85' : 'text-[#7C3AED]'
+                        }`}
+                      >
+                        Custom
+                      </span>
+                    )}
+                    <span className="font-mono text-[10px] tabular-nums opacity-80">
+                      ({stats?.count ?? 0})
+                    </span>
+                  </button>
+                  {isSavedCustom && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveCustomTag(cat)}
+                      aria-label={`Remove custom tag ${cat}`}
+                      className={`pr-2 pl-1 py-1 hover:text-[#DC2626] transition ${
+                        isSelected ? 'text-white/80' : 'text-[#58546B]'
+                      }`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Push Notification Delivery History Drawer */}
       {historyDrawerOpen && (
         <div className="border-b-2 border-[#14121E] bg-[#F8FAFC] p-4 sm:p-5 space-y-3">
@@ -855,24 +1171,65 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
             </div>
 
             <div className="md:col-span-3">
-              <label
-                htmlFor="owner-note-category"
-                className="block text-[11px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1.5"
-              >
-                Work / Topic Selection
-              </label>
-              <select
-                id="owner-note-category"
-                value={categoryDraft}
-                onChange={(e) => setCategoryDraft(e.target.value as OwnerNoteCategory)}
-                className="studio-input !py-2 text-xs font-bold"
-              >
-                {OWNER_NOTE_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="owner-note-category"
+                  className="block text-[11px] font-extrabold uppercase tracking-wider text-[#58546B]"
+                >
+                  Department / Tag
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setComposerCustomTagOpen((prev) => !prev);
+                    setComposerCustomTagDraft('');
+                  }}
+                  className="text-[10px] font-extrabold text-[#7C3AED] hover:underline whitespace-nowrap shrink-0"
+                >
+                  {composerCustomTagOpen ? 'Pick Existing' : '+ Custom Tag'}
+                </button>
+              </div>
+              {composerCustomTagOpen ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="owner-note-category"
+                    type="text"
+                    maxLength={48}
+                    value={composerCustomTagDraft}
+                    onChange={(e) => setComposerCustomTagDraft(e.target.value)}
+                    placeholder="e.g., PR & Events"
+                    aria-label="Custom department category tag"
+                    className="studio-input !py-2 text-xs font-bold flex-1 min-w-0"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = addCustomCategoryTag(composerCustomTagDraft);
+                      if (res.ok) {
+                        setCategoryDraft(res.tag);
+                        setComposerCustomTagOpen(false);
+                        setComposerCustomTagDraft('');
+                      }
+                    }}
+                    className="rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-2.5 py-2 text-[11px] font-extrabold text-[#14121E] whitespace-nowrap shrink-0"
+                  >
+                    Use
+                  </button>
+                </div>
+              ) : (
+                <select
+                  id="owner-note-category"
+                  value={categoryDraft}
+                  onChange={(e) => setCategoryDraft(e.target.value as OwnerNoteCategory)}
+                  className="studio-input !py-2 text-xs font-bold"
+                >
+                  {allCategories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             <div className="md:col-span-2">
@@ -993,77 +1350,143 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
         </form>
       )}
 
-      {/* Filter Tabs, Priority Filter, Category Selection & Search */}
-      <div className="px-4 py-3 bg-[#F5F2EB] border-b-2 border-[#14121E] flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+      {/* Filter Tabs, Priority Filter, Department Selection & Search */}
+      <div className="px-4 py-3 bg-[#F5F2EB] border-b-2 border-[#14121E] space-y-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div
+            role="tablist"
+            aria-label="Filter owner important notes"
+            className="flex flex-wrap items-center gap-1 rounded-xl border-2 border-[#14121E] bg-white p-1 w-full lg:w-auto"
+          >
+            {filterTabs.map((tab) => {
+              const active = filterTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setFilterTab(tab.id)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-extrabold transition whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                    active
+                      ? 'bg-[#14121E] text-[#D7FF40]'
+                      : 'text-[#14121E] hover:bg-[#F5F2EB]'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span className="font-mono text-[11px] tabular-nums opacity-85">
+                    ({tab.count})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <select
+              aria-label="Filter important notes by priority level"
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value as OwnerNotePriorityLevel | 'all')}
+              className="studio-input !w-auto !py-1.5 text-xs font-bold bg-white"
+            >
+              <option value="all">All Priorities (P1–P4)</option>
+              {OWNER_NOTE_PRIORITIES.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter important notes by department"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value as OwnerNoteCategory | 'all')}
+              className="studio-input !w-auto !py-1.5 text-xs font-bold bg-white"
+            >
+              <option value="all">All Departments ({notesForDepartmentCount.length})</option>
+              {departmentCounts.map((entry) => (
+                <option key={entry.category} value={entry.category}>
+                  {entry.category}
+                  {entry.count > 0 ? ` (${entry.count})` : ''}
+                </option>
+              ))}
+            </select>
+
+            <div className="relative flex-1 sm:w-48">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#58546B]" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search notes & replies..."
+                aria-label="Search owner important notes"
+                className="studio-input !pl-8 !py-1.5 text-xs bg-white"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Quick Department Filter Buttons */}
         <div
-          role="tablist"
-          aria-label="Filter owner important notes"
-          className="flex flex-wrap items-center gap-1 rounded-xl border-2 border-[#14121E] bg-white p-1 w-full lg:w-auto"
+          role="group"
+          aria-label="Quick filter important notes by department"
+          className="flex flex-wrap items-center gap-1.5"
         >
-          {filterTabs.map((tab) => {
-            const active = filterTab === tab.id;
+          <button
+            type="button"
+            onClick={() => setCategoryFilter('all')}
+            aria-pressed={categoryFilter === 'all'}
+            className={`rounded-lg border border-[#14121E] px-2.5 py-1 text-[11px] font-extrabold transition whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
+              categoryFilter === 'all'
+                ? 'bg-[#14121E] text-[#D7FF40]'
+                : 'bg-white text-[#14121E] hover:bg-[#FFFBF4]'
+            }`}
+          >
+            All Departments
+          </button>
+          {quickFilterCategories.map((entry) => {
+            const isSelected =
+              categoryFilter !== 'all' &&
+              categoryFilter.toLowerCase() === entry.category.toLowerCase();
             return (
               <button
-                key={tab.id}
+                key={entry.category}
                 type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setFilterTab(tab.id)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-extrabold transition whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
-                  active
+                onClick={() =>
+                  setCategoryFilter((prev) =>
+                    prev !== 'all' && prev.toLowerCase() === entry.category.toLowerCase()
+                      ? 'all'
+                      : entry.category,
+                  )
+                }
+                aria-pressed={isSelected}
+                className={`rounded-lg border border-[#14121E] px-2.5 py-1 text-[11px] font-extrabold transition whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
+                  isSelected
                     ? 'bg-[#14121E] text-[#D7FF40]'
-                    : 'text-[#14121E] hover:bg-[#F5F2EB]'
+                    : 'bg-white text-[#14121E] hover:bg-[#FFFBF4]'
                 }`}
               >
-                <span>{tab.label}</span>
-                <span className="font-mono text-[11px] tabular-nums opacity-85">
-                  ({tab.count})
-                </span>
+                <span>{entry.category}</span>
+                {entry.count > 0 && (
+                  <span className="font-mono text-[10px] tabular-nums opacity-80">
+                    ({entry.count})
+                  </span>
+                )}
               </button>
             );
           })}
-        </div>
-
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-          <select
-            aria-label="Filter important notes by priority level"
-            value={priorityFilter}
-            onChange={(e) => setPriorityFilter(e.target.value as OwnerNotePriorityLevel | 'all')}
-            className="studio-input !w-auto !py-1.5 text-xs font-bold bg-white"
+          <button
+            type="button"
+            onClick={() => {
+              setTagsDrawerOpen(true);
+              setPhonesDrawerOpen(false);
+              setHistoryDrawerOpen(false);
+            }}
+            className="rounded-lg border border-dashed border-[#14121E]/50 bg-transparent px-2.5 py-1 text-[11px] font-extrabold text-[#58546B] hover:border-[#14121E] hover:text-[#14121E] transition whitespace-nowrap shrink-0 inline-flex items-center gap-1"
           >
-            <option value="all">All Priorities (P1–P4)</option>
-            {OWNER_NOTE_PRIORITIES.map((p) => (
-              <option key={p.value} value={p.value}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Filter important notes by topic"
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value as OwnerNoteCategory | 'all')}
-            className="studio-input !w-auto !py-1.5 text-xs font-bold bg-white"
-          >
-            <option value="all">All Topics</option>
-            {OWNER_NOTE_CATEGORIES.map((cat) => (
-              <option key={cat} value={cat}>
-                {cat}
-              </option>
-            ))}
-          </select>
-
-          <div className="relative flex-1 sm:w-48">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#58546B]" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search notes & replies..."
-              aria-label="Search owner important notes"
-              className="studio-input !pl-8 !py-1.5 text-xs bg-white"
-            />
-          </div>
+            <Plus className="h-3 w-3" />
+            Custom Tag
+          </button>
         </div>
       </div>
 
@@ -1246,6 +1669,24 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
                             >
                               <option value="urgent">Urgent</option>
                               <option value="minor">Minor</option>
+                            </select>
+                            <select
+                              aria-label="Edit department tag"
+                              value={editCategoryDraft}
+                              onChange={(e) =>
+                                setEditCategoryDraft(e.target.value as OwnerNoteCategory)
+                              }
+                              className="studio-input !w-auto !py-1 text-xs font-bold"
+                            >
+                              {collectOwnerNoteCategories(
+                                [{ category: editCategoryDraft }],
+                                allCategories,
+                                OWNER_NOTE_CATEGORIES,
+                              ).map((cat) => (
+                                <option key={cat} value={cat}>
+                                  {cat}
+                                </option>
+                              ))}
                             </select>
                           </div>
                           <div className="flex items-center gap-1.5">
