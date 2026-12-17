@@ -64,6 +64,7 @@ import {
   type AutomationConfig,
 } from '../utils/automationEngine';
 import { Modal } from './Modal';
+import { getClientAuthHeaders, reportApiDiagnosticError } from '../lib/apiClient';
 
 interface LeadContactSheetViewProps {
   ownerId: string;
@@ -87,6 +88,9 @@ interface LeadContactSheetViewProps {
     phone: string;
     clientRemarks: string;
   }) => void;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -283,6 +287,9 @@ export function LeadContactSheetView({
   onDeleteLeadContact,
   onCreateDeal,
   onScheduleFollowUp,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
   onNotify,
 }: LeadContactSheetViewProps) {
   const todayIso = useMemo(() => formatIsoDateLocal(new Date()), []);
@@ -511,9 +518,10 @@ export function LeadContactSheetView({
                     : 'text/plain');
 
           if (fileBase64 || textContent) {
+            const authHeaders = await getClientAuthHeaders();
             const resp = await fetch('/api/leads/analyze', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: { 'Content-Type': 'application/json', ...authHeaders },
               body: JSON.stringify({
                 fileName: file.name,
                 mimeType: effectiveMime,
@@ -540,8 +548,11 @@ export function LeadContactSheetView({
               aiSummary = payload.documentSummary;
               finalLabel = `${result.formatLabel} · Deep AI Extracted`;
               finalWarning = undefined;
-            } else if (!resp.ok && finalLeads.length === 0 && payload.error) {
-              finalWarning = payload.error;
+            } else if (!resp.ok) {
+              if (payload.error) {
+                reportApiDiagnosticError('/api/leads/analyze', resp.status, payload.error);
+                if (finalLeads.length === 0) finalWarning = payload.error;
+              }
             }
           }
         } catch {
@@ -2037,6 +2048,22 @@ export function LeadContactSheetView({
               </article>
             );
           })}
+        </div>
+      )}
+
+      {hasMore && onLoadMore && (
+        <div className="studio-card-sm px-4 py-3 flex flex-wrap items-center justify-between gap-2 bg-[#FFFDF8]">
+          <span className="text-xs font-bold text-[#5B586B]">
+            Showing up to {leadContacts.length} latest leads (quota-safe pagination active)
+          </span>
+          <button
+            type="button"
+            disabled={loadingMore}
+            onClick={onLoadMore}
+            className="studio-btn-primary px-4 py-1.5 text-xs disabled:opacity-60"
+          >
+            {loadingMore ? 'Loading more...' : 'Load More (+100)'}
+          </button>
         </div>
       )}
 

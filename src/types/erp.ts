@@ -811,6 +811,7 @@ export interface SalesPerformanceRecord {
 
 export type FollowUpPriority = 'low' | 'normal' | 'urgent';
 export type FollowUpStatus = 'upcoming' | 'completed' | 'snoozed';
+export type ClientVisitStatus = 'none' | 'going_to_visit' | 'on_visit' | 'visited_client';
 
 export interface FollowUpReminder {
   id: string;
@@ -826,10 +827,39 @@ export interface FollowUpReminder {
   nextAction: string;
   priority: FollowUpPriority;
   status: FollowUpStatus;
+  visitStatus?: ClientVisitStatus;
+  visitUpdatedAt?: string;
+  visitUpdatedBy?: string;
   assignedTo: string;
   createdBy: string;
   notifyAdmin: boolean;
 }
+
+export const CLIENT_VISIT_STATUSES: {
+  value: Exclude<ClientVisitStatus, 'none'>;
+  label: string;
+  shortLabel: string;
+  hint: string;
+}[] = [
+  {
+    value: 'going_to_visit',
+    label: 'Going to Visit',
+    shortLabel: 'Going to Visit',
+    hint: 'Employee needs to go / scheduled for an in-person client visit',
+  },
+  {
+    value: 'on_visit',
+    label: 'On Visit',
+    shortLabel: 'On Visit',
+    hint: 'Employee is currently out on the client visit right now',
+  },
+  {
+    value: 'visited_client',
+    label: 'Visited Client',
+    shortLabel: 'Visited Client',
+    hint: 'Employee completed the in-person client visit after the call',
+  },
+];
 
 export const EMPLOYEE_PROFILE_STATUSES: { value: EmployeeProfileStatus; label: string }[] = [
   { value: 'active', label: 'Active' },

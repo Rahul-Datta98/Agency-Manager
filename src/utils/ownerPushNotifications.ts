@@ -9,6 +9,7 @@ import {
   normalizeOwnerPhoneNumber,
   resolveOwnerNotePriority,
 } from './ownerNotes';
+import { getClientAuthHeaders, reportApiDiagnosticError } from '../lib/apiClient';
 
 export type AppNotificationPermissionState = NotificationPermission | 'unsupported';
 
@@ -99,9 +100,11 @@ export interface DispatchPushStatusInfo {
 
 export async function fetchOwnerPushProviderStatus(): Promise<DispatchPushStatusInfo> {
   try {
+    const authHeaders = await getClientAuthHeaders();
     const res = await fetch('/api/owner-notes/push-status', {
       method: 'GET',
       cache: 'no-store',
+      headers: { ...authHeaders },
     });
     if (!res.ok) {
       return { smsConfigured: false, whatsappConfigured: false, webhookConfigured: false };
@@ -140,9 +143,10 @@ export async function dispatchOwnerNotePushNotifications(input: {
 
   // 2. Server-side Phone Push Notification dispatch (SMS / WhatsApp / Webhook + queued receipt)
   try {
+    const authHeaders = await getClientAuthHeaders();
     const res = await fetch('/api/owner-notes/push', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify({
         trigger: input.trigger,
         agencyName: input.agencyName || 'Desi Muchads',
@@ -168,6 +172,9 @@ export async function dispatchOwnerNotePushNotifications(input: {
         })),
       }),
     });
+    if (!res.ok) {
+      reportApiDiagnosticError('/api/owner-notes/push', res.status, `Push failed (${res.status})`);
+    }
 
     if (res.ok) {
       const payload = (await res.json()) as {

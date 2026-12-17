@@ -33,26 +33,35 @@ import {
   resendCurrentUserVerificationEmail,
   signInWithEmailPassword,
 } from './lib/firebase';
+import { setApiAdminSessionToken } from './lib/apiClient';
 import {
   clearWorkspaceInFirestore,
   createFirestoreRecord,
   createFirestoreRecordsBatch,
   createWorkspaceRoleWithAccess,
+  createWorkspaceRealtimeController,
   deleteEmployeePdfDocument,
   deleteFirestoreRecord,
   deleteWorkspaceRoleWithAccess,
+  exportAllWorkspaceCollectionsForBackup,
   fetchAccessibleWorkspaces,
   fetchEmployeePdfDocument,
   loadWorkspaceFromFirestore,
   saveEmployeePdfDocument,
   saveWorkspaceSettingsInFirestore,
   subscribeToUserWorkspaceAccess,
-  subscribeToWorkspaceRealtime,
   syncLocalWorkspaceToFirestore,
   updateFirestoreRecord,
   updateUserProfileInFirestore,
   updateWorkspaceRoleWithAccess,
+  type WorkspaceRealtimeController,
 } from './lib/erpStore';
+import {
+  COLLECTION_LIMIT_STEP,
+  DEFAULT_COLLECTION_LIMIT,
+  getCollectionsForNav,
+  type CollectionKey,
+} from './utils/collectionRouting';
 import {
   classifySyncError,
   DESI_MUCHADS_SHARED_WORKSPACE_ID,
@@ -78,6 +87,7 @@ import type {
   Campaign,
   ChatterLog,
   Client,
+  ClientVisitStatus,
   CreativeAsset,
   CreativeStatus,
   Deal,
@@ -216,6 +226,15 @@ import {
   type ScopeCreepAlert,
   type StuckDeliverableAlert,
 } from './utils/automationEngine';
+import {
+  buildWorkspaceSwitcherOptions,
+  isLegacyMeridianWorkspaceName,
+  normalizeAgencyBrandName,
+  resolveAvailableDashboardTabs,
+  resolveDashboardTabFromRole,
+  resolveImportantNotesAccess,
+  type DashboardTabMode,
+} from './utils/workspaceTabs';
 
 const LEGACY_SANDBOX_KEY = 'meridian_erp_sandbox_v3';
 const WORKSPACE_STORAGE_KEY = 'meridian_erp_workspace_v4';
@@ -356,10 +375,19 @@ function loadLocalWorkspace(): ErpDataset {
           ownerNotes: Array.isArray(parsed.ownerNotes) ? parsed.ownerNotes : [],
           ownerPhoneTargets: Array.isArray(parsed.ownerPhoneTargets) ? parsed.ownerPhoneTargets : [],
         };
+        const normalizedAgency = normalizeAgencyBrandName(merged.profile.agencyName);
+        if (normalizedAgency !== merged.profile.agencyName) {
+          merged.profile = {
+            ...merged.profile,
+            agencyName: normalizedAgency,
+          };
+        }
         // Auto-upgrade empty legacy default profile to Desi Muchads + INR + 18% GST
         if (countDatasetRecords(merged) === 0) {
           const isLegacyName =
-            !merged.profile.agencyName || merged.profile.agencyName === 'My Marketing Agency';
+            !parsed.profile?.agencyName ||
+            parsed.profile?.agencyName === 'My Marketing Agency' ||
+            isLegacyMeridianWorkspaceName(parsed.profile?.agencyName);
           if (isLegacyName) {
             merged.profile = {
               ...merged.profile,
@@ -552,12 +580,57 @@ export default function App() {
   const isOwnWorkspace = permissions.isOwnWorkspace;
   const isSharedHq = permissions.isSharedHq;
   const isRevoked = permissions.isRevoked;
+  const isAccessPending = permissions.isAccessPending;
   const canManageTeam = permissions.canManageTeam;
   const canEditAccess = canManageTeam && activeRole === 'owner';
-  const isOwnerNotesVisible = canManageTeam && activeRole === 'owner';
+  const canEditActiveWorkspace = permissions.canEditOperations;
+
+  // Keep client API auth helper in sync with any active server-signed Admin Panel token
+  useEffect(() => {
+    setApiAdminSessionToken(adminSession?.token ?? null);
+  }, [adminSession]);
+
+  const [collectionLimits, setCollectionLimits] = useState<Partial<Record<CollectionKey, number>>>({});
+  const [collectionHasMore, setCollectionHasMore] = useState<Partial<Record<CollectionKey, boolean>>>({});
+  const realtimeControllerRef = useRef<WorkspaceRealtimeController | null>(null);
+  const collectionLimitsRef = useRef(collectionLimits);
+  collectionLimitsRef.current = collectionLimits;
+
+  const handleLoadMoreCollection = useCallback((col: CollectionKey) => {
+    setCollectionLimits((prev) => ({
+      ...prev,
+      [col]: (prev[col] ?? DEFAULT_COLLECTION_LIMIT) + COLLECTION_LIMIT_STEP,
+    }));
+  }, []);
+  const notesAccess = useMemo(
+    () =>
+      resolveImportantNotesAccess({
+        activeRole,
+        canManageTeam,
+        canEditOperations: canEditActiveWorkspace,
+      }),
+    [activeRole, canManageTeam, canEditActiveWorkspace],
+  );
+  const isOwnerNotesVisible = notesAccess.canView;
   const canOpenAdminPanel =
     activeRole === 'owner' ? canManageTeam : activeRole === 'account_manager';
-  const canEditActiveWorkspace = permissions.canEditOperations;
+
+  const activeDashboardTab = useMemo(
+    () => resolveDashboardTabFromRole(activeRole, canManageTeam),
+    [activeRole, canManageTeam],
+  );
+  const availableDashboardTabs = useMemo(
+    () => resolveAvailableDashboardTabs({ canManageTeam, activeRole }),
+    [canManageTeam, activeRole],
+  );
+  const workspaceSwitcherOptions = useMemo(
+    () =>
+      buildWorkspaceSwitcherOptions({
+        userUid: user?.uid ?? null,
+        sharedWorkspaces,
+      }),
+    [user?.uid, sharedWorkspaces],
+  );
 
   const currentOwnerDisplayName = useMemo(
     () =>
@@ -696,6 +769,13 @@ export default function App() {
       }
     },
     [canManageTeam, activeMembership],
+  );
+
+  const handleSelectDashboardTab = useCallback(
+    (tab: DashboardTabMode) => {
+      handleChangeActiveRole(tab === 'personal_owner' ? 'owner' : 'creative_media');
+    },
+    [handleChangeActiveRole],
   );
 
   const showToast = useCallback(
@@ -1036,13 +1116,17 @@ export default function App() {
           hasAdminSession: Boolean(adminSessionRef.current),
         });
 
-        if (resolvedPerms.isRevoked) {
+        if (resolvedPerms.isRevoked || resolvedPerms.isAccessPending) {
           setActiveRole('client_viewer');
           setLocalPendingCount(0);
+          setCollectionLimits({});
+          setCollectionHasMore({});
           setSyncState('live');
-          setAuthError(
-            `Your access to ${matchedMembership?.agencyName ?? 'Desi Muchads HQ'} is currently suspended. Contact an admin or switch to your Personal Workspace.`,
-          );
+          if (resolvedPerms.isRevoked) {
+            setAuthError(
+              `Your access to ${matchedMembership?.agencyName ?? 'Desi Muchads HQ'} is currently suspended. Contact an admin or switch to your Personal Workspace.`,
+            );
+          }
           setLoadingCloud(false);
           return;
         }
@@ -1054,6 +1138,8 @@ export default function App() {
           firebaseUser.displayName ?? 'Agency Owner',
           bumpQuota,
           resolvedPerms.canManageTeam,
+          resolvedPerms.effectiveRole !== 'client_viewer',
+          [],
         );
         setData(loaded.dataset);
         if (loaded.settings.mrrGoal >= 1000) {
@@ -1216,9 +1302,19 @@ export default function App() {
     showToast,
   ]);
 
-  // Real-time Firestore onSnapshot listeners so clients & ERP records sync live between Mobile & PC
+  // Real-time quota-safe Firestore listeners: subscribe only to the active ERP module's
+  // collections and cleanly unsubscribe when switching views or roles.
   useEffect(() => {
-    if (!authReady || !userUid || !userEmailVerified || !activeWorkspaceOwnerId || isRevoked) {
+    if (
+      !authReady ||
+      !userUid ||
+      !userEmailVerified ||
+      !activeWorkspaceOwnerId ||
+      isRevoked ||
+      isAccessPending
+    ) {
+      realtimeControllerRef.current?.destroy();
+      realtimeControllerRef.current = null;
       return;
     }
 
@@ -1228,137 +1324,158 @@ export default function App() {
     seenOwnerNoteIdsRef.current = new Set();
     ownerNoteSignaturesRef.current = new Map();
 
-    const unsubscribeRealtime = subscribeToWorkspaceRealtime(activeWorkspaceOwnerId, {
-      onCollectionData: (colName, items, meta) => {
-        if (colName === 'ownerNotes') {
-          const incomingOwnerNotes = items as unknown as OwnerNote[];
-          if (!ownerNotesHydratedRef.current) {
-            for (const n of incomingOwnerNotes) {
-              seenOwnerNoteIdsRef.current.add(n.id);
-              ownerNoteSignaturesRef.current.set(n.id, buildOwnerNoteSignature(n));
-            }
-            ownerNotesHydratedRef.current = true;
-          } else if (!meta.hasPendingWrites && canManageTeam) {
-            const remoteChanges = findRemoteOwnerNoteChanges(
-              incomingOwnerNotes,
-              ownerNoteSignaturesRef.current,
-              localEmittedOwnerNoteSigsRef.current,
-            );
-            const nextSigMap = new Map<string, string>();
-            for (const n of incomingOwnerNotes) {
-              seenOwnerNoteIdsRef.current.add(n.id);
-              nextSigMap.set(n.id, buildOwnerNoteSignature(n));
-            }
-            ownerNoteSignaturesRef.current = nextSigMap;
-            if (remoteChanges.length > 0) {
-              const latestChange = remoteChanges[0];
-              const latestNote = latestChange.note;
-              const pMeta = getOwnerPriorityMeta(resolveOwnerNotePriority(latestNote));
-              const verb = latestChange.trigger === 'created' ? 'Posted' : 'Updated';
-              showToast(
-                `[${pMeta.code} ${latestNote.severity === 'urgent' ? 'URGENT' : 'NOTE'} · ${verb}] ${latestNote.title}`,
-                'View Board',
-                'home',
-                {
-                  subtitle: `By ${latestNote.handledBy || latestNote.createdBy} · ${latestNote.category}`,
-                  isRemoteLive: true,
-                },
+    const controller = createWorkspaceRealtimeController(
+      activeWorkspaceOwnerId,
+      {
+        onCollectionData: (colName, items, meta) => {
+          setCollectionHasMore((prev) => {
+            const nextVal = Boolean(meta.hasMore);
+            return prev[colName] === nextVal ? prev : { ...prev, [colName]: nextVal };
+          });
+          if (colName === 'ownerNotes') {
+            const incomingOwnerNotes = items as unknown as OwnerNote[];
+            if (!ownerNotesHydratedRef.current) {
+              for (const n of incomingOwnerNotes) {
+                seenOwnerNoteIdsRef.current.add(n.id);
+                ownerNoteSignaturesRef.current.set(n.id, buildOwnerNoteSignature(n));
+              }
+              ownerNotesHydratedRef.current = true;
+            } else if (!meta.hasPendingWrites && notesAccess.canView) {
+              const remoteChanges = findRemoteOwnerNoteChanges(
+                incomingOwnerNotes,
+                ownerNoteSignaturesRef.current,
+                localEmittedOwnerNoteSigsRef.current,
               );
-              void sendAppPushNotification({
-                title: `${pMeta.code} Important Note ${verb}`,
-                body: `${latestNote.title} (${latestNote.category} · ${latestNote.handledBy || latestNote.createdBy})`,
-                tag: `owner-note-${latestNote.id}`,
-                requireInteraction:
-                  latestNote.severity === 'urgent' ||
-                  resolveOwnerNotePriority(latestNote) === 'p1_critical',
-              });
+              const nextSigMap = new Map<string, string>();
+              for (const n of incomingOwnerNotes) {
+                seenOwnerNoteIdsRef.current.add(n.id);
+                nextSigMap.set(n.id, buildOwnerNoteSignature(n));
+              }
+              ownerNoteSignaturesRef.current = nextSigMap;
+              if (remoteChanges.length > 0) {
+                const latestChange = remoteChanges[0];
+                const latestNote = latestChange.note;
+                const pMeta = getOwnerPriorityMeta(resolveOwnerNotePriority(latestNote));
+                const verb = latestChange.trigger === 'created' ? 'Posted' : 'Updated';
+                showToast(
+                  `[${pMeta.code} ${latestNote.severity === 'urgent' ? 'URGENT' : 'NOTE'} · ${verb}] ${latestNote.title}`,
+                  'View Board',
+                  'home',
+                  {
+                    subtitle: `By ${latestNote.handledBy || latestNote.createdBy} · ${latestNote.category}`,
+                    isRemoteLive: true,
+                  },
+                );
+                void sendAppPushNotification({
+                  title: `${pMeta.code} Important Note ${verb}`,
+                  body: `${latestNote.title} (${latestNote.category} · ${latestNote.handledBy || latestNote.createdBy})`,
+                  tag: `owner-note-${latestNote.id}`,
+                  requireInteraction:
+                    latestNote.severity === 'urgent' ||
+                    resolveOwnerNotePriority(latestNote) === 'p1_critical',
+                });
+              }
             }
           }
-        }
-        if (colName === 'chatterLogs') {
-          const incomingLogs = items as unknown as ChatterLog[];
-          if (!chatterHydratedRef.current) {
-            for (const log of incomingLogs) {
-              seenLogIdsRef.current.add(log.id);
-            }
-            chatterHydratedRef.current = true;
-          } else if (!meta.hasPendingWrites) {
-            const remoteChanges = findNewRemoteActivityLogs(
-              incomingLogs,
-              seenLogIdsRef.current,
-              localEmittedLogIdsRef.current,
-            );
-            for (const log of incomingLogs) {
-              seenLogIdsRef.current.add(log.id);
-            }
-            if (remoteChanges.length > 0) {
-              const latest = remoteChanges[0];
-              const target = mapRecordTypeToNav(latest.recordType);
-              const extraCount =
-                remoteChanges.length > 1 ? ` (+${remoteChanges.length - 1} more)` : '';
-              showToast(
-                `${latest.author}: ${latest.message}${extraCount}`,
-                `View ${target.label}`,
-                target.nav,
-                {
-                  subtitle: `Live change synced · ${latest.recordTitle || target.label}`,
-                  actionCrmTab: target.crmSubTab,
-                  isRemoteLive: true,
-                },
+          if (colName === 'chatterLogs') {
+            const incomingLogs = items as unknown as ChatterLog[];
+            if (!chatterHydratedRef.current) {
+              for (const log of incomingLogs) {
+                seenLogIdsRef.current.add(log.id);
+              }
+              chatterHydratedRef.current = true;
+            } else if (!meta.hasPendingWrites) {
+              const remoteChanges = findNewRemoteActivityLogs(
+                incomingLogs,
+                seenLogIdsRef.current,
+                localEmittedLogIdsRef.current,
               );
+              for (const log of incomingLogs) {
+                seenLogIdsRef.current.add(log.id);
+              }
+              if (remoteChanges.length > 0) {
+                const latest = remoteChanges[0];
+                const target = mapRecordTypeToNav(latest.recordType);
+                const extraCount =
+                  remoteChanges.length > 1 ? ` (+${remoteChanges.length - 1} more)` : '';
+                showToast(
+                  `${latest.author}: ${latest.message}${extraCount}`,
+                  `View ${target.label}`,
+                  target.nav,
+                  {
+                    subtitle: `Live change synced · ${latest.recordTitle || target.label}`,
+                    actionCrmTab: target.crmSubTab,
+                    isRemoteLive: true,
+                  },
+                );
+              }
             }
           }
-        }
-        setData((prev) => ({
-          ...prev,
-          [colName]: items,
-        }));
-        if (!meta.fromCache) {
-          setLastSyncedAt(Date.now());
-        }
-        setSyncState(
-          meta.hasPendingWrites ? 'saving' : meta.fromCache ? 'offline_cached' : 'live',
-        );
+          setData((prev) => ({
+            ...prev,
+            [colName]: items,
+          }));
+          if (!meta.fromCache) {
+            setLastSyncedAt(Date.now());
+          }
+          setSyncState(
+            meta.hasPendingWrites ? 'saving' : meta.fromCache ? 'offline_cached' : 'live',
+          );
+        },
+        onSettingsData: (settings, meta) => {
+          if (settings.mrrGoal >= 1000) {
+            setMrrGoal(settings.mrrGoal);
+          }
+          setData((prev) => ({
+            ...prev,
+            profile: {
+              ...prev.profile,
+              agencyName: normalizeAgencyBrandName(settings.agencyName),
+              currency: settings.currency,
+              defaultTaxRate: settings.defaultTaxRate,
+              targetUtilization: settings.targetUtilization,
+            },
+          }));
+          if (!meta.fromCache) {
+            setLastSyncedAt(Date.now());
+          }
+          setSyncState(
+            meta.hasPendingWrites ? 'saving' : meta.fromCache ? 'offline_cached' : 'live',
+          );
+        },
+        onQuota: bumpQuota,
+        onError: (_path, err) => {
+          const classified = classifySyncError(
+            err,
+            userEmailVerified,
+            'Live Firebase sync paused. Check your connection or sign in again.',
+          );
+          setSyncState(classified.kind === 'offline' ? 'offline_cached' : 'error');
+          setAuthError(classified.message);
+        },
       },
-      onSettingsData: (settings, meta) => {
-        if (settings.mrrGoal >= 1000) {
-          setMrrGoal(settings.mrrGoal);
-        }
-        setData((prev) => ({
-          ...prev,
-          profile: {
-            ...prev.profile,
-            agencyName: settings.agencyName,
-            currency: settings.currency,
-            defaultTaxRate: settings.defaultTaxRate,
-            targetUtilization: settings.targetUtilization,
-          },
-        }));
-        if (!meta.fromCache) {
-          setLastSyncedAt(Date.now());
-        }
-        setSyncState(
-          meta.hasPendingWrites ? 'saving' : meta.fromCache ? 'offline_cached' : 'live',
-        );
+      {
+        callerEmail: userEmail ?? '',
+        canReadAllEmployeeProfiles: canManageTeam,
+        canReadOwnerNotes: notesAccess.canView,
       },
-      onQuota: bumpQuota,
-      onError: (_path, err) => {
-        const classified = classifySyncError(
-          err,
-          userEmailVerified,
-          'Live Firebase sync paused. Check your connection or sign in again.',
-        );
-        setSyncState(classified.kind === 'offline' ? 'offline_cached' : 'error');
-        setAuthError(classified.message);
-      },
-    },
-    {
-      callerEmail: userEmail ?? '',
-      canReadAllEmployeeProfiles: canManageTeam,
-    });
+    );
+
+    realtimeControllerRef.current = controller;
+    controller.sync(
+      getCollectionsForNav(activeNav, {
+        dashboardTab: activeDashboardTab,
+        canManageTeam,
+        canViewOwnerNotes: notesAccess.canView,
+      }),
+      collectionLimitsRef.current,
+    );
 
     return () => {
-      unsubscribeRealtime();
+      controller.destroy();
+      if (realtimeControllerRef.current === controller) {
+        realtimeControllerRef.current = null;
+      }
     };
   }, [
     authReady,
@@ -1367,10 +1484,26 @@ export default function App() {
     userEmailVerified,
     activeWorkspaceOwnerId,
     isRevoked,
+    isAccessPending,
     canManageTeam,
+    notesAccess.canView,
     bumpQuota,
     showToast,
   ]);
+
+  // Diff active listeners whenever the user navigates modules, switches Home tabs, or clicks "Load More (+100)"
+  useEffect(() => {
+    const controller = realtimeControllerRef.current;
+    if (!controller) return;
+    controller.sync(
+      getCollectionsForNav(activeNav, {
+        dashboardTab: activeDashboardTab,
+        canManageTeam,
+        canViewOwnerNotes: notesAccess.canView,
+      }),
+      collectionLimits,
+    );
+  }, [activeNav, activeDashboardTab, canManageTeam, notesAccess.canView, collectionLimits]);
 
   const handleCheckEmailVerification = async () => {
     if (!auth.currentUser) return;
@@ -1558,6 +1691,8 @@ export default function App() {
     setSharedWorkspaces([]);
     setActiveWorkspaceOwnerId(null);
     setLocalPendingCount(0);
+    setCollectionLimits({});
+    setCollectionHasMore({});
     setActiveRole('owner');
     setActiveNav('home');
     setData(loadLocalWorkspace());
@@ -2415,7 +2550,9 @@ export default function App() {
         patch.businessName ?? existing?.businessName ?? id,
         patch.status === 'completed'
           ? 'Marked Done'
-          : `${patch.followUpDate ?? existing?.followUpDate ?? ''} ${patch.followUpTime ?? existing?.followUpTime ?? ''}`.trim(),
+          : patch.visitStatus
+            ? `Visit status: ${patch.visitStatus.replace(/_/g, ' ')}`
+            : `${patch.followUpDate ?? existing?.followUpDate ?? ''} ${patch.followUpTime ?? existing?.followUpTime ?? ''}`.trim(),
       ),
     );
     if (patch.status === 'completed' && existing && existing.status !== 'completed') {
@@ -2424,6 +2561,19 @@ export default function App() {
         { followUpsDone: 1 },
       );
     }
+  };
+
+  const handleUpdateReminderVisitStatus = async (
+    id: string,
+    visitStatus: ClientVisitStatus,
+  ) => {
+    const actor =
+      currentOwnerDisplayName || user?.displayName || data.profile.displayName || 'Team Member';
+    await handleUpdateFollowUpReminder(id, {
+      visitStatus,
+      visitUpdatedAt: new Date().toISOString(),
+      visitUpdatedBy: actor,
+    });
   };
 
   // Category 5 Automation: Real-Time Sales Competition Auto-Sync
@@ -2685,12 +2835,21 @@ export default function App() {
     );
   };
 
-  const handleExportBackupNow = () => {
+  const handleExportFullBackupJson = async () => {
     const todayIso = getTodayIsoLocal();
+    const datasetToExport =
+      user && user.emailVerified && !isRevoked && !isAccessPending
+        ? await exportAllWorkspaceCollectionsForBackup(
+            ownerId,
+            data.profile,
+            bumpQuota,
+            canManageTeam,
+          )
+        : data;
     const payload = {
       exportedAt: new Date().toISOString(),
       workspaceOwnerId: ownerId,
-      ...data,
+      ...datasetToExport,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -2706,9 +2865,13 @@ export default function App() {
     appendAutomationLog(
       10,
       `Owner Agency Backup Export`,
-      `Exported full JSON snapshot (${data.clients.length} clients, ${(data.leadContacts ?? []).length} leads).`,
+      `Exported full JSON snapshot (${datasetToExport.clients.length} clients, ${(datasetToExport.leadContacts ?? []).length} leads).`,
     );
     showToast(`Exported full agency backup snapshot (desi-muchads-erp-backup-${todayIso}.json).`);
+  };
+
+  const handleExportBackupNow = () => {
+    void handleExportFullBackupJson();
   };
 
   const handleRunAllDueAutomations = async () => {
@@ -2811,7 +2974,7 @@ export default function App() {
 
   // Fetch external phone push provider status when Owner views the Important Notes board
   useEffect(() => {
-    if (activeRole !== 'owner' && !adminSession) return;
+    if ((activeRole !== 'owner' && !adminSession) || (!user && !adminSession)) return;
     let cancelled = false;
     void fetchOwnerPushProviderStatus().then((status) => {
       if (!cancelled) setOwnerPushProviderStatus(status);
@@ -2819,7 +2982,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeRole, adminSession]);
+  }, [activeRole, adminSession, user?.uid, user?.emailVerified]);
 
   const recordAndBroadcastOwnerPush = async (
     note: OwnerNote,
@@ -4463,7 +4626,7 @@ export default function App() {
       }
     }
 
-    // Owner Urgent Alerts & Priority-Ordered Important Notes surfaced in SLA Radar for Owners only
+    // Team Urgent Alerts & Priority-Ordered Important Notes surfaced in SLA Radar for all internal members
     if (isOwnerNotesVisible) {
       const priorityNotes = sortOwnerNotes(
         (data.ownerNotes ?? []).filter((n) => n.status !== 'resolved'),
@@ -4615,7 +4778,7 @@ export default function App() {
 
         {/* Right Systray: Workspace Switcher, Theme Swatches, Command Palette, Alerts, Firebase Sync */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Active Cloud Workspace Switcher (Shared HQ, Personal, or Invited Workspaces) */}
+          {/* Active Cloud Workspace Switcher (Shared HQ, Personal Owner, or Invited Workspaces — excluding legacy names) */}
           {user && (
             <div className="hidden md:flex items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2 py-1">
               <Users className="w-3.5 h-3.5 text-[var(--studio-pop)] shrink-0" />
@@ -4625,24 +4788,11 @@ export default function App() {
                 onChange={(e) => void handleSwitchWorkspace(e.target.value)}
                 className="bg-transparent text-xs font-bold text-white outline-none cursor-pointer max-w-[155px]"
               >
-                <option value={DESI_MUCHADS_SHARED_WORKSPACE_ID} className="text-[#14121E]">
-                  Desi Muchads HQ (Shared)
-                </option>
-                <option value={user.uid} className="text-[#14121E]">
-                  My Personal Workspace
-                </option>
-                {sharedWorkspaces
-                  .filter(
-                    (ws) =>
-                      ws.status !== 'revoked' &&
-                      ws.ownerId !== DESI_MUCHADS_SHARED_WORKSPACE_ID &&
-                      ws.ownerId !== user.uid,
-                  )
-                  .map((ws) => (
-                    <option key={ws.id} value={ws.ownerId} className="text-[#14121E]">
-                      {ws.agencyName} ({ws.role.replace('_', ' ')})
-                    </option>
-                  ))}
+                {workspaceSwitcherOptions.map((ws) => (
+                  <option key={ws.id} value={ws.id} className="text-[#14121E]">
+                    {ws.label}
+                  </option>
+                ))}
               </select>
             </div>
           )}
@@ -5056,7 +5206,7 @@ export default function App() {
               onClick={() => void handleSwitchWorkspace(user.uid)}
               className="rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 transition whitespace-nowrap"
             >
-              Open My Personal Workspace
+              Open Personal Owner Workspace
             </button>
             <button
               type="button"
@@ -5069,18 +5219,20 @@ export default function App() {
         </div>
       )}
 
-      {/* Role Preview Banner (when owner/co-admin previews a non-owner role) */}
+      {/* Role Preview Banner (when owner/co-admin previews Employee or Manager tab) */}
       {canManageTeam && activeRole !== 'owner' && (
         <div className="bg-[#D7FF40] border-b-2 border-[#14121E] px-3 sm:px-4 py-2 text-xs font-bold text-[#14121E] flex flex-wrap items-center justify-between gap-2 no-print">
           <div className="flex items-center gap-2">
             <Shield className="w-4 h-4 shrink-0" />
             <span>
-              Viewing workspace as{' '}
+              Viewing{' '}
               <strong className="underline">
-                {WORKSPACE_ROLES.find((r) => r.value === activeRole)?.label ?? activeRole}
+                {activeRole === 'creative_media'
+                  ? 'Employee Tab'
+                  : WORKSPACE_ROLES.find((r) => r.value === activeRole)?.label ?? activeRole}
               </strong>
               {activeRole === 'creative_media'
-                ? ' — Employee view: Lead Datasheet, Call Reminders, Tasks & Sales Competition (margins & Admin hidden).'
+                ? ' — Required Employee working fields & live Important Notes (financial margins & Admin hidden).'
                 : activeRole === 'client_viewer'
                   ? ' — Client view: Branded Client Portal, Deliverable Approvals & Helpdesk only.'
                   : ' — Manager view: Operations, CRM, Finance & Automations (Admin Access editing is locked to Owner only).'}
@@ -5091,7 +5243,7 @@ export default function App() {
             onClick={() => handleChangeActiveRole('owner')}
             className="rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-0.5 text-[11px] font-extrabold hover:bg-[#14121E] hover:text-white transition"
           >
-            Return to Owner View
+            Return to Personal Owner
           </button>
         </div>
       )}
@@ -5111,23 +5263,93 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Content Area */}
-      {activeNav === 'home' ? (
+      {/* Clean "Access Pending — Contact Workspace Owner" Gate for Uninvited Signed-In Users */}
+      {user && isAccessPending ? (
+        <main
+          className="flex-1 px-4 py-10 sm:py-16 max-w-2xl w-full mx-auto"
+          data-testid="access-pending-screen"
+        >
+          <div className="studio-card p-6 sm:p-8 bg-white space-y-5">
+            <div className="inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#FEF3C7] px-3 py-1.5 text-xs font-extrabold text-[#92400E]">
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>Access Pending — Contact Workspace Owner</span>
+            </div>
+            <div className="space-y-2">
+              <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#14121E]">
+                Your account is signed in, but not yet invited
+              </h1>
+              <p className="text-sm text-[#5B586B] leading-relaxed">
+                You are signed in as <strong className="text-[#14121E]">{user.email}</strong>. Ask the{' '}
+                <strong>Desi Muchads HQ</strong> Workspace Owner or Admin to add your email in{' '}
+                <em>Admin Panel → Team &amp; Role Access</em>. Once added, tap Re-check Access below.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => void refreshCloudWorkspace(user, activeWorkspaceOwnerId ?? DESI_MUCHADS_SHARED_WORKSPACE_ID)}
+                className="studio-btn-primary px-4 py-2 text-xs"
+              >
+                <RefreshCw className="w-4 h-4" />
+                Re-check Access
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSwitchWorkspace(user.uid)}
+                className="studio-btn-outline px-4 py-2 text-xs"
+              >
+                Open Personal Owner Workspace
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="studio-btn-outline px-4 py-2 text-xs"
+              >
+                <LogOut className="w-4 h-4" />
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </main>
+      ) : activeNav === 'home' ? (
         <OdooHomeView
-          agencyName={data.profile.agencyName}
+          agencyName={normalizeAgencyBrandName(data.profile.agencyName)}
           currency={data.profile.currency}
           summary={summary}
           counts={badgeCounts}
           chatterLogs={data.chatterLogs}
           ownerNotes={data.ownerNotes ?? []}
-          ownerPhoneTargets={data.ownerPhoneTargets ?? []}
-          ownerPushLogs={ownerPushLogs}
+          ownerPhoneTargets={notesAccess.canViewOwnerPhones ? data.ownerPhoneTargets ?? [] : []}
+          ownerPushLogs={notesAccess.canViewOwnerPhones ? ownerPushLogs : []}
           appPushPermission={appPushPermission}
           ownerPushProviderStatus={ownerPushProviderStatus}
           ownerId={ownerId}
           currentOwnerName={currentOwnerDisplayName}
           ownerCandidates={ownerCandidates}
-          isOwnerView={isOwnerNotesVisible}
+          isOwnerView={notesAccess.canManage}
+          canViewImportantNotes={notesAccess.canView}
+          canManageImportantNotes={notesAccess.canManage}
+          canReplyImportantNotes={notesAccess.canReply}
+          activeDashboardTab={activeDashboardTab}
+          availableDashboardTabs={availableDashboardTabs}
+          onSelectDashboardTab={handleSelectDashboardTab}
+          workspaceSwitcherOptions={user ? workspaceSwitcherOptions : []}
+          activeWorkspaceOwnerId={ownerId}
+          onSwitchWorkspace={user ? handleSwitchWorkspace : undefined}
+          viewerEmail={userEmail}
+          leadContacts={data.leadContacts ?? []}
+          followUpReminders={data.followUpReminders ?? []}
+          tasks={data.tasks}
+          calendarEvents={data.calendarEvents}
+          timeEntries={data.timeEntries}
+          employeeProfiles={data.employeeProfiles ?? []}
+          onUpdateLeadStatus={(id, status) => handleUpdateLeadContact(id, { status })}
+          onUpdateTaskStatus={(id, status) => handleUpdateTask(id, { status })}
+          onCompleteReminder={(id) =>
+            handleUpdateFollowUpReminder(id, { status: 'completed' })
+          }
+          onUpdateReminderVisitStatus={handleUpdateReminderVisitStatus}
+          onLogCallClick={handleLogCallClick}
           syncState={syncState}
           mrrGoal={mrrGoal}
           onChangeMrrGoal={handleChangeMrrGoal}
@@ -5301,14 +5523,17 @@ export default function App() {
                   expenses={data.expenses}
                   chatterLogs={data.chatterLogs}
                   ownerNotes={data.ownerNotes ?? []}
-                  ownerPhoneTargets={data.ownerPhoneTargets ?? []}
-                  ownerPushLogs={ownerPushLogs}
+                  ownerPhoneTargets={notesAccess.canViewOwnerPhones ? data.ownerPhoneTargets ?? [] : []}
+                  ownerPushLogs={notesAccess.canViewOwnerPhones ? ownerPushLogs : []}
                   appPushPermission={appPushPermission}
                   ownerPushProviderStatus={ownerPushProviderStatus}
                   ownerId={ownerId}
                   currentOwnerName={currentOwnerDisplayName}
                   ownerCandidates={ownerCandidates}
-                  isOwnerView={isOwnerNotesVisible}
+                  isOwnerView={notesAccess.canManage}
+                  canViewImportantNotes={notesAccess.canView}
+                  canManageImportantNotes={notesAccess.canManage}
+                  canReplyImportantNotes={notesAccess.canReply}
                   syncState={syncState}
                   activeRole={activeRole}
                   onNavigate={navigateTo}
@@ -5342,6 +5567,8 @@ export default function App() {
                   onToggleDone={handleToggleChatterDone}
                   onDeleteLog={handleDeleteChatterLog}
                   onJumpToRecord={handleJumpToRecord}
+                  hasMore={Boolean(collectionHasMore.chatterLogs)}
+                  onLoadMore={() => handleLoadMoreCollection('chatterLogs')}
                 />
               )}
 
@@ -5430,6 +5657,8 @@ export default function App() {
                   onConvertDealToClient={handleConvertDealToClient}
                   onCreateQuotationFromDeal={handleCreateQuotationFromDeal}
                   onOpenChatter={setChatterCtx}
+                  hasMoreLeads={Boolean(collectionHasMore.leadContacts)}
+                  onLoadMoreLeads={() => handleLoadMoreCollection('leadContacts')}
                   onNotify={(msg) => showToast(msg)}
                 />
               )}
@@ -5504,6 +5733,8 @@ export default function App() {
                   onDeleteTimeEntry={handleDeleteTimeEntry}
                   onCreateMember={handleCreateMember}
                   onDeleteMember={handleDeleteMember}
+                  hasMore={Boolean(collectionHasMore.timeEntries)}
+                  onLoadMore={() => handleLoadMoreCollection('timeEntries')}
                 />
               )}
 
@@ -5531,6 +5762,10 @@ export default function App() {
                   onDeleteRecurringExpense={handleDeleteRecurringExpense}
                   onPostRecurringExpense={handlePostRecurringExpense}
                   onCreateChangeOrderQuote={handleCreateChangeOrderFromAlert}
+                  hasMoreInvoices={Boolean(collectionHasMore.invoices)}
+                  onLoadMoreInvoices={() => handleLoadMoreCollection('invoices')}
+                  hasMoreExpenses={Boolean(collectionHasMore.expenses)}
+                  onLoadMoreExpenses={() => handleLoadMoreCollection('expenses')}
                   onNotify={(msg) => showToast(msg)}
                 />
               )}
@@ -5739,6 +5974,8 @@ export default function App() {
                   onDeleteWorkspaceRole={handleDeleteWorkspaceRole}
                   fullDataset={data}
                   clearingData={clearingData}
+                  emailVerified={user ? user.emailVerified : null}
+                  onExportFullBackup={handleExportFullBackupJson}
                   onImportWorkspaceBackup={handleImportWorkspaceBackup}
                 />
               )}

@@ -112,7 +112,7 @@ test('resolveEffectiveWorkspacePermissions matches Firestore rules 1:1 for admin
   assert.equal(primaryAdmin.canEditOperations, true);
   assert.equal(primaryAdmin.effectiveRole, 'owner');
 
-  const defaultTeamMember = resolveEffectiveWorkspacePermissions({
+  const uninvitedUser = resolveEffectiveWorkspacePermissions({
     isFirebaseSignedIn: true,
     userUid: 'uid_member',
     userEmail: 'newmember@gmail.com',
@@ -121,10 +121,11 @@ test('resolveEffectiveWorkspacePermissions matches Firestore rules 1:1 for admin
     unlockedAdminMode: false,
     hasAdminSession: false,
   });
-  assert.equal(defaultTeamMember.canManageTeam, false);
-  assert.equal(defaultTeamMember.canEditFinance, true);
-  assert.equal(defaultTeamMember.canEditOperations, true);
-  assert.equal(defaultTeamMember.effectiveRole, 'account_manager');
+  assert.equal(uninvitedUser.isAccessPending, true);
+  assert.equal(uninvitedUser.canManageTeam, false);
+  assert.equal(uninvitedUser.canEditFinance, false);
+  assert.equal(uninvitedUser.canEditOperations, false);
+  assert.equal(uninvitedUser.effectiveRole, 'client_viewer');
 
   const coOwner = resolveEffectiveWorkspacePermissions({
     isFirebaseSignedIn: true,

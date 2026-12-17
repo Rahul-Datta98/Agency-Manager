@@ -30,6 +30,7 @@ import {
   SERVICE_LINE_OPTIONS,
 } from '../types/erp';
 import { buildGmailComposeUrl, formatCurrency } from '../utils/erpCalculations';
+import { getClientAuthHeaders, reportApiDiagnosticError } from '../lib/apiClient';
 
 interface AiProposalResult {
   title: string;
@@ -205,9 +206,10 @@ export function AiCopilotView({
     setErrorMsg(null);
     setLoading(true);
     try {
+      const authHeaders = await getClientAuthHeaders();
       const res = await fetch('/api/ai/proposal', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           agencyName,
           companyName: customCompany,
@@ -219,9 +221,11 @@ export function AiCopilotView({
           tone: proposalTone,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || `Request failed (${res.status})`);
+        const msg = data.error || `Request failed (${res.status})`;
+        reportApiDiagnosticError('/api/ai/proposal', res.status, msg);
+        throw new Error(msg);
       }
       setProposalResult(data.proposal);
     } catch (err) {
@@ -267,9 +271,10 @@ export function AiCopilotView({
     setErrorMsg(null);
     setLoading(true);
     try {
+      const authHeaders = await getClientAuthHeaders();
       const res = await fetch('/api/ai/report', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           agencyName,
           clientName: selectedReportClient.name,
@@ -286,9 +291,11 @@ export function AiCopilotView({
           notes: reportNotes || selectedReportClient.notes,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || `Request failed (${res.status})`);
+        const msg = data.error || `Request failed (${res.status})`;
+        reportApiDiagnosticError('/api/ai/report', res.status, msg);
+        throw new Error(msg);
       }
       setReportResult(data.report);
     } catch (err) {
@@ -303,9 +310,10 @@ export function AiCopilotView({
     setLoading(true);
     const client = clients.find((c) => c.id === creativeClientId);
     try {
+      const authHeaders = await getClientAuthHeaders();
       const res = await fetch('/api/ai/creative', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           mode: creativeMode,
           clientName: client?.name || agencyName,
@@ -315,9 +323,11 @@ export function AiCopilotView({
           offerDetails: creativeOffer,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || `Request failed (${res.status})`);
+        const msg = data.error || `Request failed (${res.status})`;
+        reportApiDiagnosticError('/api/ai/creative', res.status, msg);
+        throw new Error(msg);
       }
       setCreativeResult(data.output);
     } catch (err) {

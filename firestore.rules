@@ -16,6 +16,10 @@ service cloud.firestore {
     }
 
     function isAdmin() {
+      // BOOTSTRAP SAFETY: Keep this primary admin email fallback until a permanent
+      // `/admins/{uid}` document exists in Firestore for every owner/admin UID.
+      // Once `/admins/{uid}` docs are provisioned, you may remove the email check below
+      // so admin privileges rely exclusively on `/admins/{request.auth.uid}`.
       return isVerified() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
         (request.auth.token.email is string && request.auth.token.email.lower() == 'ddatt280@gmail.com')
@@ -58,10 +62,6 @@ service cloud.firestore {
     }
 
     // --- Multi-User Workspace RBAC Helpers ---
-    function isSharedHq(ownerId) {
-      return ownerId == 'desi_muchads_hq';
-    }
-
     function hasWorkspaceRole(ownerId, allowedRoles) {
       return isVerified() &&
         isValidId(ownerId) &&
@@ -69,14 +69,6 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())) &&
         get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.status in ['active', 'invited'] &&
         get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.role in allowedRoles;
-    }
-
-    function isRevokedFromWorkspace(ownerId) {
-      return isVerified() &&
-        isValidId(ownerId) &&
-        request.auth.token.email is string &&
-        exists(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())) &&
-        get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.status == 'revoked';
     }
 
     function isWorkspaceOwner(ownerId) {
@@ -91,8 +83,7 @@ service cloud.firestore {
       return isVerified() && isValidId(ownerId) && (
         ownerId == request.auth.uid ||
         isAdmin() ||
-        hasWorkspaceRole(ownerId, ['owner', 'account_manager', 'creative_media', 'client_viewer']) ||
-        (isSharedHq(ownerId) && !isRevokedFromWorkspace(ownerId))
+        hasWorkspaceRole(ownerId, ['owner', 'account_manager', 'creative_media', 'client_viewer'])
       );
     }
 
@@ -100,8 +91,7 @@ service cloud.firestore {
       return isVerified() && isValidId(ownerId) && (
         ownerId == request.auth.uid ||
         isAdmin() ||
-        hasWorkspaceRole(ownerId, ['owner', 'account_manager', 'creative_media']) ||
-        (isSharedHq(ownerId) && !isRevokedFromWorkspace(ownerId) && !hasWorkspaceRole(ownerId, ['client_viewer']))
+        hasWorkspaceRole(ownerId, ['owner', 'account_manager', 'creative_media'])
       );
     }
 
@@ -109,8 +99,7 @@ service cloud.firestore {
       return isVerified() && isValidId(ownerId) && (
         ownerId == request.auth.uid ||
         isAdmin() ||
-        hasWorkspaceRole(ownerId, ['owner', 'account_manager']) ||
-        (isSharedHq(ownerId) && !isRevokedFromWorkspace(ownerId) && !hasWorkspaceRole(ownerId, ['creative_media', 'client_viewer']))
+        hasWorkspaceRole(ownerId, ['owner', 'account_manager'])
       );
     }
 
@@ -249,7 +238,10 @@ service cloud.firestore {
         isAdmin() ||
         (resource == null && (
           isWorkspaceOwner('desi_muchads_hq') ||
-          accessId.matches('^' + request.auth.uid + '__.*$')
+          accessId.matches('^' + request.auth.uid + '__.*$') ||
+          (request.auth.token.email is string &&
+            accessId.split('__').size() == 2 &&
+            accessId.split('__')[1] == request.auth.token.email.lower())
         )) ||
         (resource != null && (
           existing().ownerId == request.auth.uid ||
@@ -836,7 +828,10 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(invoiceId) && (
-        isAdmin() || canEditFinance(existing().ownerId)
+        isAdmin() || (
+          canEditFinance(existing().ownerId) &&
+          !(existing().status in ['paid', 'void'])
+        )
       );
     }
 
@@ -1620,7 +1615,8 @@ service cloud.firestore {
             'ownerId', 'leadId', 'clientId', 'businessName', 'contactName',
             'phone', 'followUpDate', 'followUpTime', 'clientRemarks',
             'nextAction', 'priority', 'status', 'assignedTo', 'createdBy',
-            'notifyAdmin', 'createdAt', 'updatedAt'
+            'notifyAdmin', 'visitStatus', 'visitUpdatedAt', 'visitUpdatedBy',
+            'createdAt', 'updatedAt'
           ]) &&
           isValidId(data.ownerId) &&
           isStringBounds(data.leadId, 0, 128) &&
@@ -1637,6 +1633,9 @@ service cloud.firestore {
           isStringBounds(data.assignedTo, 0, 100) &&
           isStringBounds(data.createdBy, 0, 100) &&
           data.notifyAdmin is bool &&
+          (!('visitStatus' in data) || data.visitStatus in ['none', 'going_to_visit', 'on_visit', 'visited_client']) &&
+          (!('visitUpdatedAt' in data) || isStringBounds(data.visitUpdatedAt, 0, 64)) &&
+          (!('visitUpdatedBy' in data) || isStringBounds(data.visitUpdatedBy, 0, 100)) &&
           data.createdAt is timestamp &&
           data.updatedAt is timestamp;
       }
@@ -1656,12 +1655,16 @@ service cloud.firestore {
             canEditOperations(existing().ownerId) && (
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
               incoming().diff(existing()).affectedKeys().hasOnly([
+                'visitStatus', 'visitUpdatedAt', 'visitUpdatedBy', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
                 'followUpDate', 'followUpTime', 'status', 'updatedAt'
               ]) ||
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'leadId', 'clientId', 'businessName', 'contactName', 'phone',
                 'followUpDate', 'followUpTime', 'clientRemarks', 'nextAction',
-                'priority', 'status', 'assignedTo', 'createdBy', 'notifyAdmin', 'updatedAt'
+                'priority', 'status', 'assignedTo', 'createdBy', 'notifyAdmin',
+                'visitStatus', 'visitUpdatedAt', 'visitUpdatedBy', 'updatedAt'
               ])
             )
           )
@@ -1704,8 +1707,8 @@ service cloud.firestore {
           data.updatedAt is timestamp;
       }
 
-      allow get: if isVerified() && isValidId(noteId) && isWorkspaceOwner(existing().ownerId);
-      allow list: if isVerified() && isWorkspaceOwner(resource.data.ownerId);
+      allow get: if isVerified() && isValidId(noteId) && canEditOperations(existing().ownerId);
+      allow list: if isVerified() && canEditOperations(resource.data.ownerId);
       allow create: if isVerified() && isValidId(noteId) &&
         isValidOwnerNote(incoming()) &&
         isWorkspaceOwner(incoming().ownerId) &&
@@ -1716,6 +1719,11 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isAdmin() || (
+            canEditOperations(existing().ownerId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'discussionLog', 'updatedAt'
+            ])
+          ) || (
             isWorkspaceOwner(existing().ownerId) && (
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'handledBy', 'resolvedBy', 'updatedAt'
@@ -1725,9 +1733,6 @@ service cloud.firestore {
               ]) ||
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'lastPushAt', 'lastPushSummary', 'updatedAt'
-              ]) ||
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'discussionLog', 'updatedAt'
               ]) ||
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'title', 'details', 'severity', 'priorityLevel', 'category', 'status', 'pinned',

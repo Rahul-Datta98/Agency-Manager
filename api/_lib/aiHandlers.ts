@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import { getOwnerPushProviderStatus } from './ownerPush.ts';
 
 export const AI_MODEL = 'gemini-4-hydrogen';
 
@@ -70,17 +71,29 @@ function extractAiErrorMessage(error: unknown): string {
 }
 
 export function getHealthResult(): HandlerResult {
-  const aiConfigured = Boolean(
-    process.env.GEMINI_API_KEY?.trim() &&
-      process.env.GEMINI_API_KEY.trim() !== 'MY_GEMINI_API_KEY',
+  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const geminiConfigured = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
+  const adminUsername = (process.env.ADMIN_USERNAME || '').trim();
+  const adminPassword = (process.env.ADMIN_PASSWORD || '').trim();
+  const adminConfigured = Boolean(adminUsername && adminPassword);
+  const pushStatus = getOwnerPushProviderStatus();
+  const notificationsConfigured = Boolean(
+    pushStatus.smsConfigured || pushStatus.whatsappConfigured || pushStatus.webhookConfigured,
   );
+  const runtime =
+    process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV) ? 'vercel' : 'local';
+
   return {
     status: 200,
     body: {
+      serverOk: true,
       ok: true,
-      service: 'meridian-studio-erp',
-      model: AI_MODEL,
-      aiConfigured,
+      runtime,
+      timestamp: new Date().toISOString(),
+      geminiConfigured,
+      adminConfigured,
+      notificationsConfigured,
+      service: 'desi-muchads-erp',
     },
   };
 }

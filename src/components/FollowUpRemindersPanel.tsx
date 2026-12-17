@@ -3,11 +3,14 @@ import {
   AlertTriangle,
   BellRing,
   CalendarClock,
+  CheckCheck,
   CheckCircle2,
   Clock,
   Mail,
+  MapPin,
   MessageCircle,
   MessageSquareQuote,
+  Navigation,
   Pencil,
   PhoneCall,
   Plus,
@@ -17,11 +20,12 @@ import {
 } from 'lucide-react';
 import type {
   Client,
+  ClientVisitStatus,
   FollowUpPriority,
   FollowUpReminder,
   LeadContact,
 } from '../types/erp';
-import { FOLLOW_UP_PRIORITIES } from '../types/erp';
+import { CLIENT_VISIT_STATUSES, FOLLOW_UP_PRIORITIES } from '../types/erp';
 import { formatIsoDateLocal, formatNowTimeLocal } from '../utils/calendarUtils';
 import { generateSafeId, sanitizeText } from '../utils/erpCalculations';
 import {
@@ -82,6 +86,21 @@ const PRIORITY_BADGE: Record<FollowUpPriority, string> = {
   low: 'bg-slate-100 text-slate-600 border-[#14121E]/40',
 };
 
+const VISIT_STATUS_BADGE: Record<Exclude<ClientVisitStatus, 'none'>, { label: string; cls: string }> = {
+  going_to_visit: {
+    label: 'GOING TO VISIT',
+    cls: 'bg-[#DBEAFE] text-[#1D4ED8] border-[#1D4ED8]',
+  },
+  on_visit: {
+    label: 'ON VISIT NOW',
+    cls: 'bg-[#FEF08A] text-[#92400E] border-[#D97706]',
+  },
+  visited_client: {
+    label: 'VISITED CLIENT',
+    cls: 'bg-[#DCFCE7] text-[#166534] border-[#16A34A]',
+  },
+};
+
 export function FollowUpRemindersPanel({
   ownerId,
   agencyName = 'Desi Muchads',
@@ -107,6 +126,7 @@ export function FollowUpRemindersPanel({
   const [filter, setFilter] = useState<'active' | 'overdue' | 'today' | 'upcoming' | 'completed'>(
     'active',
   );
+  const [visitFilter, setVisitFilter] = useState<'all' | Exclude<ClientVisitStatus, 'none'>>('all');
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<FollowUpReminder | null>(null);
@@ -202,6 +222,7 @@ export function FollowUpRemindersPanel({
       if (filter === 'today' && reminder.followUpDate !== todayIso) return false;
       if (filter === 'upcoming' && urgency !== 'upcoming') return false;
       if (filter === 'completed' && urgency !== 'completed') return false;
+      if (visitFilter !== 'all' && (reminder.visitStatus ?? 'none') !== visitFilter) return false;
       if (!q) return true;
       return (
         reminder.businessName.toLowerCase().includes(q) ||
@@ -211,7 +232,7 @@ export function FollowUpRemindersPanel({
         reminder.assignedTo.toLowerCase().includes(q)
       );
     });
-  }, [evaluated.items, filter, search, todayIso]);
+  }, [evaluated.items, filter, visitFilter, search, todayIso]);
 
   const openCreateModal = () => {
     setEditing(null);
@@ -376,6 +397,28 @@ export function FollowUpRemindersPanel({
     );
   };
 
+  const handleSetVisitStatus = async (
+    rem: FollowUpReminder,
+    chosen: Exclude<ClientVisitStatus, 'none'>,
+  ) => {
+    const currentStatus = rem.visitStatus ?? 'none';
+    const nextStatus: ClientVisitStatus = currentStatus === chosen ? 'none' : chosen;
+    const actor = sanitizeText(currentUserName, 100) || 'Team Member';
+    const nowIso = new Date().toISOString();
+    await onUpdateReminder(rem.id, {
+      visitStatus: nextStatus,
+      visitUpdatedAt: nowIso,
+      visitUpdatedBy: actor,
+    });
+    const labelMap: Record<ClientVisitStatus, string> = {
+      none: 'Cleared client visit status',
+      going_to_visit: 'Marked Going to Visit',
+      on_visit: 'Marked On Visit right now',
+      visited_client: 'Marked Visited Client',
+    };
+    onNotify?.(`${labelMap[nextStatus]} for ${rem.businessName}.`);
+  };
+
   return (
     <div className="space-y-5">
       {/* Header Banner */}
@@ -495,6 +538,33 @@ export function FollowUpRemindersPanel({
         </div>
       </div>
 
+      {/* Client Visit Stage Filter Strip */}
+      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border-2 border-[#14121E]/20 bg-[#FAF8F2] px-3 py-2">
+        <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mr-1">
+          <MapPin className="w-3 h-3 text-[#1D4ED8]" />
+          Visit Stage:
+        </span>
+        {(
+          [
+            { id: 'all', label: 'All Visits' },
+            ...CLIENT_VISIT_STATUSES.map((s) => ({ id: s.value, label: s.label })),
+          ] as const
+        ).map((vf) => (
+          <button
+            key={vf.id}
+            type="button"
+            onClick={() => setVisitFilter(vf.id)}
+            className={`rounded-lg border px-2.5 py-1 text-[11px] font-extrabold transition ${
+              visitFilter === vf.id
+                ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40]'
+                : 'border-[#14121E]/25 bg-white text-[#14121E] hover:bg-[#D7FF40]/40'
+            }`}
+          >
+            {vf.label}
+          </button>
+        ))}
+      </div>
+
       {/* Category 2: Post-Call Quick Log Prompt */}
       {lastCalledReminder && (
         <div
@@ -610,6 +680,13 @@ export function FollowUpRemindersPanel({
                         {rem.notifyAdmin && (
                           <span className="rounded-md border border-[#14121E]/30 bg-[#EDE9FE] px-1.5 py-0.5 text-[10px] font-bold text-[#6D28D9]">
                             Admin Alert ON
+                          </span>
+                        )}
+                        {rem.visitStatus && rem.visitStatus !== 'none' && (
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-extrabold uppercase ${VISIT_STATUS_BADGE[rem.visitStatus].cls}`}
+                          >
+                            {VISIT_STATUS_BADGE[rem.visitStatus].label}
                           </span>
                         )}
                       </div>
@@ -759,6 +836,72 @@ export function FollowUpRemindersPanel({
                         Next Step: {rem.nextAction}
                       </div>
                     )}
+                  </div>
+
+                  {/* Client Visit Status Section (Going to Visit / On Visit / Visited Client) */}
+                  <div
+                    role="group"
+                    aria-label={`Client visit status for ${rem.businessName}`}
+                    className="rounded-xl border-2 border-[#14121E]/25 bg-[#F8FAFC] p-2.5 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-[#14121E]">
+                        <MapPin className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                        Client Visit Status (After Call)
+                      </span>
+                      {rem.visitStatus && rem.visitStatus !== 'none' && (
+                        <span className="text-[10px] font-bold text-[#5B586B]">
+                          {rem.visitUpdatedBy ? `By ${rem.visitUpdatedBy}` : 'Updated'}
+                          {rem.visitUpdatedAt
+                            ? ` · ${new Date(rem.visitUpdatedAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}`
+                            : ''}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        aria-pressed={rem.visitStatus === 'going_to_visit'}
+                        onClick={() => void handleSetVisitStatus(rem, 'going_to_visit')}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-lg border-2 px-2.5 py-1.5 text-xs font-extrabold transition ${
+                          rem.visitStatus === 'going_to_visit'
+                            ? 'border-[#14121E] bg-[#DBEAFE] text-[#1D4ED8] shadow-[2px_2px_0_#14121E]'
+                            : 'border-[#14121E]/30 bg-white text-[#14121E] hover:border-[#14121E] hover:bg-[#EFF6FF]'
+                        }`}
+                      >
+                        <Navigation className="w-3.5 h-3.5 shrink-0" />
+                        <span>Going to Visit</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={rem.visitStatus === 'on_visit'}
+                        onClick={() => void handleSetVisitStatus(rem, 'on_visit')}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-lg border-2 px-2.5 py-1.5 text-xs font-extrabold transition ${
+                          rem.visitStatus === 'on_visit'
+                            ? 'border-[#14121E] bg-[#FEF08A] text-[#92400E] shadow-[2px_2px_0_#14121E]'
+                            : 'border-[#14121E]/30 bg-white text-[#14121E] hover:border-[#14121E] hover:bg-[#FEFCE8]'
+                        }`}
+                      >
+                        <MapPin className="w-3.5 h-3.5 shrink-0" />
+                        <span>On Visit</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={rem.visitStatus === 'visited_client'}
+                        onClick={() => void handleSetVisitStatus(rem, 'visited_client')}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-lg border-2 px-2.5 py-1.5 text-xs font-extrabold transition ${
+                          rem.visitStatus === 'visited_client'
+                            ? 'border-[#14121E] bg-[#DCFCE7] text-[#166534] shadow-[2px_2px_0_#14121E]'
+                            : 'border-[#14121E]/30 bg-white text-[#14121E] hover:border-[#14121E] hover:bg-[#F0FDF4]'
+                        }`}
+                      >
+                        <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>Visited Client</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 

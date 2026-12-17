@@ -690,6 +690,9 @@
         "assignedTo": { "type": "string", "maxLength": 100 },
         "createdBy": { "type": "string", "maxLength": 100 },
         "notifyAdmin": { "type": "boolean" },
+        "visitStatus": { "type": "string", "enum": ["none", "going_to_visit", "on_visit", "visited_client"] },
+        "visitUpdatedAt": { "type": "string", "maxLength": 64 },
+        "visitUpdatedBy": { "type": "string", "maxLength": 100 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -715,7 +718,7 @@
     },
     "OwnerNote": {
       "title": "OwnerNote",
-      "description": "Live owner-only urgent discussion, business update, and important note board handled by all workspace owners.",
+      "description": "Live urgent discussions, business updates, and important notes managed by workspace owners and visible to all internal team members including employees.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -902,7 +905,7 @@
     },
     "/ownerNotes/{noteId}": {
       "schema": { "$ref": "#/entities/OwnerNote" },
-      "description": "Live owner-only urgent discussions, important business notes, and critical work updates handled by all workspace owners."
+      "description": "Live urgent discussions, important business notes, and critical work updates managed by owners and visible to all internal members including employees."
     },
     "/ownerPhoneTargets/{targetId}": {
       "schema": { "$ref": "#/entities/OwnerPhoneTarget" },

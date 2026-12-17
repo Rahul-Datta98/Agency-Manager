@@ -160,6 +160,7 @@ export interface EffectivePermissionsResult {
   isOwnWorkspace: boolean;
   isSharedHq: boolean;
   isRevoked: boolean;
+  isAccessPending: boolean;
   effectiveRole: WorkspaceRoleType;
   canManageTeam: boolean;
   canEditFinance: boolean;
@@ -169,6 +170,9 @@ export interface EffectivePermissionsResult {
 /**
  * Mirrors `firestore.rules` RBAC primitives 1:1 so UI controls never offer
  * mutations that Firestore would reject with PERMISSION_DENIED.
+ * Access to any shared workspace (including `desi_muchads_hq`) strictly requires
+ * ownership (`ownerId === userUid`), primary admin status, or an explicit active/invited
+ * document in `workspaceAccess`.
  */
 export function resolveEffectiveWorkspacePermissions(
   input: EffectivePermissionsInput,
@@ -189,6 +193,7 @@ export function resolveEffectiveWorkspacePermissions(
       isOwnWorkspace: true,
       isSharedHq: false,
       isRevoked: false,
+      isAccessPending: false,
       effectiveRole: 'owner',
       canManageTeam: unlockedAdminMode || hasAdminSession || true,
       canEditFinance: true,
@@ -210,6 +215,7 @@ export function resolveEffectiveWorkspacePermissions(
       isOwnWorkspace,
       isSharedHq,
       isRevoked: true,
+      isAccessPending: false,
       effectiveRole: 'client_viewer',
       canManageTeam: false,
       canEditFinance: false,
@@ -217,10 +223,26 @@ export function resolveEffectiveWorkspacePermissions(
     };
   }
 
-  const membershipRole =
-    activeMembership && activeMembership.status !== 'revoked'
-      ? activeMembership.role
-      : null;
+  const hasValidMembership = Boolean(
+    activeMembership && (activeMembership.status === 'active' || activeMembership.status === 'invited'),
+  );
+  const isAccessPending = !isPrimaryAdmin && !isOwnWorkspace && !hasValidMembership;
+
+  if (isAccessPending) {
+    return {
+      isPrimaryAdmin,
+      isOwnWorkspace,
+      isSharedHq,
+      isRevoked: false,
+      isAccessPending: true,
+      effectiveRole: 'client_viewer',
+      canManageTeam: false,
+      canEditFinance: false,
+      canEditOperations: false,
+    };
+  }
+
+  const membershipRole = hasValidMembership ? activeMembership!.role : null;
 
   const canManageTeam =
     isPrimaryAdmin || isOwnWorkspace || membershipRole === 'owner';
@@ -228,23 +250,22 @@ export function resolveEffectiveWorkspacePermissions(
   const canEditOperations =
     canManageTeam ||
     membershipRole === 'account_manager' ||
-    membershipRole === 'creative_media' ||
-    (isSharedHq && !membershipRole);
+    membershipRole === 'creative_media';
 
   const canEditFinance =
     canManageTeam ||
-    membershipRole === 'account_manager' ||
-    (isSharedHq && !membershipRole);
+    membershipRole === 'account_manager';
 
   const effectiveRole: WorkspaceRoleType = canManageTeam
     ? 'owner'
-    : membershipRole ?? 'account_manager';
+    : membershipRole ?? 'client_viewer';
 
   return {
     isPrimaryAdmin,
     isOwnWorkspace,
     isSharedHq,
     isRevoked: false,
+    isAccessPending: false,
     effectiveRole,
     canManageTeam,
     canEditFinance,

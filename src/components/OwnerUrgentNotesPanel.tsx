@@ -68,10 +68,11 @@ interface OwnerUrgentNotesPanelProps {
   ownerCandidates: string[];
   syncState?: CloudSyncState;
   compact?: boolean;
-  onCreateNote: (note: OwnerNote) => Promise<void> | void;
-  onUpdateNote: (id: string, patch: Partial<OwnerNote>) => Promise<void> | void;
-  onReplyNote: (id: string, message: string) => Promise<void> | void;
-  onDeleteNote: (id: string) => Promise<void> | void;
+  canManageNotes?: boolean;
+  onCreateNote?: (note: OwnerNote) => Promise<void> | void;
+  onUpdateNote?: (id: string, patch: Partial<OwnerNote>) => Promise<void> | void;
+  onReplyNote?: (id: string, message: string) => Promise<void> | void;
+  onDeleteNote?: (id: string) => Promise<void> | void;
   onCreatePhoneTarget?: (target: OwnerPhoneTarget) => Promise<void> | void;
   onUpdatePhoneTarget?: (id: string, patch: Partial<OwnerPhoneTarget>) => Promise<void> | void;
   onDeletePhoneTarget?: (id: string) => Promise<void> | void;
@@ -140,6 +141,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
   ownerCandidates,
   syncState = 'local_only',
   compact = false,
+  canManageNotes = true,
   onCreateNote,
   onUpdateNote,
   onReplyNote,
@@ -376,6 +378,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
       }
     }
 
+    if (!onCreateNote) return;
     setSubmitting(true);
     setFormError(null);
     try {
@@ -419,6 +422,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
   };
 
   const handleSaveNoteEdit = async (noteId: string) => {
+    if (!onUpdateNote) return;
     const cleanTitle = editTitleDraft.trim();
     if (!cleanTitle) return;
     await onUpdateNote(noteId, {
@@ -463,6 +467,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
   };
 
   const handleSendReply = async (noteId: string) => {
+    if (!onReplyNote) return;
     const text = (replyDrafts[noteId] ?? '').trim();
     if (!text) return;
     setReplyDrafts((prev) => ({ ...prev, [noteId]: '' }));
@@ -479,7 +484,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
 
   const syncStatusText =
     syncState === 'live'
-      ? 'Live across all Owners'
+      ? 'Live across all members'
       : syncState === 'saving'
         ? 'Syncing live...'
         : 'Local preview mode';
@@ -512,30 +517,34 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
                 </span>
               </div>
               <p className="text-xs text-white/75 mt-0.5">
-                Ordered P1–P4 priority listings. Creating or updating notes auto-pushes alerts to Owner phones and app notifications.
+                {canManageNotes
+                  ? 'Ordered P1–P4 priority listings visible to all members & employees. Creating or updating notes auto-pushes alerts to Owner phones and app notifications.'
+                  : 'Live P1–P4 Urgent & Minor updates from Agency Owners — visible to all team members & employees.'}
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => openComposerWithSeverity('urgent')}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#DC2626] px-3.5 py-2 sm:py-1.5 min-h-[42px] sm:min-h-0 text-xs font-extrabold text-white shadow-[2px_2px_0_#D7FF40] hover:brightness-110 transition whitespace-nowrap shrink-0"
-            >
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              Post Urgent
-            </button>
+          {canManageNotes && onCreateNote && (
+            <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => openComposerWithSeverity('urgent')}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#DC2626] px-3.5 py-2 sm:py-1.5 min-h-[42px] sm:min-h-0 text-xs font-extrabold text-white shadow-[2px_2px_0_#D7FF40] hover:brightness-110 transition whitespace-nowrap shrink-0"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                Post Urgent
+              </button>
 
-            <button
-              type="button"
-              onClick={() => openComposerWithSeverity('minor')}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3.5 py-2 sm:py-1.5 min-h-[42px] sm:min-h-0 text-xs font-extrabold text-[#14121E] hover:brightness-95 transition whitespace-nowrap shrink-0"
-            >
-              <Plus className="h-3.5 w-3.5 shrink-0" />
-              Post Minor Note
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => openComposerWithSeverity('minor')}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3.5 py-2 sm:py-1.5 min-h-[42px] sm:min-h-0 text-xs font-extrabold text-[#14121E] hover:brightness-95 transition whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0" />
+                Post Minor Note
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Row 2: Priority Telemetry + Push/Department Settings Toolbar */}
@@ -584,7 +593,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
               </button>
             )}
 
-            {onCreatePhoneTarget && (
+            {canManageNotes && onCreatePhoneTarget && (
               <button
                 type="button"
                 onClick={() => {
@@ -620,28 +629,30 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
               Dept Tags ({allCategories.length})
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setHistoryDrawerOpen((prev) => !prev);
-                setPhonesDrawerOpen(false);
-                setTagsDrawerOpen(false);
-              }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] px-2.5 py-1.5 min-h-[38px] sm:min-h-0 text-xs font-extrabold transition whitespace-nowrap shrink-0 ${
-                historyDrawerOpen
-                  ? 'bg-[#D7FF40] text-[#14121E]'
-                  : 'bg-[#221E33] text-white border-white/25 hover:bg-[#2E2945]'
-              }`}
-            >
-              <History className="h-3.5 w-3.5 shrink-0" />
-              Push Log ({pushLogs.length})
-            </button>
+            {canManageNotes && (
+              <button
+                type="button"
+                onClick={() => {
+                  setHistoryDrawerOpen((prev) => !prev);
+                  setPhonesDrawerOpen(false);
+                  setTagsDrawerOpen(false);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] px-2.5 py-1.5 min-h-[38px] sm:min-h-0 text-xs font-extrabold transition whitespace-nowrap shrink-0 ${
+                  historyDrawerOpen
+                    ? 'bg-[#D7FF40] text-[#14121E]'
+                    : 'bg-[#221E33] text-white border-white/25 hover:bg-[#2E2945]'
+                }`}
+              >
+                <History className="h-3.5 w-3.5 shrink-0" />
+                Push Log ({pushLogs.length})
+              </button>
+            )}
           </div>
         </div>
       </div>
 
       {/* Owner Phone Numbers & Push Routing Drawer */}
-      {phonesDrawerOpen && onCreatePhoneTarget && (
+      {canManageNotes && phonesDrawerOpen && onCreatePhoneTarget && (
         <div className="border-b-2 border-[#14121E] bg-[#FFFBF4] p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -873,40 +884,42 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
             </button>
           </div>
 
-          <form
-            onSubmit={handleCreateCustomTag}
-            className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 rounded-xl border-2 border-[#14121E] bg-white p-3.5"
-          >
-            <div className="flex-1">
-              <label
-                htmlFor="owner-custom-dept-tag"
-                className="block text-[10px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1"
-              >
-                New Department / Category Tag
-              </label>
-              <input
-                id="owner-custom-dept-tag"
-                type="text"
-                maxLength={48}
-                value={newTagDraft}
-                onChange={(e) => {
-                  setNewTagDraft(e.target.value);
-                  setTagFormError(null);
-                }}
-                placeholder="e.g., PR & Events, Compliance, Production, Founder Sync"
-                className="studio-input !py-1.5 text-xs font-bold"
-              />
-            </div>
-            <button
-              type="submit"
-              className="studio-btn-primary px-4 py-1.5 text-xs justify-center whitespace-nowrap shrink-0"
+          {canManageNotes && (
+            <form
+              onSubmit={handleCreateCustomTag}
+              className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 rounded-xl border-2 border-[#14121E] bg-white p-3.5"
             >
-              <Plus className="h-3.5 w-3.5 text-[#D7FF40]" />
-              Add Category Tag
-            </button>
-          </form>
+              <div className="flex-1">
+                <label
+                  htmlFor="owner-custom-dept-tag"
+                  className="block text-[10px] font-extrabold uppercase tracking-wider text-[#58546B] mb-1"
+                >
+                  New Department / Category Tag
+                </label>
+                <input
+                  id="owner-custom-dept-tag"
+                  type="text"
+                  maxLength={48}
+                  value={newTagDraft}
+                  onChange={(e) => {
+                    setNewTagDraft(e.target.value);
+                    setTagFormError(null);
+                  }}
+                  placeholder="e.g., PR & Events, Compliance, Production, Founder Sync"
+                  className="studio-input !py-1.5 text-xs font-bold"
+                />
+              </div>
+              <button
+                type="submit"
+                className="studio-btn-primary px-4 py-1.5 text-xs justify-center whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5 text-[#D7FF40]" />
+                Add Category Tag
+              </button>
+            </form>
+          )}
 
-          {tagFormError && (
+          {canManageNotes && tagFormError && (
             <p role="alert" className="text-xs font-bold text-[#DC2626]">
               {tagFormError}
             </p>
@@ -956,7 +969,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
                       ({stats?.count ?? 0})
                     </span>
                   </button>
-                  {isSavedCustom && (
+                  {canManageNotes && isSavedCustom && (
                     <button
                       type="button"
                       onClick={() => handleRemoveCustomTag(cat)}
@@ -976,7 +989,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
       )}
 
       {/* Push Notification Delivery History Drawer */}
-      {historyDrawerOpen && (
+      {canManageNotes && historyDrawerOpen && (
         <div className="border-b-2 border-[#14121E] bg-[#F8FAFC] p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -1081,7 +1094,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
       )}
 
       {/* Live Composer Drawer */}
-      {composerOpen && (
+      {canManageNotes && composerOpen && (
         <form
           onSubmit={handleSubmitNote}
           className="border-b-2 border-[#14121E] bg-[#FFFBF4] p-4 sm:p-5 space-y-4"
@@ -1492,18 +1505,20 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
               </button>
             );
           })}
-          <button
-            type="button"
-            onClick={() => {
-              setTagsDrawerOpen(true);
-              setPhonesDrawerOpen(false);
-              setHistoryDrawerOpen(false);
-            }}
-            className="rounded-lg border border-dashed border-[#14121E]/50 bg-transparent px-2.5 py-1 text-[11px] font-extrabold text-[#58546B] hover:border-[#14121E] hover:text-[#14121E] transition whitespace-nowrap shrink-0 inline-flex items-center gap-1"
-          >
-            <Plus className="h-3 w-3" />
-            Custom Tag
-          </button>
+          {canManageNotes && (
+            <button
+              type="button"
+              onClick={() => {
+                setTagsDrawerOpen(true);
+                setPhonesDrawerOpen(false);
+                setHistoryDrawerOpen(false);
+              }}
+              className="rounded-lg border border-dashed border-[#14121E]/50 bg-transparent px-2.5 py-1 text-[11px] font-extrabold text-[#58546B] hover:border-[#14121E] hover:text-[#14121E] transition whitespace-nowrap shrink-0 inline-flex items-center gap-1"
+            >
+              <Plus className="h-3 w-3" />
+              Custom Tag
+            </button>
+          )}
         </div>
       </div>
 
@@ -1513,33 +1528,37 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
           <div className="p-6 sm:p-8 text-center space-y-3">
             <p className="font-display text-sm font-extrabold text-[#14121E]">
               {notes.length === 0
-                ? 'No Owner Urgent Alerts or Important Notes yet'
+                ? 'No Important Notes or Urgent Alerts yet'
                 : 'No important notes match the current filter'}
             </p>
             <p className="text-xs text-[#58546B] max-w-lg mx-auto">
               {notes.length === 0
-                ? 'Post urgent business tasks, client escalations, or minor updates with P1–P4 priorities. Every create and update triggers live App & Owner Phone push alerts.'
-                : 'Switch filter tabs or clear the search text to view other Owner notes.'}
+                ? canManageNotes
+                  ? 'Post urgent business tasks, client escalations, or minor updates with P1–P4 priorities. Every create and update triggers live App & Owner Phone push alerts.'
+                  : 'Urgent alerts and minor company updates posted by Agency Owners will appear here live for the entire team.'
+                : 'Switch filter tabs or clear the search text to view other Important Notes.'}
             </p>
             {notes.length === 0 ? (
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => openComposerWithSeverity('urgent')}
-                  className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#DC2626] px-3.5 py-2 text-xs font-extrabold text-white shadow-[2px_2px_0_#14121E] hover:brightness-110 transition whitespace-nowrap"
-                >
-                  <AlertTriangle className="h-3.5 w-3.5" />
-                  Post First P1 Urgent Work
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openComposerWithSeverity('minor')}
-                  className="studio-btn-pop px-3.5 py-2 text-xs whitespace-nowrap"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Post Minor Update
-                </button>
-              </div>
+              canManageNotes && onCreateNote ? (
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => openComposerWithSeverity('urgent')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#DC2626] px-3.5 py-2 text-xs font-extrabold text-white shadow-[2px_2px_0_#14121E] hover:brightness-110 transition whitespace-nowrap"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    Post First P1 Urgent Work
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openComposerWithSeverity('minor')}
+                    className="studio-btn-pop px-3.5 py-2 text-xs whitespace-nowrap"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Post Minor Update
+                  </button>
+                </div>
+              ) : null
             ) : (
               <button
                 type="button"
@@ -1771,7 +1790,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
                 <div className="pt-2.5 border-t border-[#14121E]/10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
                   {/* Primary Workflow Actions */}
                   <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5">
-                    {!isResolved && (
+                    {canManageNotes && onUpdateNote && !isResolved && (
                       <select
                         aria-label={`Set priority for "${note.title}"`}
                         value={priorityLevel}
@@ -1790,7 +1809,7 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
                       </select>
                     )}
 
-                    {!isResolved && (
+                    {canManageNotes && onUpdateNote && !isResolved && (
                       <button
                         type="button"
                         onClick={() =>
@@ -1807,38 +1826,40 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
                       </button>
                     )}
 
-                    {isResolved ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void onUpdateNote(note.id, {
-                            status: 'open',
-                            resolvedBy: '',
-                          })
-                        }
-                        aria-label={`Reopen "${note.title}"`}
-                        className="inline-flex items-center justify-center gap-1 rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition whitespace-nowrap shrink-0"
-                      >
-                        <RotateCcw className="h-3 w-3 shrink-0" />
-                        Reopen
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void onUpdateNote(note.id, {
-                            status: 'resolved',
-                            handledBy: note.handledBy || currentOwnerName || 'Owner',
-                            resolvedBy: currentOwnerName || 'Owner',
-                          })
-                        }
-                        aria-label={`Mark "${note.title}" resolved`}
-                        className="inline-flex items-center justify-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#10B981] px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-[11px] font-extrabold text-[#14121E] hover:brightness-105 transition whitespace-nowrap shrink-0"
-                      >
-                        <CheckCircle2 className="h-3 w-3 shrink-0" />
-                        Resolve
-                      </button>
-                    )}
+                    {canManageNotes &&
+                      onUpdateNote &&
+                      (isResolved ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void onUpdateNote(note.id, {
+                              status: 'open',
+                              resolvedBy: '',
+                            })
+                          }
+                          aria-label={`Reopen "${note.title}"`}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition whitespace-nowrap shrink-0"
+                        >
+                          <RotateCcw className="h-3 w-3 shrink-0" />
+                          Reopen
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void onUpdateNote(note.id, {
+                              status: 'resolved',
+                              handledBy: note.handledBy || currentOwnerName || 'Owner',
+                              resolvedBy: currentOwnerName || 'Owner',
+                            })
+                          }
+                          aria-label={`Mark "${note.title}" resolved`}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#10B981] px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-[11px] font-extrabold text-[#14121E] hover:brightness-105 transition whitespace-nowrap shrink-0"
+                        >
+                          <CheckCircle2 className="h-3 w-3 shrink-0" />
+                          Resolve
+                        </button>
+                      ))}
 
                     <button
                       type="button"
@@ -1854,61 +1875,63 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
                     </button>
                   </div>
 
-                  {/* Secondary Management Actions */}
-                  <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => startEditingNote(note)}
-                      aria-label={`Edit "${note.title}"`}
-                      className="inline-flex items-center justify-center gap-1 rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-[11px] font-extrabold text-[#14121E] hover:bg-[#F5F2EB] transition whitespace-nowrap shrink-0"
-                    >
-                      <Pencil className="h-3 w-3 shrink-0" />
-                      Edit
-                    </button>
+                  {/* Secondary Management Actions (Owners Only) */}
+                  {canManageNotes && onUpdateNote && onDeleteNote && (
+                    <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => startEditingNote(note)}
+                        aria-label={`Edit "${note.title}"`}
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-[11px] font-extrabold text-[#14121E] hover:bg-[#F5F2EB] transition whitespace-nowrap shrink-0"
+                      >
+                        <Pencil className="h-3 w-3 shrink-0" />
+                        Edit
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void onUpdateNote(note.id, {
-                          severity: isUrgent ? 'minor' : 'urgent',
-                        })
-                      }
-                      aria-label={`Switch "${note.title}" to ${isUrgent ? 'Minor' : 'Urgent'}`}
-                      className="inline-flex items-center justify-center gap-1 rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-[11px] font-extrabold text-[#14121E] hover:bg-[#F5F2EB] transition whitespace-nowrap shrink-0"
-                    >
-                      {isUrgent ? 'Make Minor' : 'Make Urgent'}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUpdateNote(note.id, {
+                            severity: isUrgent ? 'minor' : 'urgent',
+                          })
+                        }
+                        aria-label={`Switch "${note.title}" to ${isUrgent ? 'Minor' : 'Urgent'}`}
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-[11px] font-extrabold text-[#14121E] hover:bg-[#F5F2EB] transition whitespace-nowrap shrink-0"
+                      >
+                        {isUrgent ? 'Make Minor' : 'Make Urgent'}
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void onUpdateNote(note.id, {
-                          pinned: !note.pinned,
-                        })
-                      }
-                      aria-label={`${note.pinned ? 'Unpin' : 'Pin'} "${note.title}"`}
-                      className={`inline-flex items-center justify-center gap-1 rounded-lg border-2 border-[#14121E] px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-[11px] font-extrabold transition whitespace-nowrap shrink-0 ${
-                        note.pinned
-                          ? 'bg-[#EDE9FE] text-[#4C1D95]'
-                          : 'bg-white text-[#14121E] hover:bg-[#F5F2EB]'
-                      }`}
-                    >
-                      <Pin className="h-3 w-3 shrink-0" />
-                      {note.pinned ? 'Pinned' : 'Pin'}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUpdateNote(note.id, {
+                            pinned: !note.pinned,
+                          })
+                        }
+                        aria-label={`${note.pinned ? 'Unpin' : 'Pin'} "${note.title}"`}
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg border-2 border-[#14121E] px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-[11px] font-extrabold transition whitespace-nowrap shrink-0 ${
+                          note.pinned
+                            ? 'bg-[#EDE9FE] text-[#4C1D95]'
+                            : 'bg-white text-[#14121E] hover:bg-[#F5F2EB]'
+                        }`}
+                      >
+                        <Pin className="h-3 w-3 shrink-0" />
+                        {note.pinned ? 'Pinned' : 'Pin'}
+                      </button>
 
-                    <ConfirmDeleteButton
-                      ariaLabel={`Delete "${note.title}"`}
-                      label="Delete"
-                      confirmLabel="Confirm"
-                      onConfirm={() => onDeleteNote(note.id)}
-                      size="xs"
-                      className="px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 !text-[11px] justify-center"
-                    />
-                  </div>
+                      <ConfirmDeleteButton
+                        ariaLabel={`Delete "${note.title}"`}
+                        label="Delete"
+                        confirmLabel="Confirm"
+                        onConfirm={() => onDeleteNote(note.id)}
+                        size="xs"
+                        className="px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 !text-[11px] justify-center"
+                      />
+                    </div>
+                  )}
                 </div>
 
-                {/* Inline Owner Discussion Thread */}
+                {/* Inline Team & Owner Discussion Thread */}
                 {isThreadOpen && (
                   <div className="mt-2 pt-3 border-t border-[#14121E]/15 space-y-2.5">
                     {replies.length > 0 && (
@@ -1937,34 +1960,40 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
                       </div>
                     )}
 
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                      <input
-                        type="text"
-                        maxLength={170}
-                        value={replyText}
-                        onChange={(e) =>
-                          setReplyDrafts((prev) => ({ ...prev, [note.id]: e.target.value }))
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            void handleSendReply(note.id);
+                    {onReplyNote && (
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        <input
+                          type="text"
+                          maxLength={170}
+                          value={replyText}
+                          onChange={(e) =>
+                            setReplyDrafts((prev) => ({ ...prev, [note.id]: e.target.value }))
                           }
-                        }}
-                        placeholder="Reply to thread (auto-pushes to Owners)..."
-                        aria-label={`Reply to "${note.title}"`}
-                        className="studio-input !py-2 sm:!py-1.5 text-xs bg-white flex-1 min-h-[40px] sm:min-h-0"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void handleSendReply(note.id)}
-                        disabled={!replyText.trim()}
-                        className="studio-btn-primary px-3.5 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 text-xs justify-center whitespace-nowrap shrink-0 disabled:opacity-50"
-                      >
-                        <Send className="h-3 w-3 text-[#D7FF40]" />
-                        Send Update
-                      </button>
-                    </div>
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleSendReply(note.id);
+                            }
+                          }}
+                          placeholder={
+                            canManageNotes
+                              ? 'Reply to thread (auto-pushes to Owners)...'
+                              : 'Reply with a team update...'
+                          }
+                          aria-label={`Reply to "${note.title}"`}
+                          className="studio-input !py-2 sm:!py-1.5 text-xs bg-white flex-1 min-h-[40px] sm:min-h-0"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleSendReply(note.id)}
+                          disabled={!replyText.trim()}
+                          className="studio-btn-primary px-3.5 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 text-xs justify-center whitespace-nowrap shrink-0 disabled:opacity-50"
+                        >
+                          <Send className="h-3 w-3 text-[#D7FF40]" />
+                          Send Update
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </article>

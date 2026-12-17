@@ -64,7 +64,12 @@ import {
 } from '../utils/workspaceSync';
 import { formatRelativeActivityTime } from '../utils/liveActivity';
 import { PWAInstallButton } from './PWAInstallButton';
+import { SystemHealthDiagnosticsCard } from './SystemHealthDiagnosticsCard';
 import { parseWorkspaceBackupJson, type ParsedBackupSummary } from '../utils/backupRestore';
+import {
+  buildWorkspaceSwitcherOptions,
+  normalizeAgencyBrandName,
+} from '../utils/workspaceTabs';
 
 interface ClientPortalViewProps {
   agencyName: string;
@@ -497,6 +502,8 @@ interface SettingsViewProps {
   onDeleteWorkspaceRole?: (id: string) => void;
   fullDataset?: import('../data/demoSeed').ErpDataset;
   clearingData?: boolean;
+  emailVerified?: boolean | null;
+  onExportFullBackup?: () => Promise<void> | void;
   onImportWorkspaceBackup?: (
     dataset: import('../data/demoSeed').ErpDataset,
     summary: ParsedBackupSummary,
@@ -542,6 +549,8 @@ export function SettingsView({
   onDeleteWorkspaceRole,
   fullDataset,
   clearingData = false,
+  emailVerified = null,
+  onExportFullBackup,
   onImportWorkspaceBackup,
 }: SettingsViewProps) {
   const [agencyName, setAgencyName] = useState(profile.agencyName);
@@ -581,15 +590,13 @@ export function SettingsView({
 
   const effectiveOwnerId = activeWorkspaceOwnerId || ownerId;
   const canEditAccess = canManageTeam && activeRole === 'owner';
-  const activeExternalWorkspaces = useMemo(
+  const workspaceOptions = useMemo(
     () =>
-      sharedWorkspaces.filter(
-        (ws) =>
-          ws.status !== 'revoked' &&
-          ws.ownerId !== DESI_MUCHADS_SHARED_WORKSPACE_ID &&
-          ws.ownerId !== ownerId,
-      ),
-    [sharedWorkspaces, ownerId],
+      buildWorkspaceSwitcherOptions({
+        userUid: ownerId && ownerId !== 'local_workspace' ? ownerId : null,
+        sharedWorkspaces,
+      }),
+    [ownerId, sharedWorkspaces],
   );
   const teamInviteUrl =
     typeof window !== 'undefined'
@@ -803,52 +810,32 @@ export function SettingsView({
           </button>
         </div>
 
-        {/* Workspace Switcher — always available when signed in (Shared HQ, Personal, or Invited) */}
+        {/* Workspace Switcher — Shared HQ, Personal Owner, or Invited (excluding legacy names) */}
         {isAuthenticated && onSwitchWorkspace && (
           <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="text-xs font-bold text-[#14121E]">
               Active Cloud Workspace:{' '}
               <span className="text-[#6D3BFF]">
                 {effectiveOwnerId === DESI_MUCHADS_SHARED_WORKSPACE_ID
-                  ? `${profile.agencyName} HQ (Live Shared Team)`
+                  ? `${normalizeAgencyBrandName(profile.agencyName)} HQ (Live Shared Team)`
                   : isOwnWorkspace
-                    ? 'My Personal Workspace'
-                    : `${profile.agencyName} (Shared Team)`}
+                    ? 'Personal Owner Workspace'
+                    : `${normalizeAgencyBrandName(profile.agencyName)} (Shared Team)`}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void onSwitchWorkspace(DESI_MUCHADS_SHARED_WORKSPACE_ID)}
-                className={`rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-xs font-bold ${
-                  effectiveOwnerId === DESI_MUCHADS_SHARED_WORKSPACE_ID
-                    ? 'bg-[#14121E] text-[#D7FF40]'
-                    : 'bg-white text-[#14121E]'
-                }`}
-              >
-                Desi Muchads HQ (Shared)
-              </button>
-              <button
-                type="button"
-                onClick={() => void onSwitchWorkspace(ownerId)}
-                className={`rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-xs font-bold ${
-                  isOwnWorkspace ? 'bg-[#14121E] text-[#D7FF40]' : 'bg-white text-[#14121E]'
-                }`}
-              >
-                My Personal Workspace
-              </button>
-              {activeExternalWorkspaces.map((ws) => (
+              {workspaceOptions.map((ws) => (
                 <button
                   key={ws.id}
                   type="button"
-                  onClick={() => void onSwitchWorkspace(ws.ownerId)}
-                  className={`rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-xs font-bold ${
-                    effectiveOwnerId === ws.ownerId
+                  onClick={() => void onSwitchWorkspace(ws.id)}
+                  className={`rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-xs font-bold whitespace-nowrap ${
+                    effectiveOwnerId === ws.id
                       ? 'bg-[#14121E] text-[#D7FF40]'
                       : 'bg-white text-[#14121E]'
                   }`}
                 >
-                  {ws.agencyName} ({ws.role.replace('_', ' ')})
+                  {ws.label}
                 </button>
               ))}
             </div>
@@ -1669,6 +1656,18 @@ export function SettingsView({
             )}
           </div>
         </div>
+
+        {/* Owner-Only System Health & Diagnostics */}
+        {canManageTeam && (
+          <SystemHealthDiagnosticsCard
+            workspaceOwnerId={effectiveOwnerId}
+            isAuthenticated={isAuthenticated}
+            userEmail={userEmail}
+            emailVerified={emailVerified}
+            resolvedRole={activeRole}
+            onExportFullBackup={onExportFullBackup ?? exportFullJsonBackup}
+          />
+        )}
       </div>
     </div>
   );

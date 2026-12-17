@@ -32,12 +32,21 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  CalendarEvent,
   ChatterLog,
+  ClientVisitStatus,
   CurrencyCode,
+  DeliverableTask,
+  EmployeeProfile,
+  FollowUpReminder,
+  LeadContact,
+  LeadContactStatus,
   NavSection,
   OwnerNote,
   OwnerPhoneTarget,
   OwnerPushDispatchLog,
+  TaskStatus,
+  TimeEntry,
   WorkspaceRoleType,
 } from '../types/erp';
 import type {
@@ -52,6 +61,12 @@ import {
   mapRecordTypeToNav,
 } from '../utils/liveActivity';
 import type { CloudSyncState } from '../utils/workspaceSync';
+import type {
+  DashboardTabMode,
+  DashboardTabOption,
+  WorkspaceSwitcherOption,
+} from '../utils/workspaceTabs';
+import { EmployeeWorkFieldsView } from './EmployeeWorkFieldsView';
 import { DESI_MUCHADS_LOGO } from './LoginView';
 import { OwnerUrgentNotesPanel } from './OwnerUrgentNotesPanel';
 
@@ -98,6 +113,30 @@ interface OdooHomeViewProps {
   currentOwnerName?: string;
   ownerCandidates?: string[];
   isOwnerView?: boolean;
+  canViewImportantNotes?: boolean;
+  canManageImportantNotes?: boolean;
+  canReplyImportantNotes?: boolean;
+  activeDashboardTab?: DashboardTabMode;
+  availableDashboardTabs?: DashboardTabOption[];
+  onSelectDashboardTab?: (tab: DashboardTabMode) => void;
+  workspaceSwitcherOptions?: WorkspaceSwitcherOption[];
+  activeWorkspaceOwnerId?: string;
+  onSwitchWorkspace?: (targetOwnerId: string) => void;
+  viewerEmail?: string | null;
+  leadContacts?: LeadContact[];
+  followUpReminders?: FollowUpReminder[];
+  tasks?: DeliverableTask[];
+  calendarEvents?: CalendarEvent[];
+  timeEntries?: TimeEntry[];
+  employeeProfiles?: EmployeeProfile[];
+  onUpdateLeadStatus?: (id: string, status: LeadContactStatus) => Promise<void> | void;
+  onUpdateTaskStatus?: (id: string, status: TaskStatus) => Promise<void> | void;
+  onCompleteReminder?: (id: string) => Promise<void> | void;
+  onUpdateReminderVisitStatus?: (
+    id: string,
+    visitStatus: ClientVisitStatus,
+  ) => Promise<void> | void;
+  onLogCallClick?: (targetName: string) => void;
   syncState?: CloudSyncState;
   mrrGoal: number;
   onChangeMrrGoal: (nextGoal: number) => void;
@@ -141,6 +180,27 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   currentOwnerName = 'Agency Owner',
   ownerCandidates = [],
   isOwnerView = false,
+  canViewImportantNotes,
+  canManageImportantNotes,
+  canReplyImportantNotes = true,
+  activeDashboardTab,
+  availableDashboardTabs = [],
+  onSelectDashboardTab,
+  workspaceSwitcherOptions = [],
+  activeWorkspaceOwnerId,
+  onSwitchWorkspace,
+  viewerEmail = null,
+  leadContacts = [],
+  followUpReminders = [],
+  tasks = [],
+  calendarEvents = [],
+  timeEntries = [],
+  employeeProfiles = [],
+  onUpdateLeadStatus,
+  onUpdateTaskStatus,
+  onCompleteReminder,
+  onUpdateReminderVisitStatus,
+  onLogCallClick,
   syncState = 'local_only',
   mrrGoal,
   onChangeMrrGoal,
@@ -161,6 +221,13 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   onEnableOwnerAppPush,
   onSendOwnerTestPush,
 }) => {
+  const effectiveDashboardTab: DashboardTabMode =
+    activeDashboardTab ?? (isOwnerView ? 'personal_owner' : 'employee');
+  const showImportantNotes =
+    canViewImportantNotes ?? activeRole !== 'client_viewer';
+  const allowManageImportantNotes =
+    canManageImportantNotes ?? isOwnerView;
+  const allowReplyImportantNotes = canReplyImportantNotes ?? showImportantNotes;
   const [query, setQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<AppCategory>('all');
   const [editingGoal, setEditingGoal] = useState(false);
@@ -420,20 +487,112 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   return (
     <div className="min-h-[calc(100vh-52px)] studio-grid-bg px-3 pt-3 pb-24 sm:px-6 lg:px-8 sm:py-6 md:pb-12">
       <div className="mx-auto max-w-6xl space-y-4 sm:space-y-5">
+        {/* Personal Owner & Employee Tab Bar + Workspace Switcher */}
+        {(availableDashboardTabs.length > 0 || workspaceSwitcherOptions.length > 1) && (
+          <section
+            aria-label="Personal Owner and Employee mode switcher"
+            className="rounded-2xl border-2 border-[#14121E] bg-white px-3 py-2.5 sm:px-4 shadow-[3px_3px_0_#14121E] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+          >
+            <div className="flex items-center gap-2 w-full sm:w-auto overflow-x-auto no-scrollbar">
+              {availableDashboardTabs.length > 0 && (
+                <div
+                  role="tablist"
+                  aria-label="Workspace mode tabs"
+                  className={`items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-1 ${
+                    availableDashboardTabs.length > 1
+                      ? 'grid grid-cols-2 w-full sm:w-auto sm:inline-flex shrink-0'
+                      : 'inline-flex w-full sm:w-auto shrink-0'
+                  }`}
+                >
+                  {availableDashboardTabs.map((tab) => {
+                    const active = effectiveDashboardTab === tab.id;
+                    const interactive =
+                      availableDashboardTabs.length > 1 && Boolean(onSelectDashboardTab);
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        disabled={!interactive && active}
+                        onClick={() => interactive && onSelectDashboardTab?.(tab.id)}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-extrabold transition whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 ${
+                          active
+                            ? 'bg-[#14121E] text-[#D7FF40]'
+                            : 'text-[#14121E] hover:bg-white'
+                        }`}
+                      >
+                        {tab.id === 'personal_owner' ? (
+                          <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <Users className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <span className="hidden md:inline text-[11px] font-semibold text-[#58546B] truncate">
+                {effectiveDashboardTab === 'personal_owner'
+                  ? 'Full executive controls, financials & push dispatch'
+                  : 'Required daily fields & live Important Notes'}
+              </span>
+            </div>
+
+            {workspaceSwitcherOptions.length > 1 && onSwitchWorkspace && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {workspaceSwitcherOptions.map((ws) => {
+                  const selected = (activeWorkspaceOwnerId ?? ownerId) === ws.id;
+                  return (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      onClick={() => void onSwitchWorkspace(ws.id)}
+                      className={`rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-[11px] font-extrabold transition whitespace-nowrap shrink-0 ${
+                        selected
+                          ? 'bg-[#D7FF40] text-[#14121E]'
+                          : 'bg-[#FAF7F0] text-[#14121E] hover:bg-white'
+                      }`}
+                    >
+                      {ws.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
         {/* Mobile Thumb-First Section Jump Strip */}
         <nav
           aria-label="Homepage quick jump"
           className="sm:hidden flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
         >
+          {effectiveDashboardTab === 'employee' && (
+            <button
+              type="button"
+              onClick={() => scrollToSection('home-employee-workspace')}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#14121E] px-3 py-1.5 text-xs font-extrabold text-[#D7FF40] whitespace-nowrap shrink-0"
+            >
+              <Briefcase className="h-3.5 w-3.5" />
+              Work Fields
+            </button>
+          )}
           <button
             type="button"
             onClick={() => scrollToSection('home-studio-apps')}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#14121E] px-3 py-1.5 text-xs font-extrabold text-[#D7FF40] whitespace-nowrap shrink-0"
+            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] px-3 py-1.5 text-xs font-extrabold whitespace-nowrap shrink-0 ${
+              effectiveDashboardTab === 'personal_owner'
+                ? 'bg-[#14121E] text-[#D7FF40]'
+                : 'bg-white text-[#14121E]'
+            }`}
           >
             <LayoutGrid className="h-3.5 w-3.5" />
             Apps ({visibleApps.length})
           </button>
-          {isOwnerView && (
+          {showImportantNotes && (
             <button
               type="button"
               onClick={() => scrollToSection('home-important-notes')}
@@ -463,8 +622,34 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
           )}
         </nav>
 
-        {/* Sleek Dark-Ink Agency Command Masthead + KPI Matrix */}
-        <section className="studio-card overflow-hidden">
+        {/* Employee Required Working Fields Hub (shown first in Employee tab) */}
+        {effectiveDashboardTab === 'employee' &&
+          onUpdateLeadStatus &&
+          onUpdateTaskStatus &&
+          onCompleteReminder && (
+            <EmployeeWorkFieldsView
+              viewerName={currentOwnerName}
+              viewerEmail={viewerEmail}
+              leadContacts={leadContacts}
+              followUpReminders={followUpReminders}
+              tasks={tasks}
+              calendarEvents={calendarEvents}
+              timeEntries={timeEntries}
+              employeeProfiles={employeeProfiles}
+              allowedSections={allowedSections}
+              onUpdateLeadStatus={onUpdateLeadStatus}
+              onUpdateTaskStatus={onUpdateTaskStatus}
+              onCompleteReminder={onCompleteReminder}
+              onUpdateReminderVisitStatus={onUpdateReminderVisitStatus}
+              onLogCallClick={onLogCallClick}
+              onOpenApp={onOpenApp}
+              onOpenCrmTab={onOpenCrmTab}
+            />
+          )}
+
+        {/* Sleek Dark-Ink Agency Command Masthead + KPI Matrix (Personal Owner Tab) */}
+        {effectiveDashboardTab === 'personal_owner' && (
+          <section className="studio-card overflow-hidden">
           <div className="grid grid-cols-1 lg:grid-cols-12">
             {/* Left Dark Command Identity + Monthly MRR Goal */}
             <div className="bg-[#14121E] text-white p-4 sm:p-6 lg:col-span-7 flex flex-col justify-between gap-4 border-b-2 lg:border-b-0 lg:border-r-2 border-[#14121E]">
@@ -674,7 +859,8 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               })}
             </div>
           )}
-        </section>
+          </section>
+        )}
 
         {/* Thumb-Friendly Fast Action Dock */}
         <section aria-label="Quick launch actions" className="space-y-2">
@@ -769,36 +955,33 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
           </div>
         </section>
 
-        {/* Owner Urgent Discussions & Important Notes Board */}
-        {isOwnerView &&
-          onCreateOwnerNote &&
-          onUpdateOwnerNote &&
-          onReplyOwnerNote &&
-          onDeleteOwnerNote && (
-            <div id="home-important-notes" className="scroll-mt-16">
-              <OwnerUrgentNotesPanel
-                ownerId={ownerId}
-                notes={ownerNotes}
-                phoneTargets={ownerPhoneTargets}
-                pushLogs={ownerPushLogs}
-                appPushPermission={appPushPermission}
-                providerStatus={ownerPushProviderStatus}
-                currentOwnerName={currentOwnerName}
-                ownerCandidates={ownerCandidates}
-                syncState={syncState}
-                compact
-                onCreateNote={onCreateOwnerNote}
-                onUpdateNote={onUpdateOwnerNote}
-                onReplyNote={onReplyOwnerNote}
-                onDeleteNote={onDeleteOwnerNote}
-                onCreatePhoneTarget={onCreateOwnerPhoneTarget}
-                onUpdatePhoneTarget={onUpdateOwnerPhoneTarget}
-                onDeletePhoneTarget={onDeleteOwnerPhoneTarget}
-                onEnableAppPush={onEnableOwnerAppPush}
-                onSendTestPush={onSendOwnerTestPush}
-              />
-            </div>
-          )}
+        {/* Team Urgent Discussions & Important Notes Board (visible to ALL internal members including Employees) */}
+        {showImportantNotes && (
+          <div id="home-important-notes" className="scroll-mt-16">
+            <OwnerUrgentNotesPanel
+              ownerId={ownerId}
+              notes={ownerNotes}
+              phoneTargets={allowManageImportantNotes ? ownerPhoneTargets : []}
+              pushLogs={allowManageImportantNotes ? ownerPushLogs : []}
+              appPushPermission={appPushPermission}
+              providerStatus={ownerPushProviderStatus}
+              currentOwnerName={currentOwnerName}
+              ownerCandidates={ownerCandidates}
+              syncState={syncState}
+              compact
+              canManageNotes={allowManageImportantNotes}
+              onCreateNote={onCreateOwnerNote}
+              onUpdateNote={onUpdateOwnerNote}
+              onReplyNote={allowReplyImportantNotes ? onReplyOwnerNote : undefined}
+              onDeleteNote={onDeleteOwnerNote}
+              onCreatePhoneTarget={onCreateOwnerPhoneTarget}
+              onUpdatePhoneTarget={onUpdateOwnerPhoneTarget}
+              onDeletePhoneTarget={onDeleteOwnerPhoneTarget}
+              onEnableAppPush={onEnableOwnerAppPush}
+              onSendTestPush={onSendOwnerTestPush}
+            />
+          </div>
+        )}
 
         {/* Studio App Launcher */}
         <section id="home-studio-apps" aria-label="Studio applications" className="space-y-3 scroll-mt-16">

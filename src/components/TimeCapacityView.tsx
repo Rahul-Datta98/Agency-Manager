@@ -39,6 +39,9 @@ interface TimeCapacityViewProps {
   onDeleteTimeEntry: (id: string) => Promise<void>;
   onCreateMember: (member: TeamMember) => Promise<void>;
   onDeleteMember: (id: string) => Promise<void>;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
 }
 
 export function TimeCapacityView({
@@ -51,6 +54,9 @@ export function TimeCapacityView({
   onDeleteTimeEntry,
   onCreateMember,
   onDeleteMember,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
 }: TimeCapacityViewProps) {
   const [running, setRunning] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -678,6 +684,21 @@ export function TimeCapacityView({
             </tbody>
           </table>
         </div>
+        {hasMore && onLoadMore && (
+          <div className="border-t-2 border-[#14121E] bg-[#F5F2EB] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-[#5B586B]">
+              Loaded latest {timeEntries.length} timesheet entries
+            </span>
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={onLoadMore}
+              className="studio-btn-outline px-3 py-1 text-xs disabled:opacity-60"
+            >
+              {loadingMore ? 'Loading...' : 'Load More (+100)'}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Log Time Modal */}

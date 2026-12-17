@@ -20,6 +20,9 @@ interface DiscussChatterViewProps {
   onToggleDone: (id: string, done: boolean) => void;
   onDeleteLog: (id: string) => void;
   onJumpToRecord?: (recordType: string) => void;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
 }
 
 export function DiscussChatterView({
@@ -29,6 +32,9 @@ export function DiscussChatterView({
   onToggleDone,
   onDeleteLog,
   onJumpToRecord,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
 }: DiscussChatterViewProps) {
   const [selectedChannel, setSelectedChannel] = useState<ChatterChannel | 'all-activities'>(
     'general',
@@ -301,6 +307,21 @@ export function DiscussChatterView({
             {visibleLogs.length === 0 && (
               <div className="p-10 text-center text-sm text-[#5B586B]">
                 No messages or activities in this view yet.
+              </div>
+            )}
+            {hasMore && onLoadMore && (
+              <div className="p-3 bg-[#FFFDF8] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#5B586B]">
+                  Loaded latest {logs.length} chatter logs
+                </span>
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={onLoadMore}
+                  className="studio-btn-outline px-3 py-1 text-xs disabled:opacity-60"
+                >
+                  {loadingMore ? 'Loading...' : 'Load More (+100)'}
+                </button>
               </div>
             )}
           </div>

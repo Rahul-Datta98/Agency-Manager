@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -14,7 +15,7 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db, handleFirestoreError, OperationType, recordDiagnosticError } from './firebase';
 import { createEmptyDataset, type ErpDataset } from '../data/demoSeed';
 import type {
   AutomationFlow,
@@ -51,65 +52,17 @@ import type {
   WorkspaceSettings,
 } from '../types/erp';
 import { buildWorkspaceAccessId, isValidEmailAddress, normalizeEmail } from '../utils/erpCalculations';
+import { normalizeAgencyBrandName } from '../utils/workspaceTabs';
+import {
+  ALL_COLLECTIONS,
+  DEFAULT_COLLECTION_LIMIT,
+  isHighGrowthCollection,
+  type CollectionKey,
+} from '../utils/collectionRouting';
+import { extractFirebaseErrorCode } from '../utils/diagnostics';
 
-const MAX_DOCS_PER_COLLECTION = 100;
-
-export type CollectionKey =
-  | 'clients'
-  | 'deals'
-  | 'quotations'
-  | 'campaigns'
-  | 'automations'
-  | 'tasks'
-  | 'teamMembers'
-  | 'leaveRequests'
-  | 'timeEntries'
-  | 'invoices'
-  | 'expenses'
-  | 'tickets'
-  | 'knowledgeDocs'
-  | 'chatterLogs'
-  | 'workspaceRoles'
-  | 'utmLinks'
-  | 'creativeAssets'
-  | 'mediaPlans'
-  | 'calendarEvents'
-  | 'recurringExpenses'
-  | 'leadContacts'
-  | 'employeeProfiles'
-  | 'salesPerformance'
-  | 'followUpReminders'
-  | 'ownerNotes'
-  | 'ownerPhoneTargets';
-
-export const ALL_COLLECTIONS: CollectionKey[] = [
-  'clients',
-  'deals',
-  'quotations',
-  'campaigns',
-  'automations',
-  'tasks',
-  'teamMembers',
-  'leaveRequests',
-  'timeEntries',
-  'invoices',
-  'expenses',
-  'tickets',
-  'knowledgeDocs',
-  'chatterLogs',
-  'workspaceRoles',
-  'utmLinks',
-  'creativeAssets',
-  'mediaPlans',
-  'calendarEvents',
-  'recurringExpenses',
-  'leadContacts',
-  'employeeProfiles',
-  'salesPerformance',
-  'followUpReminders',
-  'ownerNotes',
-  'ownerPhoneTargets',
-];
+export { ALL_COLLECTIONS, type CollectionKey };
+const MAX_DOCS_PER_COLLECTION = DEFAULT_COLLECTION_LIMIT;
 
 export interface LoadedWorkspaceResult {
   dataset: ErpDataset;
@@ -188,7 +141,7 @@ export async function fetchAccessibleWorkspaces(
             ? (raw.allowedSections.map(String) as WorkspaceAccess['allowedSections'])
             : undefined,
           status: (raw.status ?? 'invited') as WorkspaceAccess['status'],
-          agencyName: String(raw.agencyName ?? 'Desi Muchads'),
+          agencyName: normalizeAgencyBrandName(String(raw.agencyName ?? ''), 'Desi Muchads'),
         };
       })
       .filter((m) => m.ownerId.length > 0);
@@ -243,7 +196,7 @@ export function subscribeToUserWorkspaceAccess(
               ? (raw.allowedSections.map(String) as WorkspaceAccess['allowedSections'])
               : undefined,
             status: (raw.status ?? 'invited') as WorkspaceAccess['status'],
-            agencyName: String(raw.agencyName ?? 'Desi Muchads'),
+            agencyName: normalizeAgencyBrandName(String(raw.agencyName ?? ''), 'Desi Muchads'),
           };
         })
         .filter((m) => m.ownerId.length > 0);
@@ -273,6 +226,8 @@ export async function loadWorkspaceFromFirestore(
   callerDisplayName: string,
   onQuota: (delta: Partial<QuotaCounters>) => void,
   canReadAllEmployeeProfiles = true,
+  canReadOwnerNotes = true,
+  initialCollections: CollectionKey[] = [],
 ): Promise<LoadedWorkspaceResult> {
   const isOwnWorkspace = workspaceOwnerId === callerUid;
   const safeCallerEmail =
@@ -304,7 +259,7 @@ export async function loadWorkspaceFromFirestore(
         id: workspaceOwnerId,
         displayName: String(d.displayName ?? safeCallerName),
         email: String(d.email ?? safeCallerEmail),
-        agencyName: String(d.agencyName ?? 'Desi Muchads'),
+        agencyName: normalizeAgencyBrandName(String(d.agencyName ?? ''), 'Desi Muchads'),
         currency: (d.currency ?? 'INR') as UserProfile['currency'],
         defaultTaxRate: Number(d.defaultTaxRate ?? 18),
         targetUtilization: Number(d.targetUtilization ?? 78),
@@ -349,7 +304,7 @@ export async function loadWorkspaceFromFirestore(
       const s = settingsSnap.data();
       settings = {
         ownerId: workspaceOwnerId,
-        agencyName: String(s.agencyName ?? profile.agencyName),
+        agencyName: normalizeAgencyBrandName(String(s.agencyName ?? ''), profile.agencyName),
         currency: (s.currency ?? profile.currency) as UserProfile['currency'],
         defaultTaxRate: Number(s.defaultTaxRate ?? profile.defaultTaxRate),
         targetUtilization: Number(s.targetUtilization ?? profile.targetUtilization),
@@ -384,11 +339,19 @@ export async function loadWorkspaceFromFirestore(
     }
   }
 
-  // 3. Load all ERP collections scoped to workspaceOwnerId
+  // 3. Load only explicitly requested ERP collections at startup (by default none, letting
+  // the lazy per-module realtime controller fetch ONLY active tabs so daily reads stay minimal).
+  const initialSet = new Set<CollectionKey>(initialCollections);
   const callerEmailLower = normalizeEmail(callerEmail);
   const fetchCollection = async <T extends { id: string }>(colName: CollectionKey): Promise<T[]> => {
+    if (!initialSet.has(colName)) {
+      return [];
+    }
     try {
-      if ((colName === 'ownerNotes' || colName === 'ownerPhoneTargets') && !canReadAllEmployeeProfiles) {
+      if (colName === 'ownerPhoneTargets' && !canReadAllEmployeeProfiles) {
+        return [];
+      }
+      if (colName === 'ownerNotes' && !canReadOwnerNotes) {
         return [];
       }
       // Strict PII query compliance: non-admin employees query ONLY their own email on employeeProfiles
@@ -523,9 +486,143 @@ export async function loadWorkspaceFromFirestore(
   };
 }
 
+/**
+ * Performs an explicit on-demand sweep across all workspace collections for Owner disaster-recovery
+ * JSON exports so backups include every module even when lazy tab listeners are conserving reads.
+ */
+export async function exportAllWorkspaceCollectionsForBackup(
+  workspaceOwnerId: string,
+  profile: UserProfile,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+  canReadAdminCollections = true,
+): Promise<ErpDataset> {
+  const BACKUP_DOC_LIMIT = 1000;
+  const fetchFullCollection = async <T extends { id: string }>(colName: CollectionKey): Promise<T[]> => {
+    if (
+      !canReadAdminCollections &&
+      (colName === 'ownerPhoneTargets' || colName === 'employeeProfiles')
+    ) {
+      return [];
+    }
+    try {
+      const q = query(
+        collection(db, colName),
+        where('ownerId', '==', workspaceOwnerId),
+        limit(BACKUP_DOC_LIMIT),
+      );
+      const snap = await getDocs(q);
+      onQuota({ reads: Math.max(1, snap.size) });
+      const nowFallback = Date.now();
+      return snap.docs
+        .map((docSnap) => {
+          const raw = docSnap.data();
+          const sortMs = extractDocTimestampMs(raw, nowFallback);
+          const { createdAt: _c, updatedAt: _u, ...rest } = raw;
+          const record =
+            colName === 'chatterLogs' || colName === 'ownerNotes'
+              ? { id: docSnap.id, ...rest, updatedAtMs: sortMs }
+              : { id: docSnap.id, ...rest };
+          return { record: record as unknown as T, sortMs };
+        })
+        .sort((a, b) => b.sortMs - a.sortMs)
+        .map((entry) => entry.record);
+    } catch {
+      return [];
+    }
+  };
+
+  const [
+    clients,
+    deals,
+    quotations,
+    campaigns,
+    automations,
+    tasks,
+    teamMembers,
+    leaveRequests,
+    timeEntries,
+    invoices,
+    expenses,
+    tickets,
+    knowledgeDocs,
+    chatterLogs,
+    workspaceRoles,
+    utmLinks,
+    creativeAssets,
+    mediaPlans,
+    calendarEvents,
+    recurringExpenses,
+    leadContacts,
+    employeeProfiles,
+    salesPerformance,
+    followUpReminders,
+    ownerNotes,
+    ownerPhoneTargets,
+  ] = await Promise.all([
+    fetchFullCollection<Client>('clients'),
+    fetchFullCollection<Deal>('deals'),
+    fetchFullCollection<Quotation>('quotations'),
+    fetchFullCollection<Campaign>('campaigns'),
+    fetchFullCollection<AutomationFlow>('automations'),
+    fetchFullCollection<DeliverableTask>('tasks'),
+    fetchFullCollection<TeamMember>('teamMembers'),
+    fetchFullCollection<LeaveRequest>('leaveRequests'),
+    fetchFullCollection<TimeEntry>('timeEntries'),
+    fetchFullCollection<Invoice>('invoices'),
+    fetchFullCollection<Expense>('expenses'),
+    fetchFullCollection<HelpdeskTicket>('tickets'),
+    fetchFullCollection<KnowledgeDoc>('knowledgeDocs'),
+    fetchFullCollection<ChatterLog>('chatterLogs'),
+    fetchFullCollection<WorkspaceRole>('workspaceRoles'),
+    fetchFullCollection<UtmLink>('utmLinks'),
+    fetchFullCollection<CreativeAsset>('creativeAssets'),
+    fetchFullCollection<MediaPlanRow>('mediaPlans'),
+    fetchFullCollection<CalendarEvent>('calendarEvents'),
+    fetchFullCollection<RecurringExpense>('recurringExpenses'),
+    fetchFullCollection<LeadContact>('leadContacts'),
+    fetchFullCollection<EmployeeProfile>('employeeProfiles'),
+    fetchFullCollection<SalesPerformanceRecord>('salesPerformance'),
+    fetchFullCollection<FollowUpReminder>('followUpReminders'),
+    fetchFullCollection<OwnerNote>('ownerNotes'),
+    fetchFullCollection<OwnerPhoneTarget>('ownerPhoneTargets'),
+  ]);
+
+  return {
+    profile,
+    clients,
+    deals,
+    quotations,
+    campaigns,
+    automations,
+    tasks,
+    teamMembers,
+    leaveRequests,
+    timeEntries,
+    invoices,
+    expenses,
+    tickets,
+    knowledgeDocs,
+    chatterLogs,
+    workspaceRoles,
+    utmLinks,
+    creativeAssets,
+    mediaPlans,
+    calendarEvents,
+    recurringExpenses,
+    leadContacts,
+    employeeProfiles,
+    salesPerformance,
+    followUpReminders,
+    ownerNotes,
+    ownerPhoneTargets,
+  };
+}
+
 export interface SnapshotSyncMeta {
   fromCache: boolean;
   hasPendingWrites: boolean;
+  hasMore?: boolean;
+  limitApplied?: number;
 }
 
 export interface RealtimeWorkspaceCallbacks {
@@ -539,26 +636,56 @@ export interface RealtimeWorkspaceCallbacks {
   onError: (path: string, error: unknown) => void;
 }
 
+export interface WorkspaceRealtimeOptions {
+  callerEmail?: string;
+  canReadAllEmployeeProfiles?: boolean;
+  canReadOwnerNotes?: boolean;
+}
+
+export interface WorkspaceRealtimeController {
+  sync: (
+    targetCollections: CollectionKey[],
+    collectionLimits?: Partial<Record<CollectionKey, number>>,
+  ) => void;
+  destroy: () => void;
+}
+
 /**
- * Subscribes to live Firestore updates for all workspace collections + workspaceSettings
- * so changes made on mobile immediately appear on desktop (and vice versa) without refresh.
+ * Stateful diffed Firestore listener manager. Subscribes only to the active ERP module's
+ * collections (plus `workspaceSettings`), cleanly unsubscribing removed collections when switching
+ * tabs and applying `orderBy('updatedAt', 'desc'), limit(N)` on high-growth collections.
  */
-export function subscribeToWorkspaceRealtime(
+export function createWorkspaceRealtimeController(
   workspaceOwnerId: string,
   callbacks: RealtimeWorkspaceCallbacks,
-  options?: { callerEmail?: string; canReadAllEmployeeProfiles?: boolean },
-): () => void {
-  const unsubscribers: Unsubscribe[] = [];
+  options?: WorkspaceRealtimeOptions,
+): WorkspaceRealtimeController {
   const callerEmailLower = normalizeEmail(options?.callerEmail ?? '');
   const canReadAllEmp = options?.canReadAllEmployeeProfiles ?? true;
+  const canReadNotes = options?.canReadOwnerNotes ?? true;
+  const activeListeners = new Map<CollectionKey, { queryKey: string; unsub: Unsubscribe }>();
+  let destroyed = false;
 
-  for (const colName of ALL_COLLECTIONS) {
-    if ((colName === 'ownerNotes' || colName === 'ownerPhoneTargets') && !canReadAllEmp) {
-      continue;
+  const attachCollectionListener = (
+    colName: CollectionKey,
+    colLimit: number,
+    preferOrderedQuery: boolean,
+  ) => {
+    const useOrdered = preferOrderedQuery && isHighGrowthCollection(colName);
+    const queryKey = `${colName}:${colLimit}:${useOrdered ? 'ordered' : 'basic'}`;
+    const existing = activeListeners.get(colName);
+    if (existing && existing.queryKey === queryKey) {
+      return;
     }
-    if (colName === 'employeeProfiles' && !canReadAllEmp && !isValidEmailAddress(callerEmailLower)) {
-      continue;
+    if (existing) {
+      try {
+        existing.unsub();
+      } catch {
+        // ignore unsubscribe cleanup error
+      }
+      activeListeners.delete(colName);
     }
+
     const q =
       colName === 'employeeProfiles' && !canReadAllEmp
         ? query(
@@ -567,11 +694,19 @@ export function subscribeToWorkspaceRealtime(
             where('email', '==', callerEmailLower),
             limit(5),
           )
-        : query(
-            collection(db, colName),
-            where('ownerId', '==', workspaceOwnerId),
-            limit(MAX_DOCS_PER_COLLECTION),
-          );
+        : useOrdered
+          ? query(
+              collection(db, colName),
+              where('ownerId', '==', workspaceOwnerId),
+              orderBy('updatedAt', 'desc'),
+              limit(colLimit),
+            )
+          : query(
+              collection(db, colName),
+              where('ownerId', '==', workspaceOwnerId),
+              limit(colLimit),
+            );
+
     const unsub = onSnapshot(
       q,
       { includeMetadataChanges: true },
@@ -590,23 +725,41 @@ export function subscribeToWorkspaceRealtime(
           })
           .sort((a, b) => b.sortMs - a.sortMs)
           .map((entry) => entry.record);
+
         if (!snap.metadata.fromCache) {
           const changedCount = snap.docChanges().length;
           if (changedCount > 0) {
             callbacks.onQuota({ reads: changedCount });
           }
         }
+
         callbacks.onCollectionData(colName, items, {
           fromCache: snap.metadata.fromCache,
           hasPendingWrites: snap.metadata.hasPendingWrites,
+          hasMore: snap.docs.length >= colLimit,
+          limitApplied: colLimit,
         });
       },
       (error) => {
+        const code = extractFirebaseErrorCode(error);
+        recordDiagnosticError({
+          source: 'firebase',
+          code,
+          target: colName,
+          error,
+        });
+        // If composite index is missing before `firebase deploy --only firestore:indexes`,
+        // downgrade gracefully to unordered ownerId query so UI never breaks.
+        if (useOrdered && code === 'failed-precondition' && !destroyed) {
+          attachCollectionListener(colName, colLimit, false);
+          return;
+        }
         callbacks.onError(colName, error);
       },
     );
-    unsubscribers.push(unsub);
-  }
+
+    activeListeners.set(colName, { queryKey, unsub });
+  };
 
   const settingsRef = doc(db, 'workspaceSettings', workspaceOwnerId);
   const unsubSettings = onSnapshot(
@@ -618,7 +771,7 @@ export function subscribeToWorkspaceRealtime(
       callbacks.onSettingsData(
         {
           ownerId: workspaceOwnerId,
-          agencyName: String(s.agencyName ?? 'Desi Muchads'),
+          agencyName: normalizeAgencyBrandName(String(s.agencyName ?? ''), 'Desi Muchads'),
           currency: (s.currency ?? 'INR') as UserProfile['currency'],
           defaultTaxRate: Number(s.defaultTaxRate ?? 18),
           targetUtilization: Number(s.targetUtilization ?? 78),
@@ -632,20 +785,75 @@ export function subscribeToWorkspaceRealtime(
       );
     },
     (error) => {
+      recordDiagnosticError({
+        source: 'firebase',
+        code: extractFirebaseErrorCode(error),
+        target: `workspaceSettings/${workspaceOwnerId}`,
+        error,
+      });
       callbacks.onError(`workspaceSettings/${workspaceOwnerId}`, error);
     },
   );
-  unsubscribers.push(unsubSettings);
 
-  return () => {
-    for (const unsub of unsubscribers) {
-      try {
-        unsub();
-      } catch {
-        // ignore unsubscribe cleanup errors
+  return {
+    sync(targetCollections, collectionLimits = {}) {
+      if (destroyed) return;
+      const desired = new Set<CollectionKey>();
+      for (const colName of targetCollections) {
+        if (colName === 'ownerPhoneTargets' && !canReadAllEmp) continue;
+        if (colName === 'ownerNotes' && !canReadNotes) continue;
+        if (colName === 'employeeProfiles' && !canReadAllEmp && !isValidEmailAddress(callerEmailLower)) {
+          continue;
+        }
+        desired.add(colName);
       }
-    }
+
+      for (const [colName, entry] of activeListeners.entries()) {
+        if (!desired.has(colName)) {
+          try {
+            entry.unsub();
+          } catch {
+            // ignore cleanup error
+          }
+          activeListeners.delete(colName);
+        }
+      }
+
+      for (const colName of desired) {
+        const colLimit = collectionLimits[colName] ?? MAX_DOCS_PER_COLLECTION;
+        attachCollectionListener(colName, colLimit, true);
+      }
+    },
+    destroy() {
+      destroyed = true;
+      for (const entry of activeListeners.values()) {
+        try {
+          entry.unsub();
+        } catch {
+          // ignore
+        }
+      }
+      activeListeners.clear();
+      try {
+        unsubSettings();
+      } catch {
+        // ignore
+      }
+    },
   };
+}
+
+/**
+ * Legacy helper delegating to `createWorkspaceRealtimeController` for callers wanting all collections.
+ */
+export function subscribeToWorkspaceRealtime(
+  workspaceOwnerId: string,
+  callbacks: RealtimeWorkspaceCallbacks,
+  options?: WorkspaceRealtimeOptions,
+): () => void {
+  const controller = createWorkspaceRealtimeController(workspaceOwnerId, callbacks, options);
+  controller.sync(ALL_COLLECTIONS);
+  return () => controller.destroy();
 }
 
 export async function createFirestoreRecord<T extends { id: string }>(

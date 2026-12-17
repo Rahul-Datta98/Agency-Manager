@@ -78,6 +78,9 @@ interface OverviewViewProps {
   currentOwnerName?: string;
   ownerCandidates?: string[];
   isOwnerView?: boolean;
+  canViewImportantNotes?: boolean;
+  canManageImportantNotes?: boolean;
+  canReplyImportantNotes?: boolean;
   syncState?: CloudSyncState;
   activeRole?: WorkspaceRoleType;
   onNavigate: (section: NavSection) => void;
@@ -125,6 +128,9 @@ export function OverviewView({
   currentOwnerName = 'Agency Owner',
   ownerCandidates = [],
   isOwnerView = false,
+  canViewImportantNotes,
+  canManageImportantNotes,
+  canReplyImportantNotes = true,
   syncState = 'local_only',
   activeRole = 'owner',
   onNavigate,
@@ -145,6 +151,9 @@ export function OverviewView({
   const [clientScope, setClientScope] = useState<string>('all');
   const [activityScope, setActivityScope] = useState<ActivityScopeFilter>('all');
   const hideMargins = activeRole === 'creative_media';
+  const showImportantNotes = canViewImportantNotes ?? activeRole !== 'client_viewer';
+  const allowManageNotes = canManageImportantNotes ?? isOwnerView;
+  const allowReplyNotes = canReplyImportantNotes ?? showImportantNotes;
 
   const visibleActivityLogs = useMemo(
     () => filterActivityLogsByScope(chatterLogs, activityScope, 20),
@@ -335,34 +344,31 @@ export function OverviewView({
         </div>
       </div>
 
-      {/* Owner Important Notes & Urgent Discussions */}
-      {isOwnerView &&
-        onCreateOwnerNote &&
-        onUpdateOwnerNote &&
-        onReplyOwnerNote &&
-        onDeleteOwnerNote && (
-          <OwnerUrgentNotesPanel
-            ownerId={ownerId}
-            notes={ownerNotes}
-            phoneTargets={ownerPhoneTargets}
-            pushLogs={ownerPushLogs}
-            appPushPermission={appPushPermission}
-            providerStatus={ownerPushProviderStatus}
-            currentOwnerName={currentOwnerName}
-            ownerCandidates={ownerCandidates}
-            syncState={syncState}
-            compact
-            onCreateNote={onCreateOwnerNote}
-            onUpdateNote={onUpdateOwnerNote}
-            onReplyNote={onReplyOwnerNote}
-            onDeleteNote={onDeleteOwnerNote}
-            onCreatePhoneTarget={onCreateOwnerPhoneTarget}
-            onUpdatePhoneTarget={onUpdateOwnerPhoneTarget}
-            onDeletePhoneTarget={onDeleteOwnerPhoneTarget}
-            onEnableAppPush={onEnableOwnerAppPush}
-            onSendTestPush={onSendOwnerTestPush}
-          />
-        )}
+      {/* Team Important Notes & Urgent Discussions (visible to all internal members) */}
+      {showImportantNotes && (
+        <OwnerUrgentNotesPanel
+          ownerId={ownerId}
+          notes={ownerNotes}
+          phoneTargets={allowManageNotes ? ownerPhoneTargets : []}
+          pushLogs={allowManageNotes ? ownerPushLogs : []}
+          appPushPermission={appPushPermission}
+          providerStatus={ownerPushProviderStatus}
+          currentOwnerName={currentOwnerName}
+          ownerCandidates={ownerCandidates}
+          syncState={syncState}
+          compact
+          canManageNotes={allowManageNotes}
+          onCreateNote={onCreateOwnerNote}
+          onUpdateNote={onUpdateOwnerNote}
+          onReplyNote={allowReplyNotes ? onReplyOwnerNote : undefined}
+          onDeleteNote={onDeleteOwnerNote}
+          onCreatePhoneTarget={onCreateOwnerPhoneTarget}
+          onUpdatePhoneTarget={onUpdateOwnerPhoneTarget}
+          onDeletePhoneTarget={onDeleteOwnerPhoneTarget}
+          onEnableAppPush={onEnableOwnerAppPush}
+          onSendTestPush={onSendOwnerTestPush}
+        />
+      )}
 
       {/* Retainer Overburn Alert Strip */}
       {retainerAlerts.length > 0 && (

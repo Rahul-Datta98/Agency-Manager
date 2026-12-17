@@ -111,6 +111,9 @@ interface CrmPipelineViewProps {
   onNotify?: (msg: string) => void;
   initialSubTab?: 'pipeline' | 'clients' | 'sheet' | 'reminders';
   onSubTabChange?: (tab: 'pipeline' | 'clients' | 'sheet' | 'reminders') => void;
+  hasMoreLeads?: boolean;
+  loadingMoreLeads?: boolean;
+  onLoadMoreLeads?: () => void;
 }
 
 const STAGE_ACCENT: Record<DealStage, string> = {
@@ -170,6 +173,9 @@ export function CrmPipelineView({
   onNotify,
   initialSubTab,
   onSubTabChange,
+  hasMoreLeads = false,
+  loadingMoreLeads = false,
+  onLoadMoreLeads,
 }: CrmPipelineViewProps) {
   const [subTab, setSubTab] = useState<'pipeline' | 'clients' | 'sheet' | 'reminders'>(
     initialSubTab ?? 'pipeline',
@@ -734,6 +740,9 @@ export function CrmPipelineView({
             setPendingReminderPrefill(prefill);
             setSubTab('reminders');
           }}
+          hasMore={hasMoreLeads}
+          loadingMore={loadingMoreLeads}
+          onLoadMore={onLoadMoreLeads}
           onNotify={onNotify}
         />
       )}

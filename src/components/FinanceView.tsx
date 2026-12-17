@@ -108,6 +108,10 @@ interface FinanceViewProps {
   onDeleteRecurringExpense: (id: string) => Promise<void>;
   onPostRecurringExpense: (rec: RecurringExpense) => Promise<void>;
   onCreateChangeOrderQuote?: (alert: RetainerAlert) => void;
+  hasMoreInvoices?: boolean;
+  onLoadMoreInvoices?: () => void;
+  hasMoreExpenses?: boolean;
+  onLoadMoreExpenses?: () => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -150,6 +154,10 @@ export function FinanceView({
   onDeleteRecurringExpense,
   onPostRecurringExpense,
   onCreateChangeOrderQuote,
+  hasMoreInvoices = false,
+  onLoadMoreInvoices,
+  hasMoreExpenses = false,
+  onLoadMoreExpenses,
   onNotify,
 }: FinanceViewProps) {
   const [tab, setTab] = useState<
@@ -1074,6 +1082,20 @@ export function FinanceView({
                 </tbody>
               </table>
             </div>
+            {hasMoreInvoices && onLoadMoreInvoices && (
+              <div className="border-t-2 border-[#14121E] bg-[#F5F2EB] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#5B586B]">
+                  Loaded latest {invoices.length} invoices
+                </span>
+                <button
+                  type="button"
+                  onClick={onLoadMoreInvoices}
+                  className="studio-btn-outline px-3 py-1 text-xs"
+                >
+                  Load More (+100)
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1343,6 +1365,20 @@ export function FinanceView({
                 </tbody>
               </table>
             </div>
+            {hasMoreExpenses && onLoadMoreExpenses && (
+              <div className="border-t-2 border-[#14121E] bg-[#F5F2EB] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#5B586B]">
+                  Loaded latest {expenses.length} expenses
+                </span>
+                <button
+                  type="button"
+                  onClick={onLoadMoreExpenses}
+                  className="studio-btn-outline px-3 py-1 text-xs"
+                >
+                  Load More (+100)
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
