@@ -954,6 +954,21 @@ export function AdminPanelView({
           </span>
         </div>
 
+        {!isFirebaseAuthenticated && (
+          <div className="rounded-xl border-2 border-[#14121E] bg-[#FEF3C7] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs font-bold text-[#92400E]">
+            <span>
+              <strong>Local Session Only:</strong> Sign in with Google or Email first so team/co-owner invites save to Firebase Cloud and work across their Mobile &amp; PC devices.
+            </span>
+            <button
+              type="button"
+              onClick={() => void onConnectFirebase?.()}
+              className="studio-btn-primary px-3.5 py-1.5 text-xs shrink-0 justify-center"
+            >
+              Connect Firebase
+            </button>
+          </div>
+        )}
+
         {canEditAccess && (
         <form
           onSubmit={handleGrantUser}

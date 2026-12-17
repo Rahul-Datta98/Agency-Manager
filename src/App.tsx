@@ -47,6 +47,7 @@ import {
   fetchAccessibleWorkspaces,
   fetchEmployeePdfDocument,
   loadWorkspaceFromFirestore,
+  reconcileWorkspaceAccessFromRoles,
   saveEmployeePdfDocument,
   saveWorkspaceSettingsInFirestore,
   subscribeToUserWorkspaceAccess,
@@ -546,6 +547,7 @@ export default function App() {
   );
   const prevActiveMembershipRef = useRef<WorkspaceAccess | null>(null);
   const accessHydratedRef = useRef(false);
+  const reconciledRolesKeyRef = useRef<string>('');
 
   const [data, setData] = useState<ErpDataset>(() => loadLocalWorkspace());
   const dealsRef = useRef<Deal[]>(data.deals);
@@ -1081,7 +1083,11 @@ export default function App() {
 
         // 1. Discover any explicit Admin RBAC memberships (for desi_muchads_hq or external workspaces)
         const memberships = firebaseUser.email
-          ? await fetchAccessibleWorkspaces(firebaseUser.email, bumpQuota)
+          ? await fetchAccessibleWorkspaces(firebaseUser.email, bumpQuota, [
+              DESI_MUCHADS_SHARED_WORKSPACE_ID,
+              initialUrl.invitedWorkspaceId ?? '',
+              loadSavedWorkspaceId(firebaseUser.uid) ?? '',
+            ])
           : [];
         setSharedWorkspaces(memberships);
 
@@ -1265,7 +1271,7 @@ export default function App() {
           return;
         }
 
-        if (diff.kind === 'restored') {
+        if (diff.kind === 'restored' || diff.kind === 'granted') {
           setAuthError(null);
         }
 
@@ -1300,6 +1306,36 @@ export default function App() {
     activeWorkspaceOwnerId,
     bumpQuota,
     showToast,
+  ]);
+
+  // Self-heal: whenever an owner/admin views or loads workspaceRoles, backfill any missing
+  // `workspaceAccess/{ownerId}__{emailLower}` gate documents so invited owners are never blocked.
+  useEffect(() => {
+    if (!authReady || !userUid || !userEmailVerified || !canEditAccess) return;
+    if (!activeWorkspaceOwnerId || data.workspaceRoles.length === 0) return;
+
+    const fingerprint = `${activeWorkspaceOwnerId}::${data.workspaceRoles
+      .map((r) => `${r.id}:${r.email.toLowerCase()}:${r.role}:${r.status}`)
+      .sort()
+      .join('|')}`;
+    if (reconciledRolesKeyRef.current === fingerprint) return;
+    reconciledRolesKeyRef.current = fingerprint;
+
+    void reconcileWorkspaceAccessFromRoles(
+      activeWorkspaceOwnerId,
+      data.profile.agencyName,
+      data.workspaceRoles,
+      bumpQuota,
+    );
+  }, [
+    authReady,
+    userUid,
+    userEmailVerified,
+    canEditAccess,
+    activeWorkspaceOwnerId,
+    data.workspaceRoles,
+    data.profile.agencyName,
+    bumpQuota,
   ]);
 
   // Real-time quota-safe Firestore listeners: subscribe only to the active ERP module's
@@ -4251,6 +4287,13 @@ export default function App() {
       id: generateSafeId('rol'),
       ownerId,
     };
+    if (!user) {
+      setData((prev) => ({ ...prev, workspaceRoles: [rec, ...prev.workspaceRoles] }));
+      showToast(
+        `Saved ${rec.name} locally only. Connect Google/Firebase Cloud Sync so co-owners can sign in from other devices.`,
+      );
+      return;
+    }
     const ok = await persistCloud(
       () => createWorkspaceRoleWithAccess(ownerId, data.profile.agencyName, rec, bumpQuota),
       'Could not grant Firebase team access.',
@@ -4268,7 +4311,7 @@ export default function App() {
         `Role: ${rec.role.replace('_', ' ')}`,
       ),
     );
-    showToast(`Granted ${rec.role.replace('_', ' ')} live access to ${rec.name}.`);
+    showToast(`Granted ${rec.role.replace('_', ' ')} live Firebase access to ${rec.name}.`);
   };
 
   const handleUpdateWorkspaceRole = async (id: string, patch: Partial<WorkspaceRole>) => {
@@ -5263,8 +5306,65 @@ export default function App() {
         </div>
       )}
 
-      {/* Clean "Access Pending — Contact Workspace Owner" Gate for Uninvited Signed-In Users */}
-      {user && isAccessPending ? (
+      {/* Clean Verification Gate (unverified email accounts cannot query Firestore rules yet) */}
+      {user && !user.emailVerified ? (
+        <main
+          className="flex-1 px-4 py-10 sm:py-16 max-w-2xl w-full mx-auto"
+          data-testid="verify-email-screen"
+        >
+          <div className="studio-card p-6 sm:p-8 bg-white space-y-5">
+            <div className="inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-3 py-1.5 text-xs font-extrabold text-[#9F1239]">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>Email Verification Required Before Workspace Loads</span>
+            </div>
+            <div className="space-y-2">
+              <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#14121E]">
+                Confirm your email address to view Desi Muchads HQ
+              </h1>
+              <p className="text-sm text-[#5B586B] leading-relaxed">
+                You signed in as <strong className="text-[#14121E]">{user.email}</strong>, which is
+                not verified yet. Firebase security rules keep shared client, invoice, and owner
+                notes hidden until you click the verification link in your inbox (or sign in with
+                Google using the same email).
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={checkingVerify}
+                onClick={() => void handleCheckEmailVerification()}
+                className="studio-btn-primary px-4 py-2 text-xs"
+              >
+                <RefreshCw className={`w-4 h-4 ${checkingVerify ? 'animate-spin' : ''}`} />
+                {checkingVerify ? 'Checking...' : 'I Verified — Unlock Workspace'}
+              </button>
+              <button
+                type="button"
+                disabled={resendingVerify}
+                onClick={() => void handleResendVerification()}
+                className="studio-btn-outline px-4 py-2 text-xs"
+              >
+                {resendingVerify ? 'Sending...' : 'Resend Verification Link'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSignIn()}
+                className="studio-btn-pop px-4 py-2 text-xs"
+              >
+                Use Google Sign-In Instead
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="studio-btn-outline px-4 py-2 text-xs"
+              >
+                <LogOut className="w-4 h-4" />
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </main>
+      ) : user && isAccessPending ? (
         <main
           className="flex-1 px-4 py-10 sm:py-16 max-w-2xl w-full mx-auto"
           data-testid="access-pending-screen"
@@ -5280,8 +5380,8 @@ export default function App() {
               </h1>
               <p className="text-sm text-[#5B586B] leading-relaxed">
                 You are signed in as <strong className="text-[#14121E]">{user.email}</strong>. Ask the{' '}
-                <strong>Desi Muchads HQ</strong> Workspace Owner or Admin to add your email in{' '}
-                <em>Admin Panel → Team &amp; Role Access</em>. Once added, tap Re-check Access below.
+                <strong>Desi Muchads HQ</strong> Workspace Owner or Admin to add your exact email in{' '}
+                <em>Admin Panel → Team &amp; Role Access</em> while connected to Firebase Cloud. Once added, tap Re-check Access below.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5 pt-2">

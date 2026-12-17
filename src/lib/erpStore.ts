@@ -110,12 +110,34 @@ function stripClientMetaFields<T extends Record<string, unknown>>(obj: T): Recor
   return cleaned;
 }
 
+function mapWorkspaceAccessDoc(id: string, raw: Record<string, unknown>): WorkspaceAccess {
+  return {
+    id,
+    ownerId: String(raw.ownerId ?? ''),
+    memberEmail: String(raw.memberEmail ?? ''),
+    memberName: String(raw.memberName ?? ''),
+    role: (raw.role ?? 'client_viewer') as WorkspaceAccess['role'],
+    assignedClientIds: Array.isArray(raw.assignedClientIds)
+      ? raw.assignedClientIds.map(String)
+      : [],
+    allowedSections: Array.isArray(raw.allowedSections)
+      ? (raw.allowedSections.map(String) as WorkspaceAccess['allowedSections'])
+      : undefined,
+    status: (raw.status ?? 'invited') as WorkspaceAccess['status'],
+    agencyName: normalizeAgencyBrandName(String(raw.agencyName ?? ''), 'Desi Muchads'),
+  };
+}
+
 export async function fetchAccessibleWorkspaces(
   email: string,
   onQuota: (delta: Partial<QuotaCounters>) => void,
+  hintWorkspaceIds: string[] = ['desi_muchads_hq'],
 ): Promise<WorkspaceAccess[]> {
   const emailLower = normalizeEmail(email);
   if (!isValidEmailAddress(emailLower)) return [];
+
+  const foundById = new Map<string, WorkspaceAccess>();
+  let listError: unknown = null;
 
   try {
     const q = query(
@@ -125,29 +147,59 @@ export async function fetchAccessibleWorkspaces(
     );
     const snap = await getDocs(q);
     onQuota({ reads: Math.max(1, snap.size) });
-    return snap.docs
-      .map((docSnap) => {
-        const raw = docSnap.data();
-        return {
-          id: docSnap.id,
-          ownerId: String(raw.ownerId ?? ''),
-          memberEmail: String(raw.memberEmail ?? ''),
-          memberName: String(raw.memberName ?? ''),
-          role: (raw.role ?? 'client_viewer') as WorkspaceAccess['role'],
-          assignedClientIds: Array.isArray(raw.assignedClientIds)
-            ? raw.assignedClientIds.map(String)
-            : [],
-          allowedSections: Array.isArray(raw.allowedSections)
-            ? (raw.allowedSections.map(String) as WorkspaceAccess['allowedSections'])
-            : undefined,
-          status: (raw.status ?? 'invited') as WorkspaceAccess['status'],
-          agencyName: normalizeAgencyBrandName(String(raw.agencyName ?? ''), 'Desi Muchads'),
-        };
-      })
-      .filter((m) => m.ownerId.length > 0);
+    for (const docSnap of snap.docs) {
+      const mapped = mapWorkspaceAccessDoc(docSnap.id, docSnap.data());
+      if (mapped.ownerId.length > 0) {
+        foundById.set(mapped.id, mapped);
+      }
+    }
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'workspaceAccess');
+    listError = error;
+    recordDiagnosticError({
+      source: 'firebase',
+      code: extractFirebaseErrorCode(error),
+      target: 'workspaceAccess/list',
+      error,
+    });
   }
+
+  // Always check deterministic workspaceAccess/${hintOwnerId}__${emailLower} documents via direct
+  // `allow get` for any hinted workspace not yet in results (resilient even if list queries fail).
+  const uniqueHints = Array.from(
+    new Set(
+      ['desi_muchads_hq', ...hintWorkspaceIds]
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0),
+    ),
+  );
+
+  for (const hintOwnerId of uniqueHints) {
+    const expectedId = buildWorkspaceAccessId(hintOwnerId, emailLower);
+    if (foundById.has(expectedId)) continue;
+    try {
+      const directSnap = await getDoc(doc(db, 'workspaceAccess', expectedId));
+      onQuota({ reads: 1 });
+      if (directSnap.exists()) {
+        const mapped = mapWorkspaceAccessDoc(directSnap.id, directSnap.data());
+        if (mapped.ownerId.length > 0) {
+          foundById.set(mapped.id, mapped);
+        }
+      }
+    } catch (directErr) {
+      recordDiagnosticError({
+        source: 'firebase',
+        code: extractFirebaseErrorCode(directErr),
+        target: `workspaceAccess/${expectedId}`,
+        error: directErr,
+      });
+    }
+  }
+
+  if (foundById.size === 0 && listError) {
+    handleFirestoreError(listError, OperationType.LIST, 'workspaceAccess');
+  }
+
+  return Array.from(foundById.values());
 }
 
 export interface RealtimeUserAccessCallbacks {
@@ -1146,6 +1198,93 @@ export async function deleteWorkspaceRoleWithAccess(
   }
 }
 
+/**
+ * Ensures every valid entry in `workspaceRoles` has a matching deterministic `workspaceAccess`
+ * security gate document (`${workspaceOwnerId}__${emailLower}`), self-healing legacy or
+ * imported team/owner records under hardened security rules.
+ */
+export async function reconcileWorkspaceAccessFromRoles(
+  workspaceOwnerId: string,
+  agencyName: string,
+  roles: WorkspaceRole[],
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<number> {
+  const validRoles = roles.filter((r) => isValidEmailAddress(normalizeEmail(r.email)));
+  if (validRoles.length === 0) return 0;
+
+  let syncedCount = 0;
+  const safeAgencyName = agencyName.trim().slice(0, 120) || 'Desi Muchads';
+  const batch = writeBatch(db);
+  let pendingOps = 0;
+
+  for (const roleRec of validRoles) {
+    const emailLower = normalizeEmail(roleRec.email);
+    const accessId = buildWorkspaceAccessId(workspaceOwnerId, emailLower);
+    const accessRef = doc(db, 'workspaceAccess', accessId);
+    try {
+      const snap = await getDoc(accessRef);
+      onQuota({ reads: 1 });
+      const safeSections = Array.isArray(roleRec.allowedSections)
+        ? roleRec.allowedSections.slice(0, 16)
+        : undefined;
+
+      if (!snap.exists()) {
+        batch.set(accessRef, {
+          ownerId: workspaceOwnerId,
+          memberEmail: emailLower,
+          memberName: roleRec.name.trim().slice(0, 120) || 'Team Member',
+          role: roleRec.role,
+          assignedClientIds: roleRec.assignedClientIds.slice(0, 25),
+          ...(safeSections ? { allowedSections: safeSections } : {}),
+          status: roleRec.status,
+          agencyName: safeAgencyName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pendingOps += 1;
+        syncedCount += 1;
+      } else {
+        const raw = snap.data();
+        const needsSync =
+          raw.role !== roleRec.role ||
+          raw.status !== roleRec.status;
+        if (needsSync) {
+          batch.update(accessRef, {
+            memberName: roleRec.name.trim().slice(0, 120) || 'Team Member',
+            role: roleRec.role,
+            assignedClientIds: roleRec.assignedClientIds.slice(0, 25),
+            ...(safeSections ? { allowedSections: safeSections } : {}),
+            status: roleRec.status,
+            agencyName: safeAgencyName,
+            updatedAt: serverTimestamp(),
+          });
+          pendingOps += 1;
+          syncedCount += 1;
+        }
+      }
+    } catch {
+      // Non-fatal; continue checking remaining roles
+    }
+  }
+
+  if (pendingOps > 0) {
+    try {
+      await batch.commit();
+      onQuota({ writes: pendingOps });
+    } catch (error) {
+      recordDiagnosticError({
+        source: 'firebase',
+        code: extractFirebaseErrorCode(error),
+        target: 'workspaceAccess/reconcile',
+        error,
+      });
+      return 0;
+    }
+  }
+
+  return syncedCount;
+}
+
 export async function syncLocalWorkspaceToFirestore(
   targetOwnerId: string,
   localData: ErpDataset,
@@ -1367,7 +1506,7 @@ export async function clearWorkspaceInFirestore(
     }
   }
 
-  // Also clear workspaceAccess invites owned by this workspace
+  // Also clear workspaceAccess invites owned by this workspace (best-effort)
   try {
     const accessQ = query(
       collection(db, 'workspaceAccess'),
@@ -1378,8 +1517,8 @@ export async function clearWorkspaceInFirestore(
     accessSnap.forEach((docSnap) => {
       docRefsToDelete.push(docSnap.ref);
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'workspaceAccess');
+  } catch {
+    // Non-fatal if caller cannot list all workspaceAccess docs for another ownerId
   }
 
   onQuota({ reads: totalReads });

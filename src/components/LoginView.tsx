@@ -628,6 +628,20 @@ export function LoginView({
                         ? 'Enter your Admin ID and server Admin password (managed via Settings → Secrets).'
                         : 'Sign in with your Admin ID and password to unlock Admin Panel & security audit logs.'}
                   </p>
+                  <p className="text-[11px] font-bold text-[#6D28D9] pt-1">
+                    Note for Co-Owners &amp; Team: To view shared Desi Muchads HQ Firebase records, sign in via{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('email');
+                        setAdminError(null);
+                      }}
+                      className="underline font-extrabold hover:text-[#14121E]"
+                    >
+                      Team &amp; Email Login (Google or Email)
+                    </button>
+                    .
+                  </p>
                 </div>
 
                 <form onSubmit={handleAdminSubmit} className="space-y-3" noValidate>

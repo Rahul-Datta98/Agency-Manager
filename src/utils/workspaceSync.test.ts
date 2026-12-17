@@ -97,6 +97,44 @@ test('resolveTargetWorkspaceOwnerId falls back to shared HQ with warning when in
   assert.equal(result.missingInviteWarning, true);
 });
 
+test('resolveTargetWorkspaceOwnerId auto-selects invited personal/secondary workspace when no HQ membership exists', () => {
+  const coOwnerPersonalInvite: WorkspaceAccess = {
+    id: 'primary_owner_uid_99__coowner@desimuchads.com',
+    ownerId: 'primary_owner_uid_99',
+    memberEmail: 'coowner@desimuchads.com',
+    memberName: 'Co-Owner',
+    role: 'owner',
+    assignedClientIds: [],
+    status: 'invited',
+    agencyName: 'Desi Muchads',
+  };
+
+  const result = resolveTargetWorkspaceOwnerId({
+    currentUserUid: 'coowner_uid_123',
+    memberships: [coOwnerPersonalInvite],
+  });
+
+  assert.equal(result.targetOwnerId, 'primary_owner_uid_99');
+  assert.equal(result.matchedMembership?.role, 'owner');
+  assert.equal(result.matchedMembership?.status, 'invited');
+
+  const perms = resolveEffectiveWorkspacePermissions({
+    isFirebaseSignedIn: true,
+    userUid: 'coowner_uid_123',
+    userEmail: 'coowner@desimuchads.com',
+    activeWorkspaceOwnerId: result.targetOwnerId,
+    activeMembership: result.matchedMembership,
+    unlockedAdminMode: false,
+    hasAdminSession: false,
+  });
+  assert.equal(perms.isAccessPending, false);
+  assert.equal(perms.isRevoked, false);
+  assert.equal(perms.canManageTeam, true);
+  assert.equal(perms.canEditFinance, true);
+  assert.equal(perms.canEditOperations, true);
+  assert.equal(perms.effectiveRole, 'owner');
+});
+
 test('resolveEffectiveWorkspacePermissions matches Firestore rules 1:1 for admin, co-owner, member, client, and revoked user', () => {
   const primaryAdmin = resolveEffectiveWorkspacePermissions({
     isFirebaseSignedIn: true,

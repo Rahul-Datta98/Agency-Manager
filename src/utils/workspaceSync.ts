@@ -137,10 +137,29 @@ export function resolveTargetWorkspaceOwnerId(
     }
   }
 
-  // 4. Default EVERY signed-in Google or Email account to the shared Desi Muchads HQ workspace
+  // 4. Default to shared Desi Muchads HQ if authorized (or empty/admin), otherwise fall back
+  //    to any active/invited shared workspace so owners invited under a personal UID aren't stranded.
+  const hqMembership = findAnyMembership(DESI_MUCHADS_SHARED_WORKSPACE_ID);
+  if (hqMembership) {
+    return {
+      targetOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+      matchedMembership: hqMembership,
+      missingInviteWarning: false,
+    };
+  }
+
+  const firstActiveMembership = memberships.find((w) => w.status !== 'revoked');
+  if (firstActiveMembership) {
+    return {
+      targetOwnerId: firstActiveMembership.ownerId,
+      matchedMembership: firstActiveMembership,
+      missingInviteWarning: false,
+    };
+  }
+
   return {
     targetOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
-    matchedMembership: findAnyMembership(DESI_MUCHADS_SHARED_WORKSPACE_ID),
+    matchedMembership: null,
     missingInviteWarning: false,
   };
 }

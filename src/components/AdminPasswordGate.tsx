@@ -312,6 +312,32 @@ export function AdminPasswordGate({
               </div>
             </div>
           ) : (
+            <div className="space-y-4">
+              {isFirebaseOwnerVerified && (
+                <div className="rounded-xl border-2 border-[#14121E] bg-[#CCFBF1] p-4 space-y-2.5 shadow-[3px_3px_0_#14121E]">
+                  <div className="flex items-start gap-2.5 text-xs text-[#115E59]">
+                    <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#0F766E]" />
+                    <div>
+                      <div className="font-extrabold text-[#14121E]">
+                        Verified Firebase Owner ({firebaseEmail || 'Owner'})
+                      </div>
+                      <p className="mt-0.5">
+                        Your owner account is already verified via Firebase Auth. Unlock Admin Panel
+                        directly below without entering the <code className="font-mono">admin_muchads</code> password.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleUnlockWithVerifiedFirebase}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-4 py-2.5 text-sm font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E] hover:brightness-95 transition"
+                  >
+                    <Unlock className="w-4 h-4" />
+                    Unlock Admin Panel as Verified Owner
+                  </button>
+                </div>
+              )}
+
             <form
               onSubmit={isSetupMode ? handleSetupSubmit : handleUnlockSubmit}
               className="space-y-4"
@@ -469,22 +495,8 @@ export function AdminPasswordGate({
                 </span>
               </div>
 
-              {isFirebaseOwnerVerified && (
-                <div className="pt-3 border-t border-[#14121E]/15 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-[#5B586B]">
-                    Signed in as verified owner ({firebaseEmail})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleUnlockWithVerifiedFirebase}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] px-3 py-1.5 text-xs font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#0F766E]" />
-                    Unlock as Verified Owner
-                  </button>
-                </div>
-              )}
             </form>
+            </div>
           )}
         </div>
       </div>
