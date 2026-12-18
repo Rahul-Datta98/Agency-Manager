@@ -746,7 +746,7 @@ test('team access helpers normalize emails, build safe access IDs, invite URLs, 
   assert.equal(canManageTeamForRole('client_viewer'), false);
 
   assert.equal(canEditFinanceForRole('owner'), true);
-  assert.equal(canEditFinanceForRole('account_manager'), true);
+  assert.equal(canEditFinanceForRole('account_manager'), false);
   assert.equal(canEditFinanceForRole('creative_media'), false);
   assert.equal(canEditFinanceForRole('client_viewer'), false);
 

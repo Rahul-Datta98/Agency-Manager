@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { getOwnerPushProviderStatus } from './ownerPush.ts';
+import { getTeamInviteProviderStatus } from './teamInvite.ts';
 
 export const AI_MODEL = 'gemini-4-hydrogen';
 
@@ -80,6 +81,7 @@ export function getHealthResult(): HandlerResult {
   const notificationsConfigured = Boolean(
     pushStatus.smsConfigured || pushStatus.whatsappConfigured || pushStatus.webhookConfigured,
   );
+  const inviteStatus = getTeamInviteProviderStatus();
   const runtime =
     process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV) ? 'vercel' : 'local';
 
@@ -93,6 +95,7 @@ export function getHealthResult(): HandlerResult {
       geminiConfigured,
       adminConfigured,
       notificationsConfigured,
+      inviteEmailConfigured: inviteStatus.anyConfigured,
       service: 'desi-muchads-erp',
     },
   };
@@ -359,6 +362,286 @@ export async function handleCreativeRequest(
 
     const parsed = JSON.parse(raw);
     return { status: 200, body: { output: parsed, model: AI_MODEL } };
+  } catch (error) {
+    return { status: 502, body: { error: extractAiErrorMessage(error) } };
+  }
+}
+
+const LEAD_SCORE_SCHEMA = {
+  type: 'object',
+  properties: {
+    scores: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          leadId: { type: 'string' },
+          score: { type: 'number' },
+          tier: { type: 'string', enum: ['hot', 'warm', 'cold'] },
+          urgencyReason: { type: 'string' },
+          recommendedPitch: { type: 'string' },
+        },
+        required: ['leadId', 'score', 'tier', 'urgencyReason', 'recommendedPitch'],
+      },
+    },
+  },
+  required: ['scores'],
+};
+
+const CALL_SCRIPT_SCHEMA = {
+  type: 'object',
+  properties: {
+    openingHook: { type: 'string' },
+    discoveryQuestions: { type: 'array', items: { type: 'string' } },
+    valuePitch: { type: 'string' },
+    objectionHandlers: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          objection: { type: 'string' },
+          response: { type: 'string' },
+        },
+        required: ['objection', 'response'],
+      },
+    },
+    whatsappMessage: { type: 'string' },
+    callCta: { type: 'string' },
+  },
+  required: [
+    'openingHook',
+    'discoveryQuestions',
+    'valuePitch',
+    'objectionHandlers',
+    'whatsappMessage',
+    'callCta',
+  ],
+};
+
+function extractInteractionJson(interaction: unknown): Record<string, unknown> {
+  const rec = (interaction && typeof interaction === 'object' ? interaction : {}) as {
+    output_text?: string;
+    outputs?: Array<{ text?: string }>;
+  };
+  const fallbackOutputs = Array.isArray(rec.outputs)
+    ? rec.outputs.map((item) => item?.text || '').join('').trim()
+    : '';
+  const rawText = (rec.output_text || fallbackOutputs || '').trim();
+  if (!rawText) {
+    throw new Error('Gemini returned an empty response.');
+  }
+  try {
+    return JSON.parse(rawText) as Record<string, unknown>;
+  } catch {
+    const match = rawText.match(/\{[\s\S]*\}/);
+    if (!match) {
+      throw new Error('Gemini returned malformed JSON.');
+    }
+    return JSON.parse(match[0]) as Record<string, unknown>;
+  }
+}
+
+export async function handleLeadScoreRequest(
+  rawBody: unknown,
+  clientIp: string,
+  injectedAi?: GoogleGenAI,
+): Promise<HandlerResult> {
+  const rateError = checkRateLimit(`score:${clientIp || 'unknown'}`);
+  if (rateError) return rateError;
+
+  const ai = injectedAi || getGenAIClient();
+  if (!ai) {
+    return {
+      status: 503,
+      body: {
+        error:
+          'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in your environment variables to enable AI Lead Scoring.',
+      },
+    };
+  }
+
+  const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as Record<string, unknown>;
+  const agencyName = sanitizeText(body.agencyName, 120) || 'Desi Muchads';
+  const rawLeads = Array.isArray(body.leads) ? body.leads.slice(0, 15) : [];
+
+  const compactLeads = rawLeads
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((lead) => ({
+      leadId: sanitizeText(lead.id ?? lead.leadId, 80),
+      businessName: sanitizeText(lead.businessName, 140),
+      contactPerson: sanitizeText(lead.contactPerson, 100),
+      area: sanitizeText(lead.area, 100),
+      category: sanitizeText(lead.category, 80),
+      status: sanitizeText(lead.status, 32),
+      estimatedValue: sanitizeNumber(lead.estimatedValue, 0, 0, 100_000_000),
+      website: sanitizeText(lead.website, 180),
+      notes: sanitizeText(lead.notes, 280),
+      companyAbout: sanitizeText(lead.companyAbout, 280),
+    }))
+    .filter((l) => l.leadId && l.businessName);
+
+  if (compactLeads.length === 0) {
+    return {
+      status: 400,
+      body: { error: 'Provide at least 1 valid lead (id and businessName) to score.' },
+    };
+  }
+
+  try {
+    const prompt = [
+      `You are a Revenue & Outbound Sales Strategist for ${agencyName}, a creative & performance marketing agency.`,
+      `Score each of these ${compactLeads.length} B2B / local-brand leads from 0 to 100 on closing velocity & agency retainer fit:`,
+      `- "hot" (75-100): High budget fit, clear digital/creative gap, or active follow-up intent.`,
+      `- "warm" (45-74): Solid potential needing tailored discovery or sample reel/ad audit.`,
+      `- "cold" (0-44): Low budget fit, sparse context, or stalled stage.`,
+      `For every lead, return its exact leadId, score (0-100), tier ("hot"|"warm"|"cold"), a crisp 1-sentence urgencyReason, and a practical 1-sentence recommendedPitch ${agencyName} should pitch next.`,
+      `Leads JSON:\n${JSON.stringify(compactLeads)}`,
+    ].join('\n');
+
+    const interaction = await ai.interactions.create({
+      model: AI_MODEL,
+      store: false,
+      input: prompt,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: LEAD_SCORE_SCHEMA,
+      } as unknown as Record<string, unknown>,
+    });
+
+    const parsed = extractInteractionJson(interaction);
+    const validIds = new Set(compactLeads.map((l) => l.leadId));
+    const rawScores = Array.isArray(parsed.scores) ? parsed.scores : [];
+    const scores = rawScores
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((s) => {
+        const leadId = sanitizeText(s.leadId, 80);
+        const numericScore = Math.round(sanitizeNumber(s.score, 50, 0, 100));
+        const tierRaw = sanitizeText(s.tier, 16).toLowerCase();
+        const tier =
+          tierRaw === 'hot' || tierRaw === 'warm' || tierRaw === 'cold'
+            ? tierRaw
+            : numericScore >= 75
+              ? 'hot'
+              : numericScore >= 45
+                ? 'warm'
+                : 'cold';
+        return {
+          leadId,
+          score: numericScore,
+          tier,
+          urgencyReason: sanitizeText(s.urgencyReason, 280) || 'Evaluated against agency fit criteria.',
+          recommendedPitch: sanitizeText(s.recommendedPitch, 320),
+        };
+      })
+      .filter((s) => validIds.has(s.leadId));
+
+    return {
+      status: 200,
+      body: {
+        scores,
+        model: AI_MODEL,
+        scoredCount: scores.length,
+      },
+    };
+  } catch (error) {
+    return { status: 502, body: { error: extractAiErrorMessage(error) } };
+  }
+}
+
+export async function handleCallScriptRequest(
+  rawBody: unknown,
+  clientIp: string,
+  injectedAi?: GoogleGenAI,
+): Promise<HandlerResult> {
+  const rateError = checkRateLimit(`script:${clientIp || 'unknown'}`);
+  if (rateError) return rateError;
+
+  const ai = injectedAi || getGenAIClient();
+  if (!ai) {
+    return {
+      status: 503,
+      body: {
+        error:
+          'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in your environment variables to enable AI Call Scripts.',
+      },
+    };
+  }
+
+  const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as Record<string, unknown>;
+  const agencyName = sanitizeText(body.agencyName, 120) || 'Desi Muchads';
+  const businessName = sanitizeText(body.businessName, 140);
+  const contactPerson = sanitizeText(body.contactPerson, 100) || 'Founder / Marketing Lead';
+  const area = sanitizeText(body.area, 120);
+  const category = sanitizeText(body.category, 80);
+  const pitchAngle = sanitizeText(body.pitchAngle, 360);
+  const companyAbout = sanitizeText(body.companyAbout, 360);
+  const notes = sanitizeText(body.notes, 400);
+  const estimatedValue = sanitizeNumber(body.estimatedValue, 0, 0, 100_000_000);
+  const tone = sanitizeText(body.tone, 60) || 'Hinglish';
+
+  if (!businessName) {
+    return {
+      status: 400,
+      body: { error: 'Business name is required to generate a tailored call script.' },
+    };
+  }
+
+  try {
+    const prompt = [
+      `You are a high-performing Creative Agency BD Closer at ${agencyName}.`,
+      `Write a 1-click live cold/follow-up call script and ready-to-send WhatsApp message for this prospect:`,
+      `- Prospect Brand: ${businessName}`,
+      `- Contact Person: ${contactPerson}`,
+      `- Location / Area: ${area || 'India / Local Market'}`,
+      `- Industry / Category: ${category || 'Consumer / Growth Brand'}`,
+      `- Estimated Monthly Value: ${estimatedValue > 0 ? `Rs ${estimatedValue.toLocaleString('en-IN')}` : 'To be qualified'}`,
+      `- Company Summary: ${companyAbout || 'Not provided'}`,
+      `- Existing Pitch Angle: ${pitchAngle || 'Reels, UGC creative studio, Meta/Google Ads & local retention'}`,
+      `- Call Notes / Context: ${notes || 'First high-energy outreach call.'}`,
+      `- Requested Tone & Language: ${tone}`,
+      tone.toLowerCase().includes('hinglish')
+        ? `Write natural urban Indian Hinglish (conversational English + relatable Hindi phrases like "ek quick idea share karna tha", never cringe or overly formal).`
+        : `Write crisp, persuasive conversational phrasing matching "${tone}".`,
+      `Return strict JSON with openingHook, 3 sharp discoveryQuestions, concise valuePitch, 2 realistic objectionHandlers ({objection, response}), a short WhatsApp follow-up message (<= 450 chars, no placeholder brackets), and a concrete callCta (booking a 15-min audit or visit).`,
+    ].join('\n');
+
+    const interaction = await ai.interactions.create({
+      model: AI_MODEL,
+      store: false,
+      input: prompt,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: CALL_SCRIPT_SCHEMA,
+      } as unknown as Record<string, unknown>,
+    });
+
+    const parsed = extractInteractionJson(interaction);
+    const script = {
+      openingHook: sanitizeText(parsed.openingHook, 500),
+      discoveryQuestions: sanitizeStringArray(parsed.discoveryQuestions, 5, 220),
+      valuePitch: sanitizeText(parsed.valuePitch, 700),
+      objectionHandlers: (Array.isArray(parsed.objectionHandlers) ? parsed.objectionHandlers : [])
+        .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
+        .slice(0, 4)
+        .map((o) => ({
+          objection: sanitizeText(o.objection, 200),
+          response: sanitizeText(o.response, 400),
+        }))
+        .filter((o) => o.objection && o.response),
+      whatsappMessage: sanitizeText(parsed.whatsappMessage, 700),
+      callCta: sanitizeText(parsed.callCta, 240),
+    };
+
+    return {
+      status: 200,
+      body: {
+        script,
+        tone,
+        model: AI_MODEL,
+      },
+    };
   } catch (error) {
     return { status: 502, body: { error: extractAiErrorMessage(error) } };
   }

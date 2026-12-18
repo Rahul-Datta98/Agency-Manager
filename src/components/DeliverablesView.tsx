@@ -1,8 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Calendar,
   CalendarPlus,
+  CheckSquare,
   ExternalLink,
+  Film,
   GanttChart,
   KanbanSquare,
   MessageSquare,
@@ -10,6 +13,7 @@ import {
   Plus,
   Search,
   Sparkles,
+  Users,
 } from 'lucide-react';
 import type {
   Campaign,
@@ -29,6 +33,15 @@ import {
   isSafeHttpUrl,
   sanitizeText,
 } from '../utils/erpCalculations';
+import {
+  computeTeamWorkload,
+  getChecklistProgress,
+  isDeliverableOverdue,
+  parseChecklistLogs,
+  REEL_PIPELINE_STAGES,
+  serializeChecklistLogs,
+} from '../utils/deliverableWorkflowUtils';
+import { formatIsoDateLocal } from '../utils/calendarUtils';
 import { Modal } from './Modal';
 import type { ChatterRecordContext } from './OdooChatterDrawer';
 
@@ -82,13 +95,15 @@ export function DeliverablesView({
   onDeleteTask,
   onOpenChatter,
 }: DeliverablesViewProps) {
-  const [viewMode, setViewMode] = useState<'board' | 'calendar' | 'gantt'>('board');
+  const [viewMode, setViewMode] = useState<'board' | 'reels' | 'calendar' | 'gantt'>('board');
+  const [showWorkload, setShowWorkload] = useState(false);
   const [clientFilter, setClientFilter] = useState<string>('all');
   const [priorityFilter, setPriorityFilter] = useState<string>('all');
   const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [dragTaskId, setDragTaskId] = useState<string | null>(null);
   const [dragOverStatus, setDragOverStatus] = useState<TaskStatus | null>(null);
+  const todayIso = useMemo(() => formatIsoDateLocal(new Date()), []);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<DeliverableTask | null>(null);
@@ -107,6 +122,7 @@ export function DeliverablesView({
     estimatedHours: '6',
     assetUrl: '',
     notes: '',
+    checklistText: '',
   });
 
   const filteredTasks = useMemo(() => {
@@ -144,6 +160,14 @@ export function DeliverablesView({
   const clientReviewCount = useMemo(
     () => filteredTasks.filter((t) => t.status === 'client_review').length,
     [filteredTasks],
+  );
+  const overdueCount = useMemo(
+    () => filteredTasks.filter((t) => isDeliverableOverdue(t, todayIso)).length,
+    [filteredTasks, todayIso],
+  );
+  const workloadRows = useMemo(
+    () => computeTeamWorkload(tasks, todayIso),
+    [tasks, todayIso],
   );
 
   // Gantt Timeline window calculation
@@ -205,6 +229,7 @@ export function DeliverablesView({
       estimatedHours: '6',
       assetUrl: '',
       notes: '',
+      checklistText: '',
     });
     setFormError(null);
     setModalOpen(true);
@@ -224,6 +249,9 @@ export function DeliverablesView({
       estimatedHours: String(task.estimatedHours),
       assetUrl: task.assetUrl,
       notes: task.notes,
+      checklistText: parseChecklistLogs(task.checklistLogs)
+        .map((c) => `${c.done ? '[x] ' : ''}${c.label}`)
+        .join('\n'),
     });
     setFormError(null);
     setModalOpen(true);
@@ -270,6 +298,21 @@ export function DeliverablesView({
     setSubmitting(true);
     setFormError(null);
     try {
+      const parsedChecklist = form.checklistText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line, i) => {
+          const isDone = /^\[x\]\s*/i.test(line);
+          return {
+            id: `chk_${i}`,
+            done: isDone,
+            label: line.replace(/^\[[ xX]\]\s*/, '').trim(),
+          };
+        })
+        .filter((item) => item.label.length > 0);
+      const checklistLogs = serializeChecklistLogs(parsedChecklist);
+
       if (editingTask) {
         // Note: clientId is immutable per Firestore security rules
         await onUpdateTask(editingTask.id, {
@@ -283,6 +326,7 @@ export function DeliverablesView({
           estimatedHours: hrs,
           assetUrl: sanitizeText(form.assetUrl, BLUEPRINT_LIMITS.assetUrlMax),
           notes: sanitizeText(form.notes, BLUEPRINT_LIMITS.notesMax),
+          checklistLogs,
         });
       } else {
         await onCreateTask({
@@ -300,6 +344,7 @@ export function DeliverablesView({
           estimatedHours: hrs,
           assetUrl: sanitizeText(form.assetUrl, BLUEPRINT_LIMITS.assetUrlMax),
           notes: sanitizeText(form.notes, BLUEPRINT_LIMITS.notesMax),
+          ...(checklistLogs.length > 0 ? { checklistLogs } : {}),
         });
       }
       setModalOpen(false);
@@ -340,6 +385,12 @@ export function DeliverablesView({
           <p className="text-xs sm:text-sm text-[#5B586B] mt-1 tabular-nums">
             {filteredTasks.length} deliverables · {totalEstimatedHours}h scoped ·{' '}
             <span className="font-bold text-[#14121E]">{clientReviewCount} in client review</span>
+            {overdueCount > 0 && (
+              <span className="ml-2 inline-flex items-center gap-1 rounded border border-[#9F1239]/40 bg-[#FFE4E6] px-1.5 py-0.5 text-[10px] font-black text-[#9F1239]">
+                <AlertTriangle className="w-3 h-3" />
+                {overdueCount} overdue
+              </span>
+            )}
           </p>
         </div>
 
@@ -356,6 +407,18 @@ export function DeliverablesView({
             >
               <KanbanSquare className="w-3.5 h-3.5" />
               Kanban
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('reels')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                viewMode === 'reels'
+                  ? 'bg-[#14121E] text-[#D7FF40]'
+                  : 'text-[#5B586B] hover:text-[#14121E]'
+              }`}
+            >
+              <Film className="w-3.5 h-3.5" />
+              Reel Pipeline
             </button>
             <button
               type="button"
@@ -379,9 +442,20 @@ export function DeliverablesView({
               }`}
             >
               <GanttChart className="w-3.5 h-3.5" />
-              Gantt Timeline
+              Gantt
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowWorkload((v) => !v)}
+            className={`px-3 py-2 text-xs font-bold rounded-xl border-2 border-[#14121E] inline-flex items-center gap-1.5 transition ${
+              showWorkload ? 'bg-[#D7FF40] text-[#14121E]' : 'bg-white text-[#14121E] hover:bg-[#F5F2EB]'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            Workload
+          </button>
 
           <button
             type="button"
@@ -456,11 +530,88 @@ export function DeliverablesView({
         </select>
       </div>
 
-      {/* Kanban Board */}
-      {viewMode === 'board' ? (
+      {/* Team Workload Strip */}
+      {showWorkload && workloadRows.length > 0 && (
+        <div className="studio-card p-4 bg-[#FFFDF8] space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-extrabold text-[#14121E] inline-flex items-center gap-1.5">
+              <Users className="w-4 h-4 text-[#6D3BFF]" />
+              Team Active Workload Meter
+            </h2>
+            <span className="text-[11px] font-semibold text-[#5B586B]">
+              Click a team member to filter board
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {workloadRows.map((row) => (
+              <button
+                key={row.assignee}
+                type="button"
+                onClick={() =>
+                  setAssigneeFilter((prev) => (prev === row.assignee ? 'all' : row.assignee))
+                }
+                className={`text-left rounded-xl border-2 border-[#14121E] p-3 transition ${
+                  assigneeFilter === row.assignee ? 'bg-[#D7FF40]' : 'bg-white hover:bg-[#FFF7E6]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-display text-xs font-extrabold text-[#14121E] truncate">
+                    {row.assignee}
+                  </span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-black uppercase border border-[#14121E]/25 ${
+                      row.loadLevel === 'heavy'
+                        ? 'bg-[#FFE4E6] text-[#9F1239]'
+                        : row.loadLevel === 'balanced'
+                          ? 'bg-[#FEF3C7] text-[#92400E]'
+                          : 'bg-[#CCFBF1] text-[#0F766E]'
+                    }`}
+                  >
+                    {row.loadLevel}
+                  </span>
+                </div>
+                <div className="mt-1.5 text-[11px] font-mono text-[#5B586B] tabular-nums">
+                  {row.activeCount} active · {row.estimatedHours}h
+                  {row.overdueCount > 0 ? (
+                    <span className="text-[#9F1239] font-bold"> · {row.overdueCount} late</span>
+                  ) : null}
+                </div>
+                <div className="w-full h-2 rounded-full bg-[#F5F2EB] border border-[#14121E]/25 overflow-hidden mt-2">
+                  <div
+                    className={`h-full ${
+                      row.loadLevel === 'heavy'
+                        ? 'bg-[#FF5C35]'
+                        : row.loadLevel === 'balanced'
+                          ? 'bg-[#F59E0B]'
+                          : 'bg-[#0D9488]'
+                    }`}
+                    style={{ width: `${Math.min(100, row.activeCount * 20)}%` }}
+                  />
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Kanban Board OR Reel & Shoot Pipeline */}
+      {viewMode === 'board' || viewMode === 'reels' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4">
-          {TASK_STATUSES.map((stage) => {
-            const items = filteredTasks.filter((t) => t.status === stage.value);
+          {(viewMode === 'reels'
+            ? REEL_PIPELINE_STAGES.map((st) => ({ value: st.status, label: st.label }))
+            : TASK_STATUSES
+          ).map((stage) => {
+            const items = filteredTasks.filter((t) =>
+              viewMode === 'reels'
+                ? t.status === stage.value &&
+                  (t.deliverableType === 'Video Asset' ||
+                    t.deliverableType === 'Social Calendar' ||
+                    t.deliverableType === 'Ad Creative' ||
+                    t.title.toLowerCase().includes('reel') ||
+                    t.title.toLowerCase().includes('shoot') ||
+                    t.title.toLowerCase().includes('video'))
+                : t.status === stage.value,
+            );
             const stageHrs = items.reduce((s, t) => s + t.estimatedHours, 0);
             const isDropTarget = dragOverStatus === stage.value;
             return (
@@ -529,13 +680,49 @@ export function DeliverablesView({
                         {task.title}
                       </div>
 
-                      <div className="text-xs font-medium text-[#5B586B]">{task.clientName}</div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-[#5B586B]">
+                        <span>{task.clientName}</span>
+                        {isDeliverableOverdue(task, todayIso) && (
+                          <span className="inline-flex items-center gap-0.5 rounded border border-[#9F1239]/40 bg-[#FFE4E6] px-1.5 py-0.5 text-[9px] font-black uppercase text-[#9F1239]">
+                            <AlertTriangle className="w-2.5 h-2.5" />
+                            Overdue
+                          </span>
+                        )}
+                      </div>
+
+                      {task.revisionNote && (
+                        <div className="rounded-lg border border-[#F59E0B]/40 bg-[#FEF3C7] px-2 py-1 text-[10px] font-bold text-[#92400E] line-clamp-2">
+                          Client note: {task.revisionNote}
+                        </div>
+                      )}
+
+                      {(() => {
+                        const prog = getChecklistProgress(task.checklistLogs);
+                        if (prog.total === 0) return null;
+                        return (
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[10px] font-mono font-bold text-[#14121E]">
+                              <span className="inline-flex items-center gap-1">
+                                <CheckSquare className="w-3 h-3 text-[#6D3BFF]" />
+                                {prog.done}/{prog.total} steps
+                              </span>
+                              <span>{prog.pct}%</span>
+                            </div>
+                            <div className="w-full h-1.5 rounded-full bg-[#F5F2EB] overflow-hidden border border-[#14121E]/20">
+                              <div
+                                className="h-full bg-[#0D9488]"
+                                style={{ width: `${prog.pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       <div className="flex items-center justify-between text-[11px] text-[#5B586B] pt-2 border-t border-[#14121E]/10 tabular-nums">
                         <span className="font-semibold text-[#14121E] truncate max-w-[110px]">
                           {task.assignee}
                         </span>
-                        <span className="font-mono">
+                        <span className={`font-mono ${isDeliverableOverdue(task, todayIso) ? 'text-[#9F1239] font-bold' : ''}`}>
                           {task.dueDate} · {task.estimatedHours}h
                         </span>
                       </div>
@@ -941,6 +1128,18 @@ export function DeliverablesView({
                 onChange={(e) => setForm({ ...form, notes: e.target.value })}
                 placeholder="Key messaging, aspect ratios, approval notes..."
                 className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold text-[#14121E] mb-1">
+                Subtask Checklist (one per line · prefix <span className="font-mono">[x]</span> when done)
+              </label>
+              <textarea
+                rows={3}
+                value={form.checklistText}
+                onChange={(e) => setForm({ ...form, checklistText: e.target.value })}
+                placeholder={'[x] Script & hook approved\nShoot B-roll in studio\nEdit cut + captions\nClient sign-off'}
+                className="studio-input w-full px-3 py-2 text-xs font-mono"
               />
             </div>
           </div>

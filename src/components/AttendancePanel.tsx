@@ -1,0 +1,359 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Clock,
+  Download,
+  LogIn,
+  LogOut,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import type { AttendanceLog } from '../types/erp';
+import {
+  formatHoursLabel,
+  getActiveShiftElapsedLabel,
+  getActiveShiftForUser,
+  getLocalDateString,
+  summarizeAttendanceByMember,
+} from '../utils/attendanceUtils';
+
+interface AttendancePanelProps {
+  logs: AttendanceLog[];
+  viewerEmail: string;
+  viewerName: string;
+  isOwnerView: boolean;
+  onClockIn: (notes: string) => void | Promise<void>;
+  onClockOut: (logId: string, notes: string) => void | Promise<void>;
+  onDeleteLog?: (logId: string) => void | Promise<void>;
+  compact?: boolean;
+}
+
+export function AttendancePanel({
+  logs,
+  viewerEmail,
+  viewerName,
+  isOwnerView,
+  onClockIn,
+  onClockOut,
+  onDeleteLog,
+  compact = false,
+}: AttendancePanelProps) {
+  const [noteText, setNoteText] = useState('');
+  const [memberFilter, setMemberFilter] = useState('all');
+  const [submitting, setSubmitting] = useState(false);
+  const [nowTick, setNowTick] = useState(() => new Date());
+
+  const activeShift = useMemo(
+    () => getActiveShiftForUser(logs, viewerEmail),
+    [logs, viewerEmail],
+  );
+
+  // Update live elapsed clock once a minute while a shift is active
+  useEffect(() => {
+    if (!activeShift) return;
+    const id = window.setInterval(() => setNowTick(new Date()), 30000);
+    return () => window.clearInterval(id);
+  }, [activeShift]);
+
+  const sortedLogs = useMemo(() => {
+    const cleanEmail = viewerEmail.trim().toLowerCase();
+    const visible = isOwnerView
+      ? logs
+      : logs.filter((l) => l.userEmail.trim().toLowerCase() === cleanEmail);
+    const filtered =
+      isOwnerView && memberFilter !== 'all'
+        ? visible.filter((l) => l.userEmail.trim().toLowerCase() === memberFilter)
+        : visible;
+    return [...filtered].sort((a, b) =>
+      `${b.date} ${b.timeIn}`.localeCompare(`${a.date} ${a.timeIn}`),
+    );
+  }, [logs, viewerEmail, isOwnerView, memberFilter]);
+
+  const summaries = useMemo(
+    () => (isOwnerView ? summarizeAttendanceByMember(logs) : []),
+    [isOwnerView, logs],
+  );
+
+  const todayStr = getLocalDateString(nowTick);
+  const todayHours = useMemo(() => {
+    const cleanEmail = viewerEmail.trim().toLowerCase();
+    return logs
+      .filter(
+        (l) =>
+          l.date === todayStr &&
+          l.userEmail.trim().toLowerCase() === cleanEmail &&
+          l.status === 'clocked_out',
+      )
+      .reduce((sum, l) => sum + (Number(l.totalHours) || 0), 0);
+  }, [logs, todayStr, viewerEmail]);
+
+  const handleClockInClick = async () => {
+    if (submitting || activeShift) return;
+    setSubmitting(true);
+    try {
+      await onClockIn(noteText.trim());
+      setNoteText('');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleClockOutClick = async () => {
+    if (submitting || !activeShift) return;
+    setSubmitting(true);
+    try {
+      await onClockOut(activeShift.id, noteText.trim() || activeShift.notes);
+      setNoteText('');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const rows = [
+      ['Date', 'Employee', 'Email', 'Time In', 'Time Out', 'Hours', 'Status', 'Notes'],
+      ...sortedLogs.map((l) => [
+        l.date,
+        l.userName,
+        l.userEmail,
+        l.timeIn,
+        l.timeOut || '-',
+        String(l.totalHours || 0),
+        l.status === 'clocked_in' ? 'Clocked In' : 'Clocked Out',
+        l.notes.replace(/"/g, '""'),
+      ]),
+    ];
+    const csv = rows.map((r) => r.map((c) => `"${c}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `desi-muchads-attendance-${todayStr}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Live Time In / Time Out Punch Card */}
+      <div className="studio-card p-4 sm:p-5 bg-white space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div
+              className={`h-11 w-11 rounded-2xl border-2 border-[#14121E] flex items-center justify-center shrink-0 ${
+                activeShift ? 'bg-[#D7FF40] text-[#14121E]' : 'bg-[#F5F2EB] text-[#5B586B]'
+              }`}
+            >
+              <Clock className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display text-base sm:text-lg font-extrabold text-[#14121E]">
+                  Attendance · Time In / Time Out
+                </h3>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border border-[#14121E] px-2.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                    activeShift
+                      ? 'bg-[#CCFBF1] text-[#0F766E]'
+                      : 'bg-[#F5F2EB] text-[#5B586B]'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      activeShift ? 'bg-[#0F766E] animate-pulse' : 'bg-[#5B586B]'
+                    }`}
+                  />
+                  {activeShift ? 'Clocked In' : 'Clocked Out'}
+                </span>
+              </div>
+              <p className="text-xs text-[#5B586B] mt-0.5">
+                {activeShift
+                  ? `Started ${activeShift.date} at ${activeShift.timeIn} · Elapsed: ${getActiveShiftElapsedLabel(activeShift, nowTick)}`
+                  : `${viewerName} · Completed today: ${formatHoursLabel(todayHours)}`}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            {activeShift ? (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleClockOutClick()}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-4 py-2.5 min-h-[44px] text-xs font-extrabold text-[#9F1239] shadow-[3px_3px_0_#14121E] hover:bg-[#E11D48] hover:text-white transition disabled:opacity-60"
+              >
+                <LogOut className="w-4 h-4" />
+                {submitting ? 'Saving...' : 'Time Out Now'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleClockInClick()}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-4 py-2.5 min-h-[44px] text-xs font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E] hover:brightness-95 transition disabled:opacity-60"
+              >
+                <LogIn className="w-4 h-4" />
+                {submitting ? 'Saving...' : 'Time In Now'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <input
+          type="text"
+          value={noteText}
+          onChange={(e) => setNoteText(e.target.value)}
+          placeholder={
+            activeShift
+              ? 'Optional wrap-up note before Time Out (e.g. Finished client calls)...'
+              : 'Optional shift note before Time In (e.g. Morning lead follow-ups / WFH)...'
+          }
+          className="studio-input text-xs"
+          maxLength={250}
+        />
+      </div>
+
+      {/* Owner Team Summary Cards */}
+      {isOwnerView && !compact && summaries.length > 0 && (
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="font-display text-xs font-extrabold uppercase tracking-wider text-[#14121E] flex items-center gap-1.5">
+              <Users className="w-4 h-4 text-[#6D28D9]" />
+              Team Attendance Overview ({summaries.filter((s) => s.currentlyClockedIn).length} active now)
+            </h4>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="studio-btn-outline px-3 py-1.5 text-[11px]"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {summaries.map((sum) => (
+              <button
+                key={sum.userEmail}
+                type="button"
+                onClick={() =>
+                  setMemberFilter((prev) =>
+                    prev === sum.userEmail.toLowerCase() ? 'all' : sum.userEmail.toLowerCase(),
+                  )
+                }
+                className={`text-left rounded-xl border-2 border-[#14121E] p-3 transition ${
+                  memberFilter === sum.userEmail.toLowerCase()
+                    ? 'bg-[#D7FF40] shadow-[3px_3px_0_#14121E]'
+                    : 'bg-white hover:bg-[#FFFBF4]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-display text-xs font-extrabold text-[#14121E] truncate">
+                    {sum.userName}
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold border border-[#14121E] shrink-0 ${
+                      sum.currentlyClockedIn
+                        ? 'bg-[#CCFBF1] text-[#0F766E]'
+                        : 'bg-[#F5F2EB] text-[#5B586B]'
+                    }`}
+                  >
+                    {sum.currentlyClockedIn ? 'IN' : 'OUT'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[#5B586B] mt-1">
+                  {sum.shiftsCount} shift{sum.shiftsCount === 1 ? '' : 's'} ·{' '}
+                  <strong className="text-[#14121E]">{formatHoursLabel(sum.totalHours)}</strong>
+                </div>
+                <div className="text-[10px] text-[#5B586B] mt-0.5">
+                  Last: {sum.lastDate} ({sum.lastTimeIn} – {sum.lastTimeOut || 'Now'})
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Punch Log History Table */}
+      <div className="studio-card overflow-hidden bg-white">
+        <div className="px-4 py-2.5 bg-[#F5F2EB] border-b-2 border-[#14121E] flex flex-wrap items-center justify-between gap-2">
+          <span className="font-display text-xs font-extrabold uppercase tracking-wider text-[#14121E]">
+            {isOwnerView ? 'All Team Time Logs' : 'My Time In / Time Out Log'} ({sortedLogs.length})
+          </span>
+          {isOwnerView && memberFilter !== 'all' && (
+            <button
+              type="button"
+              onClick={() => setMemberFilter('all')}
+              className="text-[11px] font-extrabold text-[#6D28D9] underline"
+            >
+              Show Everyone
+            </button>
+          )}
+        </div>
+
+        {sortedLogs.length === 0 ? (
+          <div className="px-4 py-6 text-center text-xs font-semibold text-[#5B586B]">
+            No attendance logs yet. Tap <strong>Time In Now</strong> above to start tracking.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#FFFDF8] border-b border-[#14121E]/15 text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B]">
+                <tr>
+                  <th className="px-3.5 py-2">Date</th>
+                  {isOwnerView && <th className="px-3.5 py-2">Member</th>}
+                  <th className="px-3.5 py-2">Time In</th>
+                  <th className="px-3.5 py-2">Time Out</th>
+                  <th className="px-3.5 py-2">Hours</th>
+                  <th className="px-3.5 py-2">Notes</th>
+                  {isOwnerView && onDeleteLog && <th className="px-3.5 py-2 text-right">Action</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#14121E]/10">
+                {(compact ? sortedLogs.slice(0, 8) : sortedLogs.slice(0, 60)).map((log) => (
+                  <tr key={log.id} className="hover:bg-[#FFFBF4]">
+                    <td className="px-3.5 py-2.5 font-mono font-bold text-[#14121E] whitespace-nowrap">
+                      {log.date}
+                    </td>
+                    {isOwnerView && (
+                      <td className="px-3.5 py-2.5 whitespace-nowrap">
+                        <div className="font-bold text-[#14121E]">{log.userName}</div>
+                        <div className="text-[10px] text-[#5B586B]">{log.userEmail}</div>
+                      </td>
+                    )}
+                    <td className="px-3.5 py-2.5 font-mono font-bold text-[#0F766E] whitespace-nowrap">
+                      {log.timeIn}
+                    </td>
+                    <td className="px-3.5 py-2.5 font-mono font-bold text-[#9F1239] whitespace-nowrap">
+                      {log.timeOut || (
+                        <span className="rounded bg-[#CCFBF1] px-1.5 py-0.5 text-[10px] text-[#0F766E]">
+                          Active
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3.5 py-2.5 font-bold text-[#14121E] whitespace-nowrap">
+                      {log.status === 'clocked_in' ? '—' : formatHoursLabel(log.totalHours)}
+                    </td>
+                    <td className="px-3.5 py-2.5 text-[#5B586B] max-w-[200px] truncate">
+                      {log.notes || '—'}
+                    </td>
+                    {isOwnerView && onDeleteLog && (
+                      <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteLog(log.id)}
+                          aria-label={`Delete attendance log ${log.date}`}
+                          className="p-1.5 rounded-lg text-[#5B586B] hover:text-[#E11D48] hover:bg-[#FFE4E6] transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

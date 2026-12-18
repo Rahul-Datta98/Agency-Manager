@@ -11,6 +11,7 @@ import {
   Lightbulb,
   Mail,
   MapPin,
+  MessageSquare,
   Navigation,
   PhoneCall,
   Search,
@@ -19,7 +20,9 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { AttendancePanel } from './AttendancePanel';
 import type {
+  AttendanceLog,
   CalendarEvent,
   ClientVisitStatus,
   DeliverableTask,
@@ -40,7 +43,7 @@ import {
   EMPLOYEE_REQUIRED_TASK_FIELDS,
 } from '../utils/workspaceTabs';
 
-type EmployeeFieldTab = 'leads' | 'reminders' | 'tasks' | 'schedule';
+type EmployeeFieldTab = 'leads' | 'attendance' | 'reminders' | 'tasks' | 'schedule';
 
 interface EmployeeWorkFieldsViewProps {
   viewerName: string;
@@ -50,6 +53,7 @@ interface EmployeeWorkFieldsViewProps {
   tasks: DeliverableTask[];
   calendarEvents: CalendarEvent[];
   timeEntries: TimeEntry[];
+  attendanceLogs?: AttendanceLog[];
   employeeProfiles: EmployeeProfile[];
   allowedSections?: Set<NavSection>;
   onUpdateLeadStatus: (id: string, status: LeadContactStatus) => Promise<void> | void;
@@ -59,6 +63,8 @@ interface EmployeeWorkFieldsViewProps {
     id: string,
     visitStatus: ClientVisitStatus,
   ) => Promise<void> | void;
+  onClockIn?: (notes: string) => void | Promise<void>;
+  onClockOut?: (logId: string, notes: string) => void | Promise<void>;
   onLogCallClick?: (targetName: string) => void;
   onOpenApp: (section: NavSection) => void;
   onOpenCrmTab?: (subTab: 'pipeline' | 'clients' | 'sheet' | 'reminders') => void;
@@ -81,12 +87,15 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
   tasks,
   calendarEvents,
   timeEntries,
+  attendanceLogs = [],
   employeeProfiles,
   allowedSections,
   onUpdateLeadStatus,
   onUpdateTaskStatus,
   onCompleteReminder,
   onUpdateReminderVisitStatus,
+  onClockIn,
+  onClockOut,
   onLogCallClick,
   onOpenApp,
   onOpenCrmTab,
@@ -126,10 +135,11 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
   const canSee = (sec: NavSection) => !allowedSections || allowedSections.has(sec);
 
   const subTabs: { id: EmployeeFieldTab; label: string; count: number }[] = [
-    { id: 'leads', label: 'Leads & Pitch Fields', count: work.leads.length },
+    { id: 'leads', label: 'Lead Sheet', count: work.leads.length },
+    { id: 'attendance', label: 'Attendance (In/Out)', count: attendanceLogs.length },
     { id: 'reminders', label: 'Call Reminders', count: work.reminders.length },
-    { id: 'tasks', label: 'Deliverables & Tasks', count: work.tasks.length },
-    { id: 'schedule', label: 'Schedule & Time', count: work.schedule.length },
+    { id: 'tasks', label: 'Deliverables', count: work.tasks.length },
+    { id: 'schedule', label: 'Calendar & Time', count: work.schedule.length },
   ];
 
   return (
@@ -147,16 +157,16 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
             </div>
             <div className="min-w-0">
               <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#D7FF40]">
-                Employee Working Hub
+                Employee Profile
                 {work.matchedProfile?.designation
                   ? ` · ${work.matchedProfile.designation}`
                   : ''}
               </div>
               <h2 className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-white truncate">
-                {work.matchedProfile?.fullName || viewerName} — Required Working Fields
+                {work.matchedProfile?.fullName || viewerName} — Lead Sheet, Discussions, Attendance &amp; Calendar
               </h2>
               <p className="text-xs text-white/75 mt-0.5">
-                Direct daily access to your active Leads, Callbacks, Deliverables, and Schedule. Financial margins &amp; Owner controls stay hidden.
+                Quick access to your Lead Sheet, Discussions, Attendance (Time In / Time Out), Calendar &amp; live Important Notes. Financial margins &amp; Admin controls stay hidden.
               </p>
             </div>
           </div>
@@ -169,7 +179,27 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
                 className="studio-btn-pop px-3 py-2 text-xs whitespace-nowrap"
               >
                 <Table2 className="h-3.5 w-3.5" />
-                Full Lead Datasheet
+                Lead Sheet
+              </button>
+            )}
+            {canSee('discuss') && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('discuss')}
+                className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white/30 bg-white/10 px-3 py-2 text-xs font-extrabold text-white hover:bg-white/20 transition whitespace-nowrap"
+              >
+                <MessageSquare className="h-3.5 w-3.5 text-[#D7FF40]" />
+                Discussions
+              </button>
+            )}
+            {canSee('calendar') && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('calendar')}
+                className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white/30 bg-white/10 px-3 py-2 text-xs font-extrabold text-white hover:bg-white/20 transition whitespace-nowrap"
+              >
+                <CalendarDays className="h-3.5 w-3.5 text-[#6EE7B7]" />
+                Calendar
               </button>
             )}
             {canSee('hr') && (
@@ -179,7 +209,7 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white/30 bg-white/10 px-3 py-2 text-xs font-extrabold text-white hover:bg-white/20 transition whitespace-nowrap"
               >
                 <Trophy className="h-3.5 w-3.5 text-[#D7FF40]" />
-                My Dossier &amp; Sales Board
+                My Profile
               </button>
             )}
           </div>
@@ -784,6 +814,26 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeFieldTab === 'attendance' && (
+          <div>
+            {onClockIn && onClockOut ? (
+              <AttendancePanel
+                logs={attendanceLogs}
+                viewerEmail={viewerEmail || ''}
+                viewerName={work.matchedProfile?.fullName || viewerName}
+                isOwnerView={false}
+                onClockIn={onClockIn}
+                onClockOut={onClockOut}
+                compact
+              />
+            ) : (
+              <div className="rounded-xl border-2 border-dashed border-[#14121E]/25 bg-[#FAF8F2] p-6 text-center text-xs font-medium text-[#58546B]">
+                Open Timesheets &amp; Attendance to punch Time In / Time Out.
               </div>
             )}
           </div>

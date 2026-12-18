@@ -299,3 +299,54 @@ test('classifySyncError distinguishes unverified email from role permissions and
   );
   assert.equal(offline.kind, 'offline');
 });
+
+test('resolveEffectiveWorkspacePermissions grants immediate access for both invited and active co-owners, managers, and employees on shared HQ', () => {
+  const statuses: Array<'invited' | 'active'> = ['invited', 'active'];
+  for (const status of statuses) {
+    const ownerPerms = resolveEffectiveWorkspacePermissions({
+      isFirebaseSignedIn: true,
+      userUid: 'uid_coowner_2',
+      userEmail: 'partner@desimuchads.com',
+      activeWorkspaceOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+      activeMembership: { ...HQ_MEMBERSHIP, role: 'owner', status },
+      unlockedAdminMode: false,
+      hasAdminSession: false,
+    });
+    assert.equal(ownerPerms.isAccessPending, false);
+    assert.equal(ownerPerms.isRevoked, false);
+    assert.equal(ownerPerms.effectiveRole, 'owner');
+    assert.equal(ownerPerms.canManageTeam, true);
+    assert.equal(ownerPerms.canEditFinance, true);
+    assert.equal(ownerPerms.canEditOperations, true);
+
+    const managerPerms = resolveEffectiveWorkspacePermissions({
+      isFirebaseSignedIn: true,
+      userUid: 'uid_mgr_2',
+      userEmail: 'mgr@desimuchads.com',
+      activeWorkspaceOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+      activeMembership: { ...HQ_MEMBERSHIP, role: 'account_manager', status },
+      unlockedAdminMode: false,
+      hasAdminSession: false,
+    });
+    assert.equal(managerPerms.isAccessPending, false);
+    assert.equal(managerPerms.effectiveRole, 'creative_media');
+    assert.equal(managerPerms.canManageTeam, false);
+    assert.equal(managerPerms.canEditFinance, false);
+    assert.equal(managerPerms.canEditOperations, true);
+
+    const employeePerms = resolveEffectiveWorkspacePermissions({
+      isFirebaseSignedIn: true,
+      userUid: 'uid_emp_2',
+      userEmail: 'emp@desimuchads.com',
+      activeWorkspaceOwnerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+      activeMembership: { ...HQ_MEMBERSHIP, role: 'creative_media', status },
+      unlockedAdminMode: false,
+      hasAdminSession: false,
+    });
+    assert.equal(employeePerms.isAccessPending, false);
+    assert.equal(employeePerms.effectiveRole, 'creative_media');
+    assert.equal(employeePerms.canManageTeam, false);
+    assert.equal(employeePerms.canEditFinance, false);
+    assert.equal(employeePerms.canEditOperations, true);
+  }
+});

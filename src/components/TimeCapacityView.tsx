@@ -10,7 +10,9 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
+import { AttendancePanel } from './AttendancePanel';
 import type {
+  AttendanceLog,
   Client,
   CurrencyCode,
   Department,
@@ -42,6 +44,13 @@ interface TimeCapacityViewProps {
   hasMore?: boolean;
   loadingMore?: boolean;
   onLoadMore?: () => void;
+  attendanceLogs?: AttendanceLog[];
+  viewerEmail?: string;
+  viewerName?: string;
+  isOwnerView?: boolean;
+  onClockIn?: (notes: string) => void | Promise<void>;
+  onClockOut?: (logId: string, notes: string) => void | Promise<void>;
+  onDeleteAttendanceLog?: (logId: string) => void | Promise<void>;
 }
 
 export function TimeCapacityView({
@@ -57,6 +66,13 @@ export function TimeCapacityView({
   hasMore = false,
   loadingMore = false,
   onLoadMore,
+  attendanceLogs = [],
+  viewerEmail = '',
+  viewerName = 'Team Member',
+  isOwnerView = false,
+  onClockIn,
+  onClockOut,
+  onDeleteAttendanceLog,
 }: TimeCapacityViewProps) {
   const [running, setRunning] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -308,6 +324,18 @@ export function TimeCapacityView({
 
   return (
     <div className="space-y-5">
+      {onClockIn && onClockOut && (
+        <AttendancePanel
+          logs={attendanceLogs}
+          viewerEmail={viewerEmail}
+          viewerName={viewerName}
+          isOwnerView={isOwnerView}
+          onClockIn={onClockIn}
+          onClockOut={onClockOut}
+          onDeleteLog={isOwnerView ? onDeleteAttendanceLog : undefined}
+        />
+      )}
+
       {/* Studio Header */}
       <div className="studio-card p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>

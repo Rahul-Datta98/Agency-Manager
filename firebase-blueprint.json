@@ -29,6 +29,11 @@
         "targetUtilization": { "type": "number" },
         "mrrGoal": { "type": "number" },
         "studioTheme": { "type": "string", "enum": ["pop", "acid", "sunset"] },
+        "gstin": { "type": "string", "maxLength": 40 },
+        "upiId": { "type": "string", "maxLength": 120 },
+        "bankDetails": { "type": "string", "maxLength": 300 },
+        "agencyAddress": { "type": "string", "maxLength": 300 },
+        "agencyPhone": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -187,6 +192,8 @@
         "estimatedHours": { "type": "number" },
         "assetUrl": { "type": "string", "maxLength": 300 },
         "notes": { "type": "string", "maxLength": 1000 },
+        "checklistLogs": { "type": "array" },
+        "revisionNote": { "type": "string", "maxLength": 400 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -271,6 +278,9 @@
         "totalAmount": { "type": "number" },
         "lineSummary": { "type": "array" },
         "notes": { "type": "string", "maxLength": 800 },
+        "paymentLogs": { "type": "array" },
+        "hsnSac": { "type": "string", "maxLength": 20 },
+        "gstMode": { "type": "string", "enum": ["cgst_sgst", "igst"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -788,6 +798,123 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "VaultFile": {
+      "title": "VaultFile",
+      "description": "Cloud File Vault record supporting https cloud links or compact <=600 KB inline files with scoped access.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Client Contract",
+            "Creative Deliverable",
+            "Expense Receipt",
+            "Brand Guideline",
+            "Employee KYC",
+            "General"
+          ]
+        },
+        "storageType": { "type": "string", "enum": ["url", "inline"] },
+        "externalUrl": { "type": "string", "maxLength": 400 },
+        "fileName": { "type": "string", "maxLength": 180 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sizeBytes": { "type": "number", "minimum": 0, "maximum": 614400 },
+        "fileDataUrl": { "type": "string", "maxLength": 900000 },
+        "accessScope": { "type": "string", "enum": ["owner_admin", "team", "client_shared"] },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "maxLength": 120 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeEmail": { "type": "string", "maxLength": 160 },
+        "uploadedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "uploadedAt": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "category",
+        "storageType",
+        "externalUrl",
+        "fileName",
+        "mimeType",
+        "sizeBytes",
+        "fileDataUrl",
+        "accessScope",
+        "clientId",
+        "clientName",
+        "employeeId",
+        "employeeEmail",
+        "uploadedBy",
+        "uploadedAt",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AttendanceLog": {
+      "title": "AttendanceLog",
+      "description": "Employee daily Time In / Time Out attendance punch log readable by workspace owners and the owning employee.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 160 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "date": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "timeIn": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "timeOut": { "type": "string", "maxLength": 10 },
+        "totalHours": { "type": "number", "minimum": 0, "maximum": 24 },
+        "status": { "type": "string", "enum": ["clocked_in", "clocked_out"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "userEmail",
+        "userName",
+        "date",
+        "timeIn",
+        "timeOut",
+        "totalHours",
+        "status",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClientMessage": {
+      "title": "ClientMessage",
+      "description": "Dedicated Client Portal chat thread message scoped to a specific clientId, strictly separated from internal team Discussions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["agency", "client"] },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "sentAtIso": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "clientId",
+        "clientName",
+        "senderEmail",
+        "senderName",
+        "senderRole",
+        "message",
+        "sentAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -910,6 +1037,18 @@
     "/ownerPhoneTargets/{targetId}": {
       "schema": { "$ref": "#/entities/OwnerPhoneTarget" },
       "description": "Owner-only phone numbers for push notifications when Important Notes are created or updated."
+    },
+    "/vaultFiles/{vaultId}": {
+      "schema": { "$ref": "#/entities/VaultFile" },
+      "description": "Cloud File Vault links & compact documents with strict scope-based RBAC access control."
+    },
+    "/attendanceLogs/{attId}": {
+      "schema": { "$ref": "#/entities/AttendanceLog" },
+      "description": "Employee daily Time In / Time Out attendance punch logs readable by owners and employees (self-only edits for employees)."
+    },
+    "/clientMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/ClientMessage" },
+      "description": "Dedicated Client Portal chat thread strictly scoped by clientId and separated from internal Discussions."
     }
   }
 }

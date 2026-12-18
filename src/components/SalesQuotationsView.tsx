@@ -7,6 +7,7 @@ import {
   GripVertical,
   Kanban,
   List,
+  MessageCircle,
   MessageSquare,
   Package,
   Pencil,
@@ -34,6 +35,7 @@ import {
   sanitizeText,
 } from '../utils/erpCalculations';
 import { loadServiceCatalog, saveServiceCatalog } from '../utils/odooFeatures';
+import { buildQuotationWhatsAppUrl } from '../utils/invoiceUtils';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 
 interface SalesQuotationsViewProps {
@@ -602,6 +604,21 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
                           >
                             <Eye className="h-3.5 w-3.5" />
                           </button>
+                          <a
+                            href={buildQuotationWhatsAppUrl(
+                              clients.find((c) => c.id === q.clientId)?.contactPhone,
+                              q,
+                              agencyName,
+                              currency,
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Share proposal on WhatsApp"
+                            aria-label={`Share proposal ${q.quoteNumber} on WhatsApp`}
+                            className="rounded-lg border-2 border-[#14121E] bg-[#25D366] p-1.5 text-[#14121E] hover:brightness-95 transition"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                          </a>
                           {q.status === 'draft' && (
                             <button
                               type="button"
@@ -1205,7 +1222,7 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center justify-end gap-2 no-print">
+              <div className="flex flex-wrap items-center justify-end gap-2 no-print">
                 <button
                   type="button"
                   onClick={() => setPreviewQuote(null)}
@@ -1213,6 +1230,20 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
                 >
                   Close
                 </button>
+                <a
+                  href={buildQuotationWhatsAppUrl(
+                    clients.find((c) => c.id === previewQuote.clientId)?.contactPhone,
+                    previewQuote,
+                    agencyName,
+                    currency,
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#25D366] px-4 py-2 text-xs font-extrabold text-[#14121E]"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  Share on WhatsApp
+                </a>
                 <button
                   type="button"
                   onClick={() => window.print()}

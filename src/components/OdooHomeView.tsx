@@ -32,6 +32,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  AttendanceLog,
   CalendarEvent,
   ChatterLog,
   ClientVisitStatus,
@@ -39,12 +40,14 @@ import type {
   DeliverableTask,
   EmployeeProfile,
   FollowUpReminder,
+  Invoice,
   LeadContact,
   LeadContactStatus,
   NavSection,
   OwnerNote,
   OwnerPhoneTarget,
   OwnerPushDispatchLog,
+  RecurringExpense,
   TaskStatus,
   TimeEntry,
   WorkspaceRoleType,
@@ -68,6 +71,7 @@ import type {
 } from '../utils/workspaceTabs';
 import { EmployeeWorkFieldsView } from './EmployeeWorkFieldsView';
 import { DESI_MUCHADS_LOGO } from './LoginView';
+import { OwnerDailyDigestCard } from './OwnerDailyDigestCard';
 import { OwnerUrgentNotesPanel } from './OwnerUrgentNotesPanel';
 
 export type StudioThemeId = 'pop' | 'acid' | 'sunset';
@@ -128,7 +132,10 @@ interface OdooHomeViewProps {
   tasks?: DeliverableTask[];
   calendarEvents?: CalendarEvent[];
   timeEntries?: TimeEntry[];
+  attendanceLogs?: AttendanceLog[];
   employeeProfiles?: EmployeeProfile[];
+  invoices?: Invoice[];
+  recurringExpenses?: RecurringExpense[];
   onUpdateLeadStatus?: (id: string, status: LeadContactStatus) => Promise<void> | void;
   onUpdateTaskStatus?: (id: string, status: TaskStatus) => Promise<void> | void;
   onCompleteReminder?: (id: string) => Promise<void> | void;
@@ -136,6 +143,8 @@ interface OdooHomeViewProps {
     id: string,
     visitStatus: ClientVisitStatus,
   ) => Promise<void> | void;
+  onClockIn?: (notes: string) => void | Promise<void>;
+  onClockOut?: (logId: string, notes: string) => void | Promise<void>;
   onLogCallClick?: (targetName: string) => void;
   syncState?: CloudSyncState;
   mrrGoal: number;
@@ -195,11 +204,16 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   tasks = [],
   calendarEvents = [],
   timeEntries = [],
+  attendanceLogs = [],
   employeeProfiles = [],
+  invoices = [],
+  recurringExpenses = [],
   onUpdateLeadStatus,
   onUpdateTaskStatus,
   onCompleteReminder,
   onUpdateReminderVisitStatus,
+  onClockIn,
+  onClockOut,
   onLogCallClick,
   syncState = 'local_only',
   mrrGoal,
@@ -635,17 +649,35 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               tasks={tasks}
               calendarEvents={calendarEvents}
               timeEntries={timeEntries}
+              attendanceLogs={attendanceLogs}
               employeeProfiles={employeeProfiles}
               allowedSections={allowedSections}
               onUpdateLeadStatus={onUpdateLeadStatus}
               onUpdateTaskStatus={onUpdateTaskStatus}
               onCompleteReminder={onCompleteReminder}
               onUpdateReminderVisitStatus={onUpdateReminderVisitStatus}
+              onClockIn={onClockIn}
+              onClockOut={onClockOut}
               onLogCallClick={onLogCallClick}
               onOpenApp={onOpenApp}
               onOpenCrmTab={onOpenCrmTab}
             />
           )}
+
+        {/* Owner Daily Summary Digest (Attendance, Calls, Visits, Cash Due) */}
+        {effectiveDashboardTab === 'personal_owner' && (
+          <OwnerDailyDigestCard
+            agencyName={agencyName}
+            currency={currency}
+            attendanceLogs={attendanceLogs}
+            reminders={followUpReminders}
+            leadContacts={leadContacts}
+            invoices={invoices}
+            recurringExpenses={recurringExpenses}
+            onOpenApp={onOpenApp}
+            onOpenCrmTab={onOpenCrmTab}
+          />
+        )}
 
         {/* Sleek Dark-Ink Agency Command Masthead + KPI Matrix (Personal Owner Tab) */}
         {effectiveDashboardTab === 'personal_owner' && (

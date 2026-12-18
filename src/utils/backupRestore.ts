@@ -165,6 +165,9 @@ export function parseWorkspaceBackupJson(
     followUpReminders: sanitizeOwnedArray(obj.followUpReminders, targetOwnerId, 'fup'),
     ownerNotes: sanitizeOwnedArray(obj.ownerNotes, targetOwnerId, 'own'),
     ownerPhoneTargets: sanitizeOwnedArray(obj.ownerPhoneTargets, targetOwnerId, 'opt'),
+    vaultFiles: sanitizeOwnedArray(obj.vaultFiles, targetOwnerId, 'vlt'),
+    attendanceLogs: sanitizeOwnedArray(obj.attendanceLogs, targetOwnerId, 'att'),
+    clientMessages: sanitizeOwnedArray(obj.clientMessages, targetOwnerId, 'cmsg'),
   };
 
   const other =
@@ -181,7 +184,10 @@ export function parseWorkspaceBackupJson(
     dataset.salesPerformance.length +
     dataset.followUpReminders.length +
     dataset.ownerNotes.length +
-    (dataset.ownerPhoneTargets?.length ?? 0);
+    (dataset.ownerPhoneTargets?.length ?? 0) +
+    (dataset.vaultFiles?.length ?? 0) +
+    (dataset.attendanceLogs?.length ?? 0) +
+    (dataset.clientMessages?.length ?? 0);
 
   const totalRecords =
     dataset.clients.length +

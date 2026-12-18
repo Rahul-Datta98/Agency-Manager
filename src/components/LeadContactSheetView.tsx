@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRightCircle,
   BellRing,
   Building2,
@@ -18,12 +19,15 @@ import {
   MessageCircle,
   PhoneCall,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Table2,
   Upload,
+  UserCheck,
   UserPlus,
   Users,
+  Wand2,
   X,
   Zap,
 } from 'lucide-react';
@@ -65,6 +69,40 @@ import {
 } from '../utils/automationEngine';
 import { Modal } from './Modal';
 import { getClientAuthHeaders, reportApiDiagnosticError } from '../lib/apiClient';
+import {
+  assignUnassignedLeadsBalanced,
+  buildWhatsappMessageUrl,
+  countUnassignedLeads,
+  mergeAiScoreIntoLeadUpdate,
+  type LeadScoreItem,
+} from '../utils/leadVelocity';
+import {
+  buildCallOutcomeLeadPatch,
+  buildMergedLeadPatch,
+  buildTemplatedWhatsAppUrl,
+  CALL_OUTCOME_OPTIONS,
+  findDuplicateLeadGroups,
+  WHATSAPP_FOLLOW_UP_TEMPLATES,
+  type CallOutcomeId,
+  type LeadDuplicateGroup,
+  type WhatsAppTemplateId,
+} from '../utils/salesWorkflowUtils';
+
+interface GeneratedCallScript {
+  openingHook: string;
+  discoveryQuestions: string[];
+  valuePitch: string;
+  objectionHandlers: Array<{ objection: string; response: string }>;
+  whatsappMessage: string;
+  callCta: string;
+}
+
+const CALL_SCRIPT_TONES = [
+  'Hinglish',
+  'Crisp English',
+  'Warm Referral',
+  'Post-Call Follow-Up',
+] as const;
 
 interface LeadContactSheetViewProps {
   ownerId: string;
@@ -79,8 +117,12 @@ interface LeadContactSheetViewProps {
   onCreateLeadContact: (lead: LeadContact) => Promise<void>;
   onBulkCreateLeadContacts: (leads: LeadContact[]) => Promise<void>;
   onUpdateLeadContact: (id: string, patch: Partial<LeadContact>) => Promise<void>;
+  onBulkUpdateLeadContacts?: (
+    updates: Array<{ id: string; patch: Partial<LeadContact> }>,
+  ) => Promise<void>;
   onDeleteLeadContact: (id: string) => Promise<void>;
   onCreateDeal: (deal: Deal) => Promise<void>;
+  onConvertLeadToClientBundle?: (lead: LeadContact) => Promise<void>;
   onScheduleFollowUp?: (prefill: {
     leadId: string;
     businessName: string;
@@ -284,8 +326,10 @@ export function LeadContactSheetView({
   onCreateLeadContact,
   onBulkCreateLeadContacts,
   onUpdateLeadContact,
+  onBulkUpdateLeadContacts,
   onDeleteLeadContact,
   onCreateDeal,
+  onConvertLeadToClientBundle,
   onScheduleFollowUp,
   hasMore = false,
   loadingMore = false,
@@ -300,6 +344,52 @@ export function LeadContactSheetView({
   const [statusFilter, setStatusFilter] = useState<'all' | LeadContactStatus>('all');
   const [sourceFilter, setSourceFilter] = useState<'all' | LeadContactSource>('all');
   const [generatorFilter, setGeneratorFilter] = useState<string>('all');
+  const [dedupeOpen, setDedupeOpen] = useState(false);
+  const [mergingGroupKey, setMergingGroupKey] = useState<string | null>(null);
+  const [loggingOutcomeId, setLoggingOutcomeId] = useState<string | null>(null);
+
+  const duplicateGroups = useMemo(
+    () => findDuplicateLeadGroups(leadContacts),
+    [leadContacts],
+  );
+
+  const handleLogCallOutcome = async (lead: LeadContact, outcomeId: CallOutcomeId) => {
+    setLoggingOutcomeId(`${lead.id}_${outcomeId}`);
+    try {
+      const patch = buildCallOutcomeLeadPatch(lead, outcomeId, currentUserName);
+      await onUpdateLeadContact(lead.id, patch);
+      const opt = CALL_OUTCOME_OPTIONS.find((o) => o.id === outcomeId);
+      onNotify?.(
+        `Logged "${opt?.label ?? outcomeId}" for ${lead.businessName}${patch.followUpDate ? ` · next call ${patch.followUpDate}` : ''}.`,
+      );
+    } finally {
+      setLoggingOutcomeId(null);
+    }
+  };
+
+  const handleMergeDuplicateGroup = async (group: LeadDuplicateGroup) => {
+    if (group.leads.length < 2) return;
+    setMergingGroupKey(group.key);
+    try {
+      const [primary, ...duplicates] = group.leads;
+      let mergedPatch: Partial<LeadContact> = {};
+      let runningPrimary: LeadContact = { ...primary };
+      for (const dup of duplicates) {
+        const patch = buildMergedLeadPatch(runningPrimary, dup);
+        mergedPatch = { ...mergedPatch, ...patch };
+        runningPrimary = { ...runningPrimary, ...patch };
+      }
+      await onUpdateLeadContact(primary.id, mergedPatch);
+      for (const dup of duplicates) {
+        await onDeleteLeadContact(dup.id);
+      }
+      onNotify?.(
+        `Merged ${duplicates.length} duplicate record(s) into "${primary.businessName}".`,
+      );
+    } finally {
+      setMergingGroupKey(null);
+    }
+  };
 
   // Quick-add row bar state
   const [quickName, setQuickName] = useState('');
@@ -352,6 +442,214 @@ export function LeadContactSheetView({
 
   const [sortByScore, setSortByScore] = useState(true);
   const scoringEnabled = automationConfig?.autoLeadScoringEnabled ?? true;
+
+  // Section 5: Auto-assign, Gemini AI Lead Scoring & Call Script state
+  const [autoAssigning, setAutoAssigning] = useState(false);
+  const [aiScoreModalOpen, setAiScoreModalOpen] = useState(false);
+  const [aiScoringLoading, setAiScoringLoading] = useState(false);
+  const [aiScoreError, setAiScoreError] = useState<string | null>(null);
+  const [aiScoreResults, setAiScoreResults] = useState<LeadScoreItem[]>([]);
+  const [applyingAiScores, setApplyingAiScores] = useState(false);
+
+  const [scriptLead, setScriptLead] = useState<LeadContact | null>(null);
+  const [scriptTone, setScriptTone] = useState<string>('Hinglish');
+  const [scriptLoading, setScriptLoading] = useState(false);
+  const [scriptError, setScriptError] = useState<string | null>(null);
+  const [generatedScript, setGeneratedScript] = useState<GeneratedCallScript | null>(null);
+  const [copiedScript, setCopiedScript] = useState(false);
+
+  const unassignedCount = useMemo(
+    () => countUnassignedLeads(leadContacts),
+    [leadContacts],
+  );
+
+  const effectiveRepPool = useMemo(() => {
+    const merged = [...repPool, ...stats.generators.map((g) => g.name), currentUserName];
+    const seen = new Set<string>();
+    const clean: string[] = [];
+    for (const item of merged) {
+      const trimmed = (item || '').trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        clean.push(trimmed);
+      }
+    }
+    return clean;
+  }, [repPool, stats.generators, currentUserName]);
+
+  const applyLeadBatchUpdates = async (
+    updates: Array<{ id: string; patch: Partial<LeadContact> }>,
+  ) => {
+    if (updates.length === 0) return;
+    if (onBulkUpdateLeadContacts) {
+      await onBulkUpdateLeadContacts(updates);
+    } else {
+      for (const item of updates) {
+        await onUpdateLeadContact(item.id, item.patch);
+      }
+    }
+  };
+
+  const handleBalancedAutoAssign = async () => {
+    if (unassignedCount === 0) {
+      onNotify?.('All active leads are already assigned to team reps.');
+      return;
+    }
+    if (effectiveRepPool.length === 0) {
+      onNotify?.('Add team members in Employees & HR or configure Rep Pool first.');
+      return;
+    }
+    setAutoAssigning(true);
+    try {
+      const res = assignUnassignedLeadsBalanced(leadContacts, effectiveRepPool);
+      if (res.updates.length === 0) {
+        onNotify?.('No eligible unassigned active leads found.');
+        return;
+      }
+      await applyLeadBatchUpdates(
+        res.updates.map((u) => ({
+          id: u.lead.id,
+          patch: { generatedBy: u.assignedTo },
+        })),
+      );
+      const breakdown = Object.entries(res.countsByRep)
+        .map(([rep, count]) => `${rep}: +${count}`)
+        .join(', ');
+      onNotify?.(`Balanced ${res.updates.length} unassigned lead(s): ${breakdown}`);
+    } finally {
+      setAutoAssigning(false);
+    }
+  };
+
+  const handleRunAiLeadScoring = async () => {
+    const activeCandidates = filteredLeads
+      .filter((l) => l.status !== 'not_interested' && l.status !== 'converted')
+      .slice(0, 15);
+    const batch = activeCandidates.length > 0 ? activeCandidates : filteredLeads.slice(0, 15);
+    if (batch.length === 0) {
+      onNotify?.('Add or import leads before running AI Lead Scoring.');
+      return;
+    }
+
+    setAiScoreModalOpen(true);
+    setAiScoringLoading(true);
+    setAiScoreError(null);
+    setAiScoreResults([]);
+
+    try {
+      const headers = await getClientAuthHeaders();
+      const resp = await fetch('/api/ai/lead-score', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          agencyName,
+          leads: batch.map((l) => ({
+            id: l.id,
+            businessName: l.businessName,
+            contactPerson: l.contactPerson,
+            area: l.area,
+            category: l.category,
+            status: l.status,
+            estimatedValue: l.estimatedValue,
+            website: l.website,
+            notes: l.notes,
+            companyAbout: l.companyAbout,
+          })),
+        }),
+      });
+      const payload = (await resp.json().catch(() => ({}))) as {
+        scores?: LeadScoreItem[];
+        error?: string;
+      };
+      if (!resp.ok) {
+        const msg = payload.error || `AI Lead Scoring failed (HTTP ${resp.status}).`;
+        reportApiDiagnosticError('/api/ai/lead-score', resp.status, msg);
+        setAiScoreError(msg);
+        return;
+      }
+      const scores = Array.isArray(payload.scores) ? payload.scores : [];
+      scores.sort((a, b) => b.score - a.score);
+      setAiScoreResults(scores);
+    } catch (err) {
+      setAiScoreError(err instanceof Error ? err.message : 'Network error calling AI Lead Scorer.');
+    } finally {
+      setAiScoringLoading(false);
+    }
+  };
+
+  const handleApplyAiScores = async () => {
+    if (aiScoreResults.length === 0) return;
+    setApplyingAiScores(true);
+    try {
+      const updates: Array<{ id: string; patch: Partial<LeadContact> }> = [];
+      for (const scoreItem of aiScoreResults) {
+        const lead = leadContacts.find((l) => l.id === scoreItem.leadId);
+        if (!lead) continue;
+        const merged = mergeAiScoreIntoLeadUpdate(lead, scoreItem);
+        updates.push({
+          id: lead.id,
+          patch: {
+            pitchAngle: merged.pitchAngle,
+            notes: merged.notes,
+          },
+        });
+      }
+      await applyLeadBatchUpdates(updates);
+      onNotify?.(`Applied AI Lead Scores & Pitch Angles to ${updates.length} lead(s).`);
+      setAiScoreModalOpen(false);
+    } finally {
+      setApplyingAiScores(false);
+    }
+  };
+
+  const fetchCallScriptForLead = async (lead: LeadContact, tone: string) => {
+    setScriptLoading(true);
+    setScriptError(null);
+    setCopiedScript(false);
+    try {
+      const headers = await getClientAuthHeaders();
+      const resp = await fetch('/api/ai/call-script', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          agencyName,
+          businessName: lead.businessName,
+          contactPerson: lead.contactPerson,
+          area: lead.area,
+          category: lead.category,
+          pitchAngle: lead.pitchAngle,
+          companyAbout: lead.companyAbout,
+          notes: lead.notes,
+          estimatedValue: lead.estimatedValue,
+          tone,
+        }),
+      });
+      const payload = (await resp.json().catch(() => ({}))) as {
+        script?: GeneratedCallScript;
+        error?: string;
+      };
+      if (!resp.ok || !payload.script) {
+        const msg = payload.error || `AI Call Script generation failed (HTTP ${resp.status}).`;
+        reportApiDiagnosticError('/api/ai/call-script', resp.status, msg);
+        setScriptError(msg);
+        return;
+      }
+      setGeneratedScript(payload.script);
+    } catch (err) {
+      setScriptError(err instanceof Error ? err.message : 'Unable to reach /api/ai/call-script.');
+    } finally {
+      setScriptLoading(false);
+    }
+  };
+
+  const handleOpenCallScriptModal = (lead: LeadContact) => {
+    setScriptLead(lead);
+    setGeneratedScript(null);
+    setScriptError(null);
+    void fetchCallScriptForLead(lead, scriptTone);
+  };
 
   const filteredLeads = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -676,6 +974,22 @@ export function LeadContactSheetView({
     }
   };
 
+  const [convertingClientId, setConvertingClientId] = useState<string | null>(null);
+  const [waTemplate, setWaTemplate] = useState<WhatsAppTemplateId>('intro_pitch');
+
+  const handleConvertToClient = async (lead: LeadContact) => {
+    if (!onConvertLeadToClientBundle) {
+      await handlePromoteToPipeline(lead);
+      return;
+    }
+    setConvertingClientId(lead.id);
+    try {
+      await onConvertLeadToClientBundle(lead);
+    } finally {
+      setConvertingClientId(null);
+    }
+  };
+
   const commitField = (
     lead: LeadContact,
     field: keyof Omit<LeadContact, 'id' | 'ownerId'>,
@@ -884,6 +1198,28 @@ export function LeadContactSheetView({
 
             <button
               type="button"
+              disabled={unassignedCount === 0 || autoAssigning}
+              onClick={() => void handleBalancedAutoAssign()}
+              title="Round-robin assign unassigned active leads evenly across sales reps"
+              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#EDE9FE] px-3 py-2 text-xs font-extrabold text-[#4C1D95] hover:brightness-95 transition disabled:opacity-50"
+            >
+              <Users className="w-3.5 h-3.5" />
+              {autoAssigning ? 'Assigning...' : `Auto-Assign (${unassignedCount})`}
+            </button>
+
+            <button
+              type="button"
+              disabled={filteredLeads.length === 0 || aiScoringLoading}
+              onClick={() => void handleRunAiLeadScoring()}
+              title="Use Gemini AI to score closing fit and generate pitch recommendations"
+              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#FEF08A] px-3 py-2 text-xs font-extrabold text-[#14121E] hover:brightness-95 transition disabled:opacity-50"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#6D28D9]" />
+              AI Score Leads
+            </button>
+
+            <button
+              type="button"
               disabled={filteredLeads.length === 0}
               onClick={handleExportCsv}
               className="studio-btn-outline px-3.5 py-2 text-xs disabled:opacity-50"
@@ -976,6 +1312,27 @@ export function LeadContactSheetView({
         </div>
       </div>
 
+      {/* Duplicate Lead Detection Banner */}
+      {duplicateGroups.length > 0 && (
+        <div className="rounded-2xl border-2 border-[#14121E] bg-[#FEF3C7] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-extrabold text-[#92400E]">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              {duplicateGroups.length} possible duplicate lead group
+              {duplicateGroups.length === 1 ? '' : 's'} detected (matching phone, email, or business name).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDedupeOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-white px-3 py-1.5 text-xs font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
+          >
+            <Users className="w-3.5 h-3.5" />
+            Review &amp; Merge ({duplicateGroups.length})
+          </button>
+        </div>
+      )}
+
       {/* ⚡ Rush-Hour Dialer Cockpit (High-Speed 1-Lead-at-a-Time Focus Card) */}
       {rushHourOpen && rushLead && (
         <section
@@ -1049,15 +1406,37 @@ export function LeadContactSheetView({
                   </span>
                 )}
                 {normalizeLeadWhatsappDigits(rushLead.phone) && (
-                  <a
-                    href={`https://wa.me/${normalizeLeadWhatsappDigits(rushLead.phone)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/30 bg-[#22C55E] px-3 py-2 text-xs font-extrabold text-white hover:brightness-95"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    WhatsApp
-                  </a>
+                  <>
+                    <select
+                      aria-label="WhatsApp template"
+                      value={waTemplate}
+                      onChange={(e) => setWaTemplate(e.target.value as WhatsAppTemplateId)}
+                      className="rounded-xl border border-white/30 bg-[#1E1A2D] px-2 py-2 text-[11px] font-bold text-white"
+                    >
+                      {WHATSAPP_FOLLOW_UP_TEMPLATES.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          WA: {tpl.shortLabel}
+                        </option>
+                      ))}
+                    </select>
+                    <a
+                      href={
+                        buildTemplatedWhatsAppUrl(rushLead.phone, waTemplate, {
+                          contactName: rushLead.contactPerson,
+                          businessName: rushLead.businessName,
+                          agencyName: agencyName || 'Desi Muchads',
+                          senderName: currentUserName || 'Team',
+                          nextDate: rushLead.followUpDate || undefined,
+                        }) ?? `https://wa.me/${normalizeLeadWhatsappDigits(rushLead.phone)}`
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/30 bg-[#22C55E] px-3 py-2 text-xs font-extrabold text-white hover:brightness-95"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      Send WA
+                    </a>
+                  </>
                 )}
                 {rushLead.email && (
                   <a
@@ -1078,6 +1457,14 @@ export function LeadContactSheetView({
                     Copy
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => handleOpenCallScriptModal(rushLead)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#D7FF40] bg-[#6D28D9] px-3 py-2 text-xs font-extrabold text-white hover:brightness-110 transition"
+                >
+                  <Wand2 className="w-3.5 h-3.5 text-[#D7FF40]" />
+                  AI Script
+                </button>
               </div>
             </div>
 
@@ -1134,6 +1521,22 @@ export function LeadContactSheetView({
                 </button>
               ))}
             </div>
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/15 w-full">
+              <span className="text-[10px] font-black uppercase tracking-wider text-[#D7FF40] mr-1">
+                Call Outcome:
+              </span>
+              {CALL_OUTCOME_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={loggingOutcomeId === `${rushLead.id}_${opt.id}`}
+                  onClick={() => void handleLogCallOutcome(rushLead, opt.id)}
+                  className="rounded-lg border border-white/25 bg-white/10 px-2 py-1 text-[10px] font-bold text-white hover:bg-[#D7FF40] hover:text-[#14121E] transition disabled:opacity-50"
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               {onScheduleFollowUp && (
                 <button
@@ -1151,6 +1554,17 @@ export function LeadContactSheetView({
                 >
                   <BellRing className="w-3 h-3" />
                   Schedule Reminder
+                </button>
+              )}
+              {onConvertLeadToClientBundle && rushLead.status !== 'converted' && (
+                <button
+                  type="button"
+                  disabled={convertingClientId === rushLead.id}
+                  onClick={() => void handleConvertToClient(rushLead)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#14121E] bg-[#D7FF40] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] disabled:opacity-50"
+                >
+                  <UserCheck className="w-3 h-3" />
+                  {convertingClientId === rushLead.id ? 'Converting...' : 'Convert to Client'}
                 </button>
               )}
               <button
@@ -1787,6 +2201,16 @@ export function LeadContactSheetView({
                       {/* Actions */}
                       <td className="px-2 py-1 text-center">
                         <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCallScriptModal(lead)}
+                            title={`Generate 1-click Hinglish/English call script & WhatsApp intro for ${lead.businessName}`}
+                            aria-label={`AI call script for ${lead.businessName}`}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#14121E] bg-[#EDE9FE] px-2 py-1 text-[11px] font-extrabold text-[#4C1D95] hover:brightness-95 transition"
+                          >
+                            <Wand2 className="w-3 h-3" />
+                            <span>Script</span>
+                          </button>
                           {onScheduleFollowUp && (
                             <button
                               type="button"
@@ -1805,6 +2229,35 @@ export function LeadContactSheetView({
                             >
                               <BellRing className="w-3 h-3" />
                               <span>Remind</span>
+                            </button>
+                          )}
+                          <select
+                            aria-label={`Log call outcome for ${lead.businessName}`}
+                            value=""
+                            onChange={(e) => {
+                              const val = e.target.value as CallOutcomeId;
+                              if (val) void handleLogCallOutcome(lead, val);
+                            }}
+                            className="rounded-md border border-[#14121E] bg-white px-1.5 py-1 text-[10px] font-bold text-[#14121E]"
+                          >
+                            <option value="">Outcome</option>
+                            {CALL_OUTCOME_OPTIONS.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.shortLabel}
+                              </option>
+                            ))}
+                          </select>
+                          {onConvertLeadToClientBundle && lead.status !== 'converted' && (
+                            <button
+                              type="button"
+                              disabled={convertingClientId === lead.id}
+                              onClick={() => void handleConvertToClient(lead)}
+                              title={`Convert ${lead.businessName} into Client + Won Deal + 3 kickoff tasks`}
+                              aria-label={`Convert ${lead.businessName} to client`}
+                              className="inline-flex items-center gap-1 rounded-md border border-[#14121E] bg-[#D7FF40] px-2 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 transition disabled:opacity-50"
+                            >
+                              <UserCheck className="w-3 h-3" />
+                              <span>{convertingClientId === lead.id ? '...' : 'Client'}</span>
                             </button>
                           )}
                           <button
@@ -1957,7 +2410,15 @@ export function LeadContactSheetView({
                         )}
                         {waDigits && (
                           <a
-                            href={`https://wa.me/${waDigits}`}
+                            href={
+                              buildTemplatedWhatsAppUrl(lead.phone, waTemplate, {
+                                contactName: lead.contactPerson,
+                                businessName: lead.businessName,
+                                agencyName: agencyName || 'Desi Muchads',
+                                senderName: currentUserName || 'Team',
+                                nextDate: lead.followUpDate || undefined,
+                              }) ?? `https://wa.me/${waDigits}`
+                            }
                             target="_blank"
                             rel="noopener noreferrer"
                             aria-label={`WhatsApp ${lead.businessName}`}
@@ -1998,6 +2459,30 @@ export function LeadContactSheetView({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t-2 border-dashed border-[#14121E]/15">
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenCallScriptModal(lead)}
+                      className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#EDE9FE] px-2.5 py-1.5 text-xs font-extrabold text-[#4C1D95]"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      AI Script
+                    </button>
+                    <select
+                      aria-label={`Log call outcome for ${lead.businessName}`}
+                      value=""
+                      onChange={(e) => {
+                        const val = e.target.value as CallOutcomeId;
+                        if (val) void handleLogCallOutcome(lead, val);
+                      }}
+                      className="rounded-lg border-2 border-[#14121E] bg-white px-2 py-1.5 text-xs font-extrabold text-[#14121E]"
+                    >
+                      <option value="">Log Outcome…</option>
+                      {CALL_OUTCOME_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                     {onScheduleFollowUp && (
                       <button
                         type="button"
@@ -2014,6 +2499,17 @@ export function LeadContactSheetView({
                       >
                         <BellRing className="w-3.5 h-3.5" />
                         Remind
+                      </button>
+                    )}
+                    {onConvertLeadToClientBundle && lead.status !== 'converted' && (
+                      <button
+                        type="button"
+                        disabled={convertingClientId === lead.id}
+                        onClick={() => void handleConvertToClient(lead)}
+                        className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-2.5 py-1.5 text-xs font-extrabold text-[#14121E] disabled:opacity-50"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        {convertingClientId === lead.id ? 'Converting...' : 'To Client'}
                       </button>
                     )}
                     <button
@@ -2272,6 +2768,362 @@ export function LeadContactSheetView({
               {importing
                 ? 'Importing...'
                 : `Import ${automatedImportPreview?.uniqueLeads.length ?? 0} Leads to Sheet`}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Gemini AI Lead Scoring Review & Apply Modal */}
+      <Modal
+        open={aiScoreModalOpen}
+        title="AI Lead Fit & Conversion Scoring"
+        subtitle="Gemini evaluates budget fit, service needs, and urgency across your top 15 active leads."
+        onClose={() => setAiScoreModalOpen(false)}
+      >
+        <div className="space-y-4">
+          {aiScoringLoading && (
+            <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-6 text-center space-y-2">
+              <Sparkles className="w-6 h-6 text-[#6D28D9] mx-auto animate-pulse" />
+              <div className="text-xs font-extrabold text-[#14121E]">
+                Scoring leads &amp; generating tailored pitch angles...
+              </div>
+            </div>
+          )}
+
+          {aiScoreError && (
+            <div
+              role="alert"
+              className="rounded-xl border-2 border-[#E11D48] bg-[#FFE4E6] p-3 text-xs font-bold text-[#9F1239] flex items-start gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{aiScoreError}</span>
+            </div>
+          )}
+
+          {!aiScoringLoading && aiScoreResults.length > 0 && (
+            <div className="space-y-2.5 max-h-[55vh] overflow-y-auto pr-1">
+              {aiScoreResults.map((item) => {
+                const lead = leadContacts.find((l) => l.id === item.leadId);
+                return (
+                  <div
+                    key={item.leadId}
+                    className="rounded-xl border-2 border-[#14121E] bg-white p-3 space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-display text-sm font-extrabold text-[#14121E]">
+                        {lead?.businessName || item.leadId}
+                      </span>
+                      <span
+                        className={`rounded-md border border-[#14121E] px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase ${
+                          item.tier === 'hot'
+                            ? 'bg-[#FEE2E2] text-[#B91C1C]'
+                            : item.tier === 'warm'
+                              ? 'bg-[#FEF3C7] text-[#92400E]'
+                              : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {item.tier} · {item.score}/100
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#58546B]">{item.urgencyReason}</p>
+                    {item.recommendedPitch && (
+                      <div className="rounded-lg border border-[#7C3AED]/30 bg-[#EDE9FE]/60 px-2.5 py-1.5 text-xs font-semibold text-[#4C1D95]">
+                        Pitch: {item.recommendedPitch}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setAiScoreModalOpen(false)}
+              className="studio-btn-outline px-4 py-2 text-xs"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              disabled={aiScoringLoading || applyingAiScores || aiScoreResults.length === 0}
+              onClick={() => void handleApplyAiScores()}
+              className="studio-btn-primary px-4 py-2 text-xs disabled:opacity-50"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              {applyingAiScores
+                ? 'Applying to Sheet...'
+                : `Apply AI Pitch Angles (${aiScoreResults.length})`}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 1-Click AI Call Script & WhatsApp Modal */}
+      <Modal
+        open={Boolean(scriptLead)}
+        title={scriptLead ? `AI Call Script · ${scriptLead.businessName}` : 'AI Call Script'}
+        subtitle={
+          scriptLead
+            ? `${scriptLead.contactPerson || 'Founder / Team'}${scriptLead.area ? ` · ${scriptLead.area}` : ''}`
+            : ''
+        }
+        onClose={() => setScriptLead(null)}
+      >
+        {scriptLead && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {CALL_SCRIPT_TONES.map((toneOpt) => (
+                  <button
+                    key={toneOpt}
+                    type="button"
+                    disabled={scriptLoading}
+                    onClick={() => {
+                      setScriptTone(toneOpt);
+                      void fetchCallScriptForLead(scriptLead, toneOpt);
+                    }}
+                    className={`rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-xs font-extrabold transition ${
+                      scriptTone === toneOpt
+                        ? 'bg-[#14121E] text-[#D7FF40]'
+                        : 'bg-white text-[#14121E] hover:bg-[#F5F2EB]'
+                    }`}
+                  >
+                    {toneOpt}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={scriptLoading}
+                onClick={() => void fetchCallScriptForLead(scriptLead, scriptTone)}
+                className="studio-btn-outline px-3 py-1 text-xs disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${scriptLoading ? 'animate-spin' : ''}`} />
+                Regenerate
+              </button>
+            </div>
+
+            {scriptLoading && (
+              <div className="rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-6 text-center space-y-2">
+                <Wand2 className="w-6 h-6 text-[#6D28D9] mx-auto animate-pulse" />
+                <div className="text-xs font-extrabold text-[#14121E]">
+                  Writing {scriptTone} call script &amp; WhatsApp intro...
+                </div>
+              </div>
+            )}
+
+            {scriptError && (
+              <div
+                role="alert"
+                className="rounded-xl border-2 border-[#E11D48] bg-[#FFE4E6] p-3 text-xs font-bold text-[#9F1239] flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{scriptError}</span>
+              </div>
+            )}
+
+            {!scriptLoading && generatedScript && (
+              <div className="space-y-3 max-h-[56vh] overflow-y-auto pr-1">
+                <div className="rounded-xl border-2 border-[#14121E] bg-[#D7FF40]/35 p-3">
+                  <div className="text-[10px] font-extrabold uppercase text-[#14121E] mb-1">
+                    Opening Hook (First 10 Seconds)
+                  </div>
+                  <p className="text-xs font-bold text-[#14121E] leading-relaxed">
+                    {generatedScript.openingHook}
+                  </p>
+                </div>
+
+                {generatedScript.discoveryQuestions.length > 0 && (
+                  <div className="rounded-xl border-2 border-[#14121E]/20 bg-white p-3 space-y-1.5">
+                    <div className="text-[10px] font-extrabold uppercase text-[#6D28D9]">
+                      Discovery Questions
+                    </div>
+                    <ul className="list-disc pl-4 space-y-1 text-xs text-[#14121E]">
+                      {generatedScript.discoveryQuestions.map((q, idx) => (
+                        <li key={idx}>{q}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="rounded-xl border-2 border-[#14121E]/20 bg-[#EDE9FE]/55 p-3">
+                  <div className="text-[10px] font-extrabold uppercase text-[#4C1D95] mb-1">
+                    Value Pitch
+                  </div>
+                  <p className="text-xs font-semibold text-[#14121E] leading-relaxed">
+                    {generatedScript.valuePitch}
+                  </p>
+                </div>
+
+                {generatedScript.objectionHandlers.length > 0 && (
+                  <div className="rounded-xl border-2 border-[#14121E]/20 bg-white p-3 space-y-2">
+                    <div className="text-[10px] font-extrabold uppercase text-[#58546B]">
+                      Objection Handlers
+                    </div>
+                    {generatedScript.objectionHandlers.map((oh, idx) => (
+                      <div key={idx} className="text-xs border-l-2 border-[#6D28D9] pl-2.5">
+                        <div className="font-extrabold text-[#14121E]">&ldquo;{oh.objection}&rdquo;</div>
+                        <div className="text-[#58546B] mt-0.5">{oh.response}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="rounded-xl border-2 border-[#14121E] bg-[#CCFBF1]/45 p-3 space-y-1">
+                  <div className="text-[10px] font-extrabold uppercase text-[#0F766E]">
+                    Ready-to-Send WhatsApp Message
+                  </div>
+                  <p className="text-xs text-[#14121E] leading-relaxed whitespace-pre-line">
+                    {generatedScript.whatsappMessage}
+                  </p>
+                  {generatedScript.callCta && (
+                    <div className="text-[11px] font-extrabold text-[#0F766E] pt-1">
+                      CTA: {generatedScript.callCta}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t-2 border-[#14121E]/10">
+              <div className="flex flex-wrap items-center gap-2">
+                {generatedScript && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const text = [
+                          `OPENING: ${generatedScript.openingHook}`,
+                          `DISCOVERY:\n- ${generatedScript.discoveryQuestions.join('\n- ')}`,
+                          `PITCH: ${generatedScript.valuePitch}`,
+                          `CTA: ${generatedScript.callCta}`,
+                          `WHATSAPP:\n${generatedScript.whatsappMessage}`,
+                        ].join('\n\n');
+                        try {
+                          await navigator.clipboard.writeText(text);
+                        } catch {
+                          // fallback ignore
+                        }
+                        setCopiedScript(true);
+                      }}
+                      className="studio-btn-outline px-3 py-1.5 text-xs"
+                    >
+                      {copiedScript ? <Check className="w-3.5 h-3.5 text-[#0F766E]" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedScript ? 'Copied Script' : 'Copy Script'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onUpdateLeadContact(scriptLead.id, {
+                          pitchAngle: generatedScript.valuePitch.slice(0, 600),
+                        });
+                        onNotify?.(`Saved AI pitch to ${scriptLead.businessName}.`);
+                      }}
+                      className="studio-btn-outline px-3 py-1.5 text-xs"
+                    >
+                      <Lightbulb className="w-3.5 h-3.5 text-[#6D28D9]" />
+                      Save Pitch to Lead
+                    </button>
+
+                    {buildWhatsappMessageUrl(scriptLead.phone, generatedScript.whatsappMessage) && (
+                      <a
+                        href={buildWhatsappMessageUrl(scriptLead.phone, generatedScript.whatsappMessage)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#22C55E] px-3 py-1.5 text-xs font-extrabold text-white hover:brightness-95"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        Open WhatsApp
+                      </a>
+                    )}
+                  </>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setScriptLead(null)}
+                className="studio-btn-primary px-4 py-1.5 text-xs"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Duplicate Leads Review & One-Tap Merge Modal */}
+      <Modal
+        open={dedupeOpen}
+        onClose={() => setDedupeOpen(false)}
+        title={`Duplicate Leads (${duplicateGroups.length} groups)`}
+        maxWidthClass="max-w-2xl"
+      >
+        <div className="space-y-3 text-xs">
+          <p className="text-[#5B586B]">
+            Merging keeps the first lead, combines missing contact details &amp; notes, picks the highest pipeline status &amp; value, and removes the extra duplicate copy.
+          </p>
+          {duplicateGroups.length === 0 ? (
+            <div className="p-6 text-center font-bold text-[#0F766E] rounded-xl border-2 border-[#0D9488]/30 bg-[#F0FDFA]">
+              No duplicate leads found! Your Lead Sheet is completely clean.
+            </div>
+          ) : (
+            <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+              {duplicateGroups.map((group) => (
+                <div
+                  key={group.key}
+                  className="rounded-xl border-2 border-[#14121E] bg-[#FFFDF8] p-3.5 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="rounded border border-[#14121E] bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-black uppercase text-[#92400E]">
+                      {group.matchLabel}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={mergingGroupKey === group.key}
+                      onClick={() => void handleMergeDuplicateGroup(group)}
+                      className="rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#c8f229] disabled:opacity-50"
+                    >
+                      {mergingGroupKey === group.key
+                        ? 'Merging...'
+                        : `Merge ${group.leads.length} → 1`}
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {group.leads.map((l, idx) => (
+                      <div
+                        key={l.id}
+                        className="rounded-lg border border-[#14121E]/15 bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div>
+                          <span className="font-display font-bold text-[#14121E]">
+                            {idx === 0 ? '★ ' : ''}
+                            {l.businessName}
+                          </span>
+                          <span className="ml-2 text-[#5B586B]">
+                            {l.contactPerson || 'No contact'} · {l.phone || 'No phone'}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[10px] uppercase font-bold text-[#6D28D9]">
+                          {l.status.replace('_', ' ')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex justify-end pt-2">
+            <button
+              type="button"
+              onClick={() => setDedupeOpen(false)}
+              className="studio-btn-outline px-4 py-1.5 text-xs"
+            >
+              Done
             </button>
           </div>
         </div>

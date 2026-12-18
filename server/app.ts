@@ -1,7 +1,9 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
   getHealthResult,
+  handleCallScriptRequest,
   handleCreativeRequest,
+  handleLeadScoreRequest,
   handleProposalRequest,
   handleReportRequest,
 } from '../api/_lib/aiHandlers.ts';
@@ -20,6 +22,10 @@ import {
 import { handleLeadSearchRequest } from '../api/_lib/leadSearch.ts';
 import { handleLeadAnalyzeRequest } from '../api/_lib/leadAnalyzer.ts';
 import { getOwnerPushProviderStatus, handleOwnerPushRequest } from '../api/_lib/ownerPush.ts';
+import {
+  getTeamInviteProviderStatus,
+  handleSendTeamInviteRequest,
+} from '../api/_lib/teamInvite.ts';
 import { authenticateApiRequest } from '../api/_lib/apiAuth.ts';
 
 function getClientIp(req: Request): string {
@@ -188,9 +194,29 @@ export function createApiApp(): express.Express {
     res.status(result.status).json(result.body);
   });
 
+  app.post('/api/ai/lead-score', requireAuthenticatedCaller, async (req, res) => {
+    const result = await handleLeadScoreRequest(req.body, getClientIp(req));
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/ai/call-script', requireAuthenticatedCaller, async (req, res) => {
+    const result = await handleCallScriptRequest(req.body, getClientIp(req));
+    res.status(result.status).json(result.body);
+  });
+
   // Protected Area Lead Search
   app.post('/api/leads/search', requireAuthenticatedCaller, async (req, res) => {
     const result = await handleLeadSearchRequest(req.body, getClientIp(req));
+    res.status(result.status).json(result.body);
+  });
+
+  // Protected Automated Team Invite Email Endpoints
+  app.get('/api/team/invite-status', requireAuthenticatedCaller, (_req, res) => {
+    res.status(200).json(getTeamInviteProviderStatus());
+  });
+
+  app.post('/api/team/send-invite', requireAuthenticatedCaller, async (req, res) => {
+    const result = await handleSendTeamInviteRequest(req.body, getClientIp(req));
     res.status(result.status).json(result.body);
   });
 

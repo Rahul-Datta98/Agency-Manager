@@ -82,6 +82,13 @@ import {
   buildRetainerInvoiceForClient,
   computeSubscriptionBillingQueue,
 } from '../utils/odooFeatures';
+import {
+  computeInvoiceBalance,
+  DEFAULT_HSN_SAC,
+  PAYMENT_METHODS,
+  serializeInvoicePaymentLog,
+} from '../utils/invoiceUtils';
+import { InvoicePdfModal, type AgencyBillingMeta } from './InvoicePdfModal';
 import { Modal } from './Modal';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 
@@ -112,6 +119,9 @@ interface FinanceViewProps {
   onLoadMoreInvoices?: () => void;
   hasMoreExpenses?: boolean;
   onLoadMoreExpenses?: () => void;
+  billingMeta?: AgencyBillingMeta;
+  onSaveBillingMeta?: (meta: AgencyBillingMeta) => Promise<void>;
+  actorName?: string;
   onNotify?: (msg: string) => void;
 }
 
@@ -158,6 +168,9 @@ export function FinanceView({
   onLoadMoreInvoices,
   hasMoreExpenses = false,
   onLoadMoreExpenses,
+  billingMeta = {},
+  onSaveBillingMeta,
+  actorName = 'Agency Owner',
   onNotify,
 }: FinanceViewProps) {
   const [tab, setTab] = useState<
@@ -177,7 +190,91 @@ export function FinanceView({
   const [postingAllDue, setPostingAllDue] = useState(false);
   const [billingAllRetainers, setBillingAllRetainers] = useState(false);
   const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null);
+  const [paymentModalInvoice, setPaymentModalInvoice] = useState<Invoice | null>(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payDate, setPayDate] = useState(() => getTodayIsoLocal());
+  const [payMethod, setPayMethod] = useState<string>('UPI');
+  const [payRef, setPayRef] = useState('');
+  const [billingSetupOpen, setBillingSetupOpen] = useState(false);
+  const [gstinDraft, setGstinDraft] = useState(billingMeta.gstin ?? '');
+  const [upiDraft, setUpiDraft] = useState(billingMeta.upiId ?? '');
+  const [bankDraft, setBankDraft] = useState(billingMeta.bankDetails ?? '');
+  const [addrDraft, setAddrDraft] = useState(billingMeta.agencyAddress ?? '');
+  const [phoneDraft, setPhoneDraft] = useState(billingMeta.agencyPhone ?? '');
   const [submitting, setSubmitting] = useState(false);
+
+  const openRecordPayment = (inv: Invoice) => {
+    const bal = computeInvoiceBalance(inv);
+    setPaymentModalInvoice(inv);
+    setPayAmount(String(bal.balanceDue > 0 ? bal.balanceDue : inv.totalAmount));
+    setPayDate(todayIso);
+    setPayMethod('UPI');
+    setPayRef('');
+  };
+
+  const handleSubmitPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paymentModalInvoice) return;
+    const amt = Number(payAmount);
+    if (!Number.isFinite(amt) || amt <= 0) return;
+    setSubmitting(true);
+    try {
+      const logEntry = serializeInvoicePaymentLog({
+        date: payDate,
+        amount: amt,
+        method: payMethod,
+        reference: payRef,
+        recordedBy: actorName,
+      });
+      const existingLogs = Array.isArray(paymentModalInvoice.paymentLogs)
+        ? paymentModalInvoice.paymentLogs
+        : [];
+      const nextLogs = [...existingLogs, logEntry].slice(-20);
+      const nextBal = computeInvoiceBalance({ ...paymentModalInvoice, paymentLogs: nextLogs });
+      const nextStatus: InvoiceStatus = nextBal.isFullySettled
+        ? 'paid'
+        : paymentModalInvoice.status === 'draft'
+          ? 'sent'
+          : paymentModalInvoice.status;
+      await onUpdateInvoice(paymentModalInvoice.id, {
+        paymentLogs: nextLogs,
+        status: nextStatus,
+      });
+      if (previewInvoice?.id === paymentModalInvoice.id) {
+        setPreviewInvoice({ ...paymentModalInvoice, paymentLogs: nextLogs, status: nextStatus });
+      }
+      onNotify?.(
+        nextStatus === 'paid'
+          ? `Recorded ${formatCurrencyExact(amt, currency)} — ${paymentModalInvoice.invoiceNumber} is now PAID!`
+          : `Recorded partial payment of ${formatCurrencyExact(amt, currency)} on ${paymentModalInvoice.invoiceNumber}.`,
+      );
+      setPaymentModalInvoice(null);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSaveBillingSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveBillingMeta) {
+      setBillingSetupOpen(false);
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await onSaveBillingMeta({
+        gstin: gstinDraft.trim(),
+        upiId: upiDraft.trim(),
+        bankDetails: bankDraft.trim(),
+        agencyAddress: addrDraft.trim(),
+        agencyPhone: phoneDraft.trim(),
+      });
+      onNotify?.('Saved GSTIN, UPI QR & bank billing details.');
+      setBillingSetupOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
 
@@ -931,6 +1028,30 @@ export function FinanceView({
       {/* INVOICES TAB */}
       {tab === 'invoices' && (
         <div className="space-y-4">
+          {unbilledSubscriptions.length > 0 && (
+            <div className="studio-card-sm p-3.5 bg-[#D7FF40] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-[#14121E]">
+                <Repeat className="w-4 h-4 shrink-0" />
+                <span>
+                  {unbilledSubscriptions.length} active monthly retainer
+                  {unbilledSubscriptions.length === 1 ? '' : 's'} not yet drafted for{' '}
+                  {todayIso.slice(0, 7)}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={billingAllRetainers}
+                onClick={() => void handleBillAllUnbilledRetainers()}
+                className="studio-btn-primary px-3 py-1.5 text-xs disabled:opacity-60"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                {billingAllRetainers
+                  ? 'Drafting...'
+                  : `Draft ${unbilledSubscriptions.length} Retainer Invoice${unbilledSubscriptions.length === 1 ? '' : 's'}`}
+              </button>
+            </div>
+          )}
+
           <div className="studio-card-sm p-3.5 flex flex-wrap items-center gap-3">
             <div className="relative flex-1 min-w-[200px]">
               <Search className="w-4 h-4 text-[#5B586B] absolute left-3 top-1/2 -translate-y-1/2" />
@@ -955,6 +1076,21 @@ export function FinanceView({
                 </option>
               ))}
             </select>
+            <button
+              type="button"
+              onClick={() => {
+                setGstinDraft(billingMeta.gstin ?? '');
+                setUpiDraft(billingMeta.upiId ?? '');
+                setBankDraft(billingMeta.bankDetails ?? '');
+                setAddrDraft(billingMeta.agencyAddress ?? '');
+                setPhoneDraft(billingMeta.agencyPhone ?? '');
+                setBillingSetupOpen(true);
+              }}
+              className="studio-btn-outline px-3 py-1.5 text-xs"
+            >
+              <Receipt className="w-3.5 h-3.5" />
+              GST / UPI Setup
+            </button>
           </div>
 
           <div className="studio-card overflow-hidden">
@@ -974,6 +1110,7 @@ export function FinanceView({
                 <tbody className="divide-y-2 divide-[#14121E]/10 text-sm">
                   {filteredInvoices.map((inv) => {
                     const isTerminal = inv.status === 'paid' || inv.status === 'void';
+                    const bal = computeInvoiceBalance(inv);
                     return (
                       <tr key={inv.id} className="hover:bg-[#FFFBF4] transition">
                         <td className="py-3.5 px-4 font-mono text-xs font-bold text-[#14121E] whitespace-nowrap">
@@ -994,13 +1131,22 @@ export function FinanceView({
                           {formatCurrency(inv.retainerFee + inv.projectFee, currency)}
                         </td>
                         <td className="py-3.5 px-4 text-right font-display font-extrabold text-[#14121E] tabular-nums">
-                          {formatCurrencyExact(inv.totalAmount, currency)}
+                          <div>{formatCurrencyExact(inv.totalAmount, currency)}</div>
+                          {bal.isPartiallyPaid && (
+                            <div className="text-[10px] font-mono font-bold text-[#0F766E]">
+                              Due {formatCurrencyExact(bal.balanceDue, currency)} ({bal.payments.length} rcpt)
+                            </div>
+                          )}
                         </td>
                         <td className="py-3.5 px-4">
                           <span
-                            className={`text-[11px] font-bold px-2 py-0.5 rounded-md border capitalize ${INVOICE_BADGE[inv.status]}`}
+                            className={`text-[11px] font-bold px-2 py-0.5 rounded-md border capitalize ${
+                              bal.isPartiallyPaid
+                                ? 'bg-[#FEF3C7] text-[#92400E] border-[#14121E]'
+                                : INVOICE_BADGE[inv.status]
+                            }`}
                           >
-                            {inv.status}
+                            {bal.isPartiallyPaid ? 'partial' : inv.status}
                           </span>
                         </td>
                         <td className="py-3.5 px-4 text-right">
@@ -1008,7 +1154,7 @@ export function FinanceView({
                             <button
                               type="button"
                               onClick={() => setPreviewInvoice(inv)}
-                              title="Preview & Print PDF"
+                              title="Preview GST Invoice & UPI QR PDF"
                               aria-label={`Preview ${inv.invoiceNumber}`}
                               className="studio-btn-outline p-1.5"
                             >
@@ -1035,6 +1181,14 @@ export function FinanceView({
                             )}
                             {(inv.status === 'sent' || inv.status === 'overdue') && (
                               <>
+                                <button
+                                  type="button"
+                                  onClick={() => openRecordPayment(inv)}
+                                  className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#c8f229] whitespace-nowrap"
+                                >
+                                  <Receipt className="w-3 h-3" />
+                                  Pay / Receipt
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => void onUpdateInvoice(inv.id, { status: 'paid' })}
@@ -2426,139 +2580,222 @@ export function FinanceView({
         </form>
       </Modal>
 
-      {/* Editorial Printable Invoice Modal */}
-      <Modal
-        open={Boolean(previewInvoice)}
+      {/* Upgraded Printable GST Tax Invoice PDF + UPI QR + Receipts Modal */}
+      <InvoicePdfModal
+        invoice={previewInvoice}
+        client={clients.find((c) => c.id === previewInvoice?.clientId)}
+        agencyName={agencyName}
+        billingMeta={billingMeta}
+        currency={currency}
         onClose={() => setPreviewInvoice(null)}
-        title={`Invoice ${previewInvoice?.invoiceNumber ?? ''}`}
-        maxWidthClass="max-w-2xl"
+        onRecordPaymentClick={(inv) => openRecordPayment(inv)}
+      />
+
+      {/* Partial Payment / Receipt Logger Modal */}
+      <Modal
+        open={Boolean(paymentModalInvoice)}
+        onClose={() => setPaymentModalInvoice(null)}
+        title={`Record Payment — ${paymentModalInvoice?.invoiceNumber ?? ''}`}
+        maxWidthClass="max-w-md"
       >
-        {previewInvoice && (
-          <div className="space-y-5">
-            <div className="rounded-2xl border-2 border-[#14121E] bg-[#FFFDF8] p-6 space-y-5">
-              <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#14121E] pb-4">
-                <div>
-                  <div className="inline-block bg-[#D7FF40] border-2 border-[#14121E] px-2.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider text-[#14121E]">
-                    Studio Tax Invoice
-                  </div>
-                  <h2 className="font-display text-2xl font-extrabold text-[#14121E] mt-2">
-                    {agencyName}
-                  </h2>
-                </div>
-                <div className="text-right font-mono text-xs space-y-0.5">
-                  <div className="text-base font-extrabold text-[#14121E]">
-                    {previewInvoice.invoiceNumber}
-                  </div>
-                  <div className="text-[#5B586B]">Issued: {previewInvoice.issueDate}</div>
-                  <div className="font-bold text-[#FF5C35]">Due: {previewInvoice.dueDate}</div>
-                </div>
+        {paymentModalInvoice && (
+          <form onSubmit={(e) => void handleSubmitPayment(e)} className="space-y-4">
+            <div className="rounded-xl border-2 border-[#14121E] bg-[#FFFBF4] p-3 text-xs space-y-1">
+              <div className="flex justify-between">
+                <span className="text-[#5B586B]">Invoice Total</span>
+                <span className="font-mono font-bold">
+                  {formatCurrencyExact(paymentModalInvoice.totalAmount, currency)}
+                </span>
               </div>
-
-              <div>
-                <div className="text-[10px] font-bold uppercase tracking-wider text-[#5B586B]">
-                  Billed To
-                </div>
-                <div className="font-display text-lg font-extrabold text-[#14121E]">
-                  {previewInvoice.clientName}
-                </div>
+              <div className="flex justify-between">
+                <span className="text-[#5B586B]">Already Received</span>
+                <span className="font-mono font-bold text-[#0F766E]">
+                  {formatCurrencyExact(computeInvoiceBalance(paymentModalInvoice).paidAmount, currency)}
+                </span>
               </div>
-
-              <div className="rounded-xl border-2 border-[#14121E] overflow-hidden">
-                <div className="bg-[#14121E] text-white px-4 py-2 text-[11px] font-bold uppercase tracking-wider">
-                  Scope &amp; Deliverables Included
-                </div>
-                <ul className="divide-y divide-[#14121E]/10 bg-white">
-                  {previewInvoice.lineSummary.map((line, i) => (
-                    <li key={i} className="px-4 py-2.5 text-sm font-medium text-[#14121E]">
-                      {line}
-                    </li>
-                  ))}
-                </ul>
+              <div className="flex justify-between border-t border-[#14121E]/15 pt-1 font-extrabold">
+                <span>Balance Due</span>
+                <span className="font-mono text-[#FF5C35]">
+                  {formatCurrencyExact(computeInvoiceBalance(paymentModalInvoice).balanceDue, currency)}
+                </span>
               </div>
-
-              <div className="space-y-2 text-sm tabular-nums pt-2 border-t-2 border-[#14121E]/15">
-                <div className="flex justify-between">
-                  <span className="text-[#5B586B]">Monthly Retainer Fee</span>
-                  <span className="font-bold text-[#14121E]">
-                    {formatCurrencyExact(previewInvoice.retainerFee, currency)}
-                  </span>
-                </div>
-                {previewInvoice.projectFee > 0 && (
-                  <div className="flex justify-between">
-                    <span className="text-[#5B586B]">Project / Creative Fee</span>
-                    <span className="font-bold text-[#14121E]">
-                      {formatCurrencyExact(previewInvoice.projectFee, currency)}
-                    </span>
-                  </div>
-                )}
-                <div className="flex justify-between">
-                  <span className="text-[#5B586B]">
-                    Service Tax ({previewInvoice.taxRate}% on agency fees)
-                  </span>
-                  <span className="font-bold text-[#14121E]">
-                    {formatCurrencyExact(
-                      ((previewInvoice.retainerFee + previewInvoice.projectFee) *
-                        previewInvoice.taxRate) /
-                        100,
-                      currency,
-                    )}
-                  </span>
-                </div>
-                {previewInvoice.mediaPassThrough > 0 && (
-                  <div className="flex justify-between">
-                    <span className="text-[#5B586B]">Media Spend Pass-Through (0% tax)</span>
-                    <span className="font-bold text-[#14121E]">
-                      {formatCurrencyExact(previewInvoice.mediaPassThrough, currency)}
-                    </span>
-                  </div>
-                )}
-                <div className="flex justify-between items-center pt-3 border-t-2 border-[#14121E]">
-                  <span className="font-display text-base font-extrabold text-[#14121E]">
-                    Total Amount Due
-                  </span>
-                  <span className="font-display text-2xl font-extrabold text-[#7C3AED]">
-                    {formatCurrencyExact(previewInvoice.totalAmount, currency)}
-                  </span>
-                </div>
-              </div>
-
-              {previewInvoice.notes && (
-                <p className="text-xs text-[#5B586B] italic">{previewInvoice.notes}</p>
-              )}
             </div>
 
-            <div className="flex flex-wrap justify-end gap-2 no-print">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-[#5B586B] mb-1">
+                  Amount Received
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="1"
+                  required
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                  className="studio-input w-full px-3 py-2 text-sm font-mono font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-[#5B586B] mb-1">
+                  Payment Date
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={payDate}
+                  onChange={(e) => setPayDate(e.target.value)}
+                  className="studio-input w-full px-3 py-2 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-[#5B586B] mb-1">
+                  Method
+                </label>
+                <select
+                  value={payMethod}
+                  onChange={(e) => setPayMethod(e.target.value)}
+                  className="studio-input w-full px-3 py-2 text-xs font-bold"
+                >
+                  {PAYMENT_METHODS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-[#5B586B] mb-1">
+                  UTR / Reference #
+                </label>
+                <input
+                  type="text"
+                  value={payRef}
+                  onChange={(e) => setPayRef(e.target.value)}
+                  placeholder="Optional UTR"
+                  className="studio-input w-full px-3 py-2 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setPreviewInvoice(null)}
+                onClick={() => setPaymentModalInvoice(null)}
                 className="studio-btn-outline px-4 py-2 text-xs"
               >
-                Close
+                Cancel
               </button>
-              <a
-                href={buildGmailComposeUrl(
-                  clients.find((c) => c.id === previewInvoice.clientId)?.contactEmail ?? '',
-                  `Invoice ${previewInvoice.invoiceNumber} — ${agencyName}`,
-                  `Hi ${clients.find((c) => c.id === previewInvoice.clientId)?.contactName ?? previewInvoice.clientName},\n\nPlease find attached Invoice ${previewInvoice.invoiceNumber} for ${previewInvoice.clientName}.\n\nAmount Due: ${formatCurrencyExact(previewInvoice.totalAmount, currency)}\nDue Date: ${previewInvoice.dueDate}\n\nIncluded Scope:\n${previewInvoice.lineSummary.map((l) => `- ${l}`).join('\n')}\n\nThank you,\n${agencyName}`,
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="studio-btn-pop px-4 py-2 text-xs"
-              >
-                <Mail className="w-4 h-4" />
-                Email Invoice (Gmail)
-              </a>
               <button
-                type="button"
-                onClick={() => window.print()}
-                className="studio-btn-primary px-5 py-2 text-xs"
+                type="submit"
+                disabled={submitting}
+                className="studio-btn-primary px-5 py-2 text-xs disabled:opacity-60"
               >
-                <Printer className="w-4 h-4" />
-                Print / Save PDF
+                {submitting ? 'Saving...' : 'Save Payment Receipt'}
               </button>
             </div>
-          </div>
+          </form>
         )}
+      </Modal>
+
+      {/* GST / UPI / Bank Details Setup Modal */}
+      <Modal
+        open={billingSetupOpen}
+        onClose={() => setBillingSetupOpen(false)}
+        title="Agency GST & UPI QR Setup"
+        maxWidthClass="max-w-lg"
+      >
+        <form onSubmit={(e) => void handleSaveBillingSetup(e)} className="space-y-3.5 text-xs">
+          <p className="text-[#5B586B]">
+            Shown automatically on every printable GST Tax Invoice PDF along with a scannable UPI QR code. Default SAC code: <span className="font-mono font-bold">{DEFAULT_HSN_SAC}</span>.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold uppercase text-[10px] text-[#5B586B] mb-1">
+                Agency GSTIN
+              </label>
+              <input
+                type="text"
+                maxLength={40}
+                value={gstinDraft}
+                onChange={(e) => setGstinDraft(e.target.value)}
+                placeholder="22AAAAA0000A1Z5"
+                className="studio-input w-full px-3 py-2 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-bold uppercase text-[10px] text-[#5B586B] mb-1">
+                UPI ID (for QR Code)
+              </label>
+              <input
+                type="text"
+                maxLength={120}
+                value={upiDraft}
+                onChange={(e) => setUpiDraft(e.target.value)}
+                placeholder="desimuchads@upi"
+                className="studio-input w-full px-3 py-2 font-mono"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block font-bold uppercase text-[10px] text-[#5B586B] mb-1">
+              Business Phone
+            </label>
+            <input
+              type="text"
+              maxLength={40}
+              value={phoneDraft}
+              onChange={(e) => setPhoneDraft(e.target.value)}
+              placeholder="+91 98XXXXXX10"
+              className="studio-input w-full px-3 py-2 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-bold uppercase text-[10px] text-[#5B586B] mb-1">
+              Registered Studio Address
+            </label>
+            <textarea
+              rows={2}
+              maxLength={300}
+              value={addrDraft}
+              onChange={(e) => setAddrDraft(e.target.value)}
+              placeholder="Street, City, State, PIN"
+              className="studio-input w-full px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="block font-bold uppercase text-[10px] text-[#5B586B] mb-1">
+              Bank Transfer Details
+            </label>
+            <textarea
+              rows={2}
+              maxLength={300}
+              value={bankDraft}
+              onChange={(e) => setBankDraft(e.target.value)}
+              placeholder="Bank Name · A/C No · IFSC Code"
+              className="studio-input w-full px-3 py-2 font-mono"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setBillingSetupOpen(false)}
+              className="studio-btn-outline px-4 py-2"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="studio-btn-primary px-5 py-2 disabled:opacity-60"
+            >
+              {submitting ? 'Saving...' : 'Save Billing Details'}
+            </button>
+          </div>
+        </form>
       </Modal>
 
       {/* 1-Click Time-to-Invoice Modal */}

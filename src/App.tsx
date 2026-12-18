@@ -7,6 +7,7 @@ import {
   Briefcase,
   CalendarDays,
   CheckCircle2,
+  Clock,
   Database,
   FolderKanban,
   LayoutGrid,
@@ -15,6 +16,7 @@ import {
   LogOut,
   MessageSquare,
   PhoneCall,
+  Plus,
   Receipt,
   RefreshCw,
   Search,
@@ -35,6 +37,7 @@ import {
 } from './lib/firebase';
 import { setApiAdminSessionToken } from './lib/apiClient';
 import {
+  batchUpdateFirestoreRecords,
   clearWorkspaceInFirestore,
   createFirestoreRecord,
   createFirestoreRecordsBatch,
@@ -67,6 +70,7 @@ import {
   classifySyncError,
   DESI_MUCHADS_SHARED_WORKSPACE_ID,
   detectAccessPermissionChange,
+  PRIMARY_ADMIN_EMAIL,
   resolveEffectiveWorkspacePermissions,
   resolveTargetWorkspaceOwnerId,
   shouldOfferLocalMerge,
@@ -82,12 +86,14 @@ import {
 } from './utils/liveActivity';
 import { createEmptyDataset, type ErpDataset } from './data/demoSeed';
 import type {
+  AttendanceLog,
   AutomationFlow,
   AutomationStatus,
   CalendarEvent,
   Campaign,
   ChatterLog,
   Client,
+  ClientMessage,
   ClientVisitStatus,
   CreativeAsset,
   CreativeStatus,
@@ -119,6 +125,7 @@ import type {
   TimeEntry,
   UserProfile,
   UtmLink,
+  VaultFile,
   WorkspaceAccess,
   WorkspaceRole,
   WorkspaceRoleType,
@@ -151,11 +158,18 @@ import {
   computeQuotationTotal,
   countDatasetRecords,
   generateSafeId,
+  sanitizeText,
   getEffectiveAllowedSections,
   isSectionAllowed,
   normalizeEmail,
   type RetainerAlert,
 } from './utils/erpCalculations';
+import {
+  calculateShiftHours,
+  getActiveShiftForUser,
+  getLocalDateString,
+  getLocalTimeString,
+} from './utils/attendanceUtils';
 import { OdooHomeView } from './components/OdooHomeView';
 import { OdooChatterDrawer, type ChatterRecordContext } from './components/OdooChatterDrawer';
 import { OverviewView } from './components/OverviewView';
@@ -166,6 +180,8 @@ import { CampaignsView } from './components/CampaignsView';
 import { DeliverablesView } from './components/DeliverablesView';
 import { TimeCapacityView } from './components/TimeCapacityView';
 import { FinanceView } from './components/FinanceView';
+import type { AgencyBillingMeta } from './components/InvoicePdfModal';
+import { NotificationBell } from './components/NotificationBell';
 import { HrTimeOffView } from './components/HrTimeOffView';
 import { HelpdeskView } from './components/HelpdeskView';
 import { KnowledgeWikiView } from './components/KnowledgeWikiView';
@@ -197,6 +213,8 @@ import {
 } from './utils/odooFeatures';
 import { evaluateFollowUpReminders } from './utils/employeeAndReminders';
 import { buildDealFromLeadContact, buildSafeTelHref } from './utils/leadSheetUtils';
+import { buildLeadConversionBundle } from './utils/salesWorkflowUtils';
+import { buildAppNotifications } from './utils/notificationUtils';
 import { generateUniqueRecordCode } from './utils/uniqueIdLookup';
 import type { ParsedBackupSummary } from './utils/backupRestore';
 import {
@@ -449,13 +467,11 @@ function loadActiveRole(forceClientView: boolean): WorkspaceRoleType {
   if (forceClientView) return 'client_viewer';
   try {
     const raw = window.localStorage.getItem(ACTIVE_ROLE_KEY);
-    if (
-      raw === 'owner' ||
-      raw === 'account_manager' ||
-      raw === 'creative_media' ||
-      raw === 'client_viewer'
-    ) {
+    if (raw === 'owner' || raw === 'creative_media' || raw === 'client_viewer') {
       return raw;
+    }
+    if (raw === 'account_manager') {
+      return 'creative_media';
     }
   } catch {
     // ignore
@@ -483,6 +499,7 @@ export default function App() {
   const [automationLogs, setAutomationLogs] = useState<AutomationExecutionLog[]>([]);
   const [lastBackupIso, setLastBackupIso] = useState<string | null>(() => loadLastBackupIso());
   const [mrrGoal, setMrrGoal] = useState<number>(() => loadMrrGoal());
+  const [billingMeta, setBillingMeta] = useState<AgencyBillingMeta>({});
   const [activeRole, setActiveRole] = useState<WorkspaceRoleType>(() =>
     loadActiveRole(initialUrl.forceClientView),
   );
@@ -490,6 +507,7 @@ export default function App() {
   const [notifOpen, setNotifOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [mobileQuickAddOpen, setMobileQuickAddOpen] = useState(false);
   const [commandQuery, setCommandQuery] = useState('');
   const [commandActiveIndex, setCommandActiveIndex] = useState(0);
   const [chatterCtx, setChatterCtx] = useState<ChatterRecordContext | null>(null);
@@ -538,6 +556,8 @@ export default function App() {
   const [activeWorkspaceOwnerId, setActiveWorkspaceOwnerId] = useState<string | null>(null);
   const activeWorkspaceOwnerIdRef = useRef<string | null>(null);
   activeWorkspaceOwnerIdRef.current = activeWorkspaceOwnerId;
+  const userRef = useRef<User | null>(null);
+  userRef.current = user;
   const adminSessionRef = useRef<AdminSessionInfo | null>(null);
   adminSessionRef.current = adminSession;
   const [localPendingCount, setLocalPendingCount] = useState<number>(0);
@@ -548,6 +568,7 @@ export default function App() {
   const prevActiveMembershipRef = useRef<WorkspaceAccess | null>(null);
   const accessHydratedRef = useRef(false);
   const reconciledRolesKeyRef = useRef<string>('');
+  const autoSwitchedAccessRef = useRef<string | null>(null);
 
   const [data, setData] = useState<ErpDataset>(() => loadLocalWorkspace());
   const dealsRef = useRef<Deal[]>(data.deals);
@@ -614,8 +635,7 @@ export default function App() {
     [activeRole, canManageTeam, canEditActiveWorkspace],
   );
   const isOwnerNotesVisible = notesAccess.canView;
-  const canOpenAdminPanel =
-    activeRole === 'owner' ? canManageTeam : activeRole === 'account_manager';
+  const canOpenAdminPanel = Boolean(user && user.emailVerified && canManageTeam);
 
   const activeDashboardTab = useMemo(
     () => resolveDashboardTabFromRole(activeRole, canManageTeam),
@@ -1047,6 +1067,7 @@ export default function App() {
                 targetUtilization: data.profile.targetUtilization,
                 mrrGoal: safe,
                 studioTheme: DEFAULT_STUDIO_THEME,
+                ...billingMeta,
               },
               bumpQuota,
             ),
@@ -1054,7 +1075,7 @@ export default function App() {
         );
       }
     },
-    [user, canManageTeam, ownerId, data.profile, bumpQuota, persistCloud],
+    [user, canManageTeam, ownerId, data.profile, billingMeta, bumpQuota, persistCloud],
   );
 
   // Persist local workspace whenever signed out
@@ -1108,9 +1129,11 @@ export default function App() {
         }
 
         const { targetOwnerId, matchedMembership } = resolution;
+        activeWorkspaceOwnerIdRef.current = targetOwnerId;
         setActiveWorkspaceOwnerId(targetOwnerId);
         saveLastWorkspaceId(firebaseUser.uid, targetOwnerId);
         prevActiveMembershipRef.current = matchedMembership;
+        autoSwitchedAccessRef.current = null;
 
         const resolvedPerms = resolveEffectiveWorkspacePermissions({
           isFirebaseSignedIn: true,
@@ -1137,6 +1160,23 @@ export default function App() {
           return;
         }
 
+        // Apply resolved role & portal scope immediately before loading collections
+        // so lazy listeners and Home tab routing never flicker with a stale cached role.
+        setActiveRole(resolvedPerms.effectiveRole);
+        try {
+          window.localStorage.setItem(ACTIVE_ROLE_KEY, resolvedPerms.effectiveRole);
+        } catch {
+          // ignore
+        }
+        if (matchedMembership && matchedMembership.role === 'client_viewer') {
+          setActiveNav('portal');
+          if (matchedMembership.assignedClientIds.length > 0) {
+            setPortalClientId(matchedMembership.assignedClientIds[0]);
+          }
+        } else {
+          setPortalClientId(null);
+        }
+
         const loaded = await loadWorkspaceFromFirestore(
           targetOwnerId,
           firebaseUser.uid,
@@ -1151,16 +1191,13 @@ export default function App() {
         if (loaded.settings.mrrGoal >= 1000) {
           setMrrGoal(loaded.settings.mrrGoal);
         }
-
-        setActiveRole(resolvedPerms.effectiveRole);
-        if (matchedMembership && matchedMembership.role === 'client_viewer') {
-          setActiveNav('portal');
-          if (matchedMembership.assignedClientIds.length > 0) {
-            setPortalClientId(matchedMembership.assignedClientIds[0]);
-          }
-        } else {
-          setPortalClientId(null);
-        }
+        setBillingMeta({
+          gstin: loaded.settings.gstin ?? '',
+          upiId: loaded.settings.upiId ?? '',
+          bankDetails: loaded.settings.bankDetails ?? '',
+          agencyAddress: loaded.settings.agencyAddress ?? '',
+          agencyPhone: loaded.settings.agencyPhone ?? '',
+        });
 
         // Offer 1-click upload of any unsynced local records into the active cloud workspace
         const localSnap = loadLocalWorkspace();
@@ -1227,6 +1264,11 @@ export default function App() {
     accessHydratedRef.current = false;
     const unsubscribeAccess = subscribeToUserWorkspaceAccess(userEmail, {
       onAccessList: (memberships, meta) => {
+        // Ignore empty IndexedDB cache snapshots if we already verified a membership via direct getDoc
+        if (meta.fromCache && memberships.length === 0 && prevActiveMembershipRef.current) {
+          return;
+        }
+
         setSharedWorkspaces(memberships);
         if (!meta.fromCache) {
           setLastSyncedAt(Date.now());
@@ -1235,6 +1277,27 @@ export default function App() {
         const currentTargetId = activeWorkspaceOwnerId ?? DESI_MUCHADS_SHARED_WORKSPACE_ID;
         const nextMembership =
           memberships.find((m) => m.ownerId === currentTargetId) ?? null;
+
+        // If user is waiting in a workspace without a membership (e.g. Access Pending on HQ)
+        // and an invite for another workspace arrives live, switch into it automatically.
+        if (!nextMembership) {
+          const firstValidOther = memberships.find(
+            (m) => m.status !== 'revoked' && m.ownerId !== currentTargetId,
+          );
+          if (
+            firstValidOther &&
+            currentTargetId !== userUid &&
+            userEmail.trim().toLowerCase() !== PRIMARY_ADMIN_EMAIL &&
+            autoSwitchedAccessRef.current !== firstValidOther.ownerId &&
+            userRef.current
+          ) {
+            autoSwitchedAccessRef.current = firstValidOther.ownerId;
+            void refreshCloudWorkspace(userRef.current, firstValidOther.ownerId);
+            return;
+          }
+        } else {
+          autoSwitchedAccessRef.current = null;
+        }
 
         if (!accessHydratedRef.current) {
           prevActiveMembershipRef.current = nextMembership;
@@ -1273,6 +1336,9 @@ export default function App() {
 
         if (diff.kind === 'restored' || diff.kind === 'granted') {
           setAuthError(null);
+          if (userRef.current) {
+            void refreshCloudWorkspace(userRef.current, currentTargetId);
+          }
         }
 
         if (nextMembership?.role === 'client_viewer') {
@@ -1306,16 +1372,20 @@ export default function App() {
     activeWorkspaceOwnerId,
     bumpQuota,
     showToast,
+    refreshCloudWorkspace,
   ]);
 
   // Self-heal: whenever an owner/admin views or loads workspaceRoles, backfill any missing
   // `workspaceAccess/{ownerId}__{emailLower}` gate documents so invited owners are never blocked.
   useEffect(() => {
-    if (!authReady || !userUid || !userEmailVerified || !canEditAccess) return;
+    if (!authReady || !userUid || !userEmailVerified || (!canEditAccess && !isPrimaryAdminEmail)) return;
     if (!activeWorkspaceOwnerId || data.workspaceRoles.length === 0) return;
 
     const fingerprint = `${activeWorkspaceOwnerId}::${data.workspaceRoles
-      .map((r) => `${r.id}:${r.email.toLowerCase()}:${r.role}:${r.status}`)
+      .map(
+        (r) =>
+          `${r.id}:${r.email.toLowerCase()}:${r.role}:${r.status}:${(r.allowedSections ?? []).slice().sort().join(',')}:${(r.assignedClientIds ?? []).slice().sort().join(',')}`,
+      )
       .sort()
       .join('|')}`;
     if (reconciledRolesKeyRef.current === fingerprint) return;
@@ -1462,6 +1532,13 @@ export default function App() {
           if (settings.mrrGoal >= 1000) {
             setMrrGoal(settings.mrrGoal);
           }
+          setBillingMeta({
+            gstin: settings.gstin ?? '',
+            upiId: settings.upiId ?? '',
+            bankDetails: settings.bankDetails ?? '',
+            agencyAddress: settings.agencyAddress ?? '',
+            agencyPhone: settings.agencyPhone ?? '',
+          });
           setData((prev) => ({
             ...prev,
             profile: {
@@ -1494,6 +1571,8 @@ export default function App() {
         callerEmail: userEmail ?? '',
         canReadAllEmployeeProfiles: canManageTeam,
         canReadOwnerNotes: notesAccess.canView,
+        isClientViewer: activeRole === 'client_viewer',
+        assignedClientIds: activeMembership?.assignedClientIds,
       },
     );
 
@@ -1522,7 +1601,9 @@ export default function App() {
     isRevoked,
     isAccessPending,
     canManageTeam,
+    activeRole,
     notesAccess.canView,
+    (activeMembership?.assignedClientIds ?? []).join('|'),
     bumpQuota,
     showToast,
   ]);
@@ -2317,6 +2398,37 @@ export default function App() {
     }));
     const leadName = existing?.businessName ?? id;
     emitLiveChange('lead', id, leadName, buildLiveChangeMessage('Deleted', 'Lead', leadName));
+  };
+
+  const handleBulkUpdateLeadContacts = async (
+    updates: Array<{ id: string; patch: Partial<LeadContact> }>,
+  ) => {
+    if (updates.length === 0) return;
+    const ok = await persistCloud(() =>
+      batchUpdateFirestoreRecords(
+        'leadContacts',
+        updates.map((u) => ({
+          id: u.id,
+          patch: u.patch as Record<string, unknown>,
+        })),
+        bumpQuota,
+      ),
+    );
+    if (!ok) return;
+    const patchMap = new Map(updates.map((u) => [u.id, u.patch]));
+    setData((prev) => ({
+      ...prev,
+      leadContacts: (prev.leadContacts ?? []).map((lead) => {
+        const patch = patchMap.get(lead.id);
+        return patch ? { ...lead, ...patch } : lead;
+      }),
+    }));
+    emitLiveChange(
+      'lead',
+      updates[0].id,
+      `${updates.length} leads`,
+      buildLiveChangeMessage('Updated', 'Lead Sheet', `${updates.length} leads`, 'Batch assignment / AI update'),
+    );
   };
 
   // Employee Database (Admin-Managed Personal Info + PDF Vault)
@@ -4169,6 +4281,156 @@ export default function App() {
     emitLiveChange('time', id, existing?.taskTitle ?? id, buildLiveChangeMessage('Deleted', 'Timesheet', existing?.taskTitle ?? id));
   };
 
+  // Attendance Logs (Employee Time In / Time Out)
+  const handleClockIn = async (notes: string) => {
+    const emailLower = normalizeEmail(user?.email || data.profile.email || '');
+    if (!emailLower) {
+      showToast('Sign in with your verified email to clock in.');
+      return;
+    }
+    const existingOpen = getActiveShiftForUser(data.attendanceLogs ?? [], emailLower);
+    if (existingOpen) {
+      showToast('You are already clocked in. Tap Time Out first.');
+      return;
+    }
+    const now = new Date();
+    const rec: AttendanceLog = {
+      id: generateSafeId('att'),
+      ownerId,
+      userEmail: emailLower,
+      userName: currentOwnerDisplayName || emailLower,
+      date: getLocalDateString(now),
+      timeIn: getLocalTimeString(now),
+      timeOut: '',
+      totalHours: 0,
+      status: 'clocked_in',
+      notes: notes.slice(0, 400),
+    };
+    setData((prev) => ({ ...prev, attendanceLogs: [rec, ...(prev.attendanceLogs ?? [])] }));
+    await persistCloud(() => createFirestoreRecord('attendanceLogs', rec, bumpQuota));
+    showToast(`Timed In at ${rec.timeIn}.`);
+  };
+
+  const handleClockOut = async (logId: string, notes: string) => {
+    const target = (data.attendanceLogs ?? []).find((l) => l.id === logId);
+    if (!target) return;
+    const timeOut = getLocalTimeString(new Date());
+    const totalHours = calculateShiftHours(target.timeIn, timeOut);
+    const patch: Partial<AttendanceLog> = {
+      timeOut,
+      totalHours,
+      status: 'clocked_out',
+      notes: (notes ?? target.notes ?? '').slice(0, 400),
+    };
+    setData((prev) => ({
+      ...prev,
+      attendanceLogs: (prev.attendanceLogs ?? []).map((l) =>
+        l.id === logId ? { ...l, ...patch } : l,
+      ),
+    }));
+    await persistCloud(() => updateFirestoreRecord('attendanceLogs', logId, patch, bumpQuota));
+    showToast(`Timed Out at ${timeOut} (${totalHours}h logged).`);
+  };
+
+  const handleDeleteAttendanceLog = async (logId: string) => {
+    if (!canManageTeam) return;
+    setData((prev) => ({
+      ...prev,
+      attendanceLogs: (prev.attendanceLogs ?? []).filter((l) => l.id !== logId),
+    }));
+    await persistCloud(() => deleteFirestoreRecord('attendanceLogs', logId, bumpQuota));
+    showToast('Attendance log removed.');
+  };
+
+  // Dedicated Client Portal Chat Messages (Strictly separate from internal Discussions)
+  const handleSendClientMessage = async (
+    clientId: string,
+    clientName: string,
+    message: string,
+  ) => {
+    const cleaned = sanitizeText(message, 1200);
+    if (!cleaned || !clientId) return;
+    const senderRole: 'agency' | 'client' =
+      activeRole === 'client_viewer' ? 'client' : 'agency';
+    const senderEmail = (userEmail || data.profile.email || 'team@desimuchads.local')
+      .trim()
+      .toLowerCase();
+    const senderName =
+      sanitizeText(
+        user?.displayName || data.profile.displayName || (senderRole === 'client' ? clientName : 'Agency Team'),
+        120,
+      ) || 'Team';
+    const rec: ClientMessage = {
+      id: generateSafeId('cmsg'),
+      ownerId,
+      clientId,
+      clientName: sanitizeText(clientName, 120) || 'Client',
+      senderEmail,
+      senderName,
+      senderRole,
+      message: cleaned,
+      sentAtIso: new Date().toISOString(),
+    };
+    setData((prev) => ({
+      ...prev,
+      clientMessages: [...(prev.clientMessages ?? []), rec],
+    }));
+    await persistCloud(() => createFirestoreRecord('clientMessages', rec, bumpQuota));
+    showToast(
+      senderRole === 'client'
+        ? `Message sent to ${data.profile.agencyName}.`
+        : `Sent message to ${clientName} in Client Portal.`,
+    );
+  };
+
+  const handleDeleteClientMessage = async (msgId: string) => {
+    if (!canManageTeam) return;
+    setData((prev) => ({
+      ...prev,
+      clientMessages: (prev.clientMessages ?? []).filter((m) => m.id !== msgId),
+    }));
+    await persistCloud(() => deleteFirestoreRecord('clientMessages', msgId, bumpQuota));
+    showToast('Client chat message removed.');
+  };
+
+  // One-Tap Qualified Lead -> Client + Won Deal + 3 Kickoff Deliverable Tasks
+  const handleConvertLeadToClientBundle = async (lead: LeadContact) => {
+    const bundle = buildLeadConversionBundle({
+      lead,
+      ownerId,
+      actorName: actorLabel,
+      defaultRetainer: data.profile.currency === 'INR' ? 25000 : 1500,
+    });
+    const existingClient = data.clients.find(
+      (c) => c.name.trim().toLowerCase() === lead.businessName.trim().toLowerCase(),
+    );
+    const targetClient = existingClient ?? bundle.client;
+    if (!existingClient) {
+      await handleCreateClient(targetClient);
+    }
+    await handleCreateDeal({
+      ...bundle.deal,
+      companyName: targetClient.name,
+    });
+    for (const task of bundle.tasks) {
+      await handleCreateTask({
+        ...task,
+        clientId: targetClient.id,
+        clientName: targetClient.name,
+      });
+    }
+    if (lead.status !== 'converted') {
+      await handleUpdateLeadContact(lead.id, { status: 'converted' });
+    }
+    showToast(
+      existingClient
+        ? `Linked "${lead.businessName}" to existing Client + Won Deal + 3 kickoff tasks.`
+        : `Converted "${lead.businessName}" into Client + Won Deal + 3 kickoff tasks!`,
+      'Open Projects',
+      'deliverables',
+    );
+  };
+
   // Helpdesk Tickets
   const handleAddTicket = (input: Omit<HelpdeskTicket, 'id' | 'ownerId'>) => {
     const rec: HelpdeskTicket = { ...input, id: generateSafeId('tkt'), ownerId };
@@ -4246,6 +4508,17 @@ export default function App() {
       notes: `Requested via Client Portal for deliverable "${task.title}" (${task.deliverableType}).`,
     });
     showToast(`Revision ticket ${tktNum} opened in Helpdesk.`, 'Open Helpdesk', 'helpdesk');
+  };
+
+  // Client Portal -> Inline Revision Request with feedback note updates deliverable cleanly
+  const handleRequestRevisionWithNote = async (taskId: string, note: string) => {
+    const cleaned = sanitizeText(note, 380);
+    if (!cleaned) return;
+    await handleUpdateTask(taskId, {
+      status: 'in_production',
+      revisionNote: cleaned,
+    });
+    showToast('Revision feedback sent to the creative team.');
   };
 
   // Knowledge Wiki
@@ -4434,6 +4707,39 @@ export default function App() {
     setData((prev) => ({ ...prev, mediaPlans: prev.mediaPlans.filter((m) => m.id !== id) }));
   };
 
+  // Cloud File Vault
+  const handleCreateVaultFile = async (file: VaultFile) => {
+    const record: VaultFile = { ...file, ownerId };
+    const ok = await persistCloud(() => createFirestoreRecord('vaultFiles', record, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      vaultFiles: [record, ...(prev.vaultFiles ?? [])],
+    }));
+    emitLiveChange(
+      'hr',
+      record.id,
+      record.title,
+      buildLiveChangeMessage('Added', 'Cloud Vault', record.title, `${record.category} · ${record.accessScope}`),
+    );
+  };
+
+  const handleDeleteVaultFile = async (id: string) => {
+    const existing = (data.vaultFiles ?? []).find((f) => f.id === id);
+    const ok = await persistCloud(() => deleteFirestoreRecord('vaultFiles', id, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      vaultFiles: (prev.vaultFiles ?? []).filter((f) => f.id !== id),
+    }));
+    emitLiveChange(
+      'hr',
+      id,
+      existing?.title ?? id,
+      buildLiveChangeMessage('Deleted', 'Cloud Vault', existing?.title ?? id),
+    );
+  };
+
   // Retainer Overburn -> 1-Click Change-Order Quote
   const handleCreateChangeOrderFromAlert = (alert: RetainerAlert) => {
     const totals = computeQuotationTotal(0, alert.suggestedOverageFee, 0, data.profile.defaultTaxRate);
@@ -4506,12 +4812,44 @@ export default function App() {
             targetUtilization: nextProfile.targetUtilization,
             mrrGoal,
             studioTheme: DEFAULT_STUDIO_THEME,
+            ...billingMeta,
           },
           bumpQuota,
         );
       }
     }, 'Could not save agency settings to Firebase.');
     setData((prev) => ({ ...prev, profile: nextProfile }));
+  };
+
+  const handleSaveBillingMeta = async (nextMeta: AgencyBillingMeta) => {
+    const cleaned: AgencyBillingMeta = {
+      gstin: sanitizeText(nextMeta.gstin ?? '', 40),
+      upiId: sanitizeText(nextMeta.upiId ?? '', 120),
+      bankDetails: sanitizeText(nextMeta.bankDetails ?? '', 300),
+      agencyAddress: sanitizeText(nextMeta.agencyAddress ?? '', 240),
+      agencyPhone: sanitizeText(nextMeta.agencyPhone ?? '', 40),
+    };
+    setBillingMeta(cleaned);
+    if (user && canManageTeam) {
+      await persistCloud(
+        () =>
+          saveWorkspaceSettingsInFirestore(
+            ownerId,
+            {
+              ownerId,
+              agencyName: data.profile.agencyName,
+              currency: data.profile.currency,
+              defaultTaxRate: data.profile.defaultTaxRate,
+              targetUtilization: data.profile.targetUtilization,
+              mrrGoal,
+              studioTheme: DEFAULT_STUDIO_THEME,
+              ...cleaned,
+            },
+            bumpQuota,
+          ),
+        'Could not save GST / UPI billing settings to Firebase.',
+      );
+    }
   };
 
   const handleJumpToRecord = useCallback(
@@ -4704,6 +5042,29 @@ export default function App() {
     automationConfig.backupReminderIntervalDays,
   ]);
 
+  const appNotifications = useMemo(
+    () =>
+      buildAppNotifications({
+        todayIso: formatIsoDateLocal(new Date()),
+        isClientViewer: activeRole === 'client_viewer',
+        canSeeFinance: activeRole === 'owner' || canManageTeam,
+        clientMessages: data.clientMessages ?? [],
+        tasks: data.tasks,
+        leadContacts: data.leadContacts ?? [],
+        followUpReminders: data.followUpReminders ?? [],
+        invoices: data.invoices,
+      }),
+    [
+      activeRole,
+      canManageTeam,
+      data.clientMessages,
+      data.tasks,
+      data.leadContacts,
+      data.followUpReminders,
+      data.invoices,
+    ],
+  );
+
   // Upgraded Universal Command Palette (All 14 ERP Collections + Tools with Smart Ranking)
   const appLabelsMap = useMemo(() => {
     const map = {} as Record<NavSection, string>;
@@ -4754,8 +5115,8 @@ export default function App() {
     );
   }
 
-  // Enforce Login Page Gate when neither Firebase user, server Admin session, nor unlocked Admin mode is active
-  if (!user && !adminSession && !unlockedAdminMode) {
+  // Enforce verified Firebase Login Gate (no local unlocked / non-Firebase bypass)
+  if (!user) {
     return (
       <LoginView
         invitedWorkspaceId={initialUrl.invitedWorkspaceId}
@@ -4763,8 +5124,6 @@ export default function App() {
         onEmailSignIn={handleEmailSignIn}
         onEmailRegister={handleEmailRegister}
         onPasswordReset={handlePasswordReset}
-        onAdminAuthenticated={handleAdminAuthenticated}
-        onEnterUnlockedAdmin={handleEnterUnlockedAdmin}
       />
     );
   }
@@ -4872,17 +5231,28 @@ export default function App() {
             </div>
           )}
 
+          {/* Live Alerts Bell (Client Chats, Revisions, Follow-Ups, Due Invoices) */}
+          <NotificationBell
+            items={appNotifications}
+            onNavigate={(sec, cliId) => {
+              if (sec === 'portal' && cliId) {
+                setPortalClientId(cliId);
+              }
+              navigateTo(sec);
+            }}
+          />
+
           {/* Agency Notification Center & SLA Radar */}
           <div ref={notifRef} className="relative">
             <button
               type="button"
               onClick={() => setNotifOpen((prev) => !prev)}
               aria-expanded={notifOpen}
-              aria-label="Open Agency SLA Radar & Notifications"
-              title="Agency Notification Center & SLA Radar"
+              aria-label="Open Agency SLA Radar & Alerts"
+              title="Agency SLA Radar & Urgent Alerts"
               className="relative inline-flex h-9 items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2.5 text-xs text-white hover:bg-white/20 transition"
             >
-              <Bell className="w-4 h-4" />
+              <AlertTriangle className="w-4 h-4 text-[#D7FF40]" />
               {notifications.length > 0 && (
                 <span className="rounded-md bg-[#FF5C35] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-white">
                   {notifications.length}
@@ -5275,10 +5645,8 @@ export default function App() {
                   : WORKSPACE_ROLES.find((r) => r.value === activeRole)?.label ?? activeRole}
               </strong>
               {activeRole === 'creative_media'
-                ? ' — Required Employee working fields & live Important Notes (financial margins & Admin hidden).'
-                : activeRole === 'client_viewer'
-                  ? ' — Client view: Branded Client Portal, Deliverable Approvals & Helpdesk only.'
-                  : ' — Manager view: Operations, CRM, Finance & Automations (Admin Access editing is locked to Owner only).'}
+                ? ' — Employee view: Lead Sheet, Discussions, Attendance (Time In / Out), Calendar & Important Notes.'
+                : ' — Client view: Assigned Client Portal & sections managed by Admin only.'}
             </span>
           </div>
           <button
@@ -5364,26 +5732,70 @@ export default function App() {
             </div>
           </div>
         </main>
+      ) : user && loadingCloud && !activeMembership && !isPrimaryAdminEmail && !isOwnWorkspace ? (
+        <main
+          className="flex-1 px-4 py-10 sm:py-16 max-w-2xl w-full mx-auto"
+          data-testid="cloud-loading-screen"
+        >
+          <div className="studio-card p-6 sm:p-8 bg-white space-y-4">
+            <div className="inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#EEF2FF] px-3 py-1.5 text-xs font-extrabold text-[#3730A3]">
+              <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />
+              <span>Verifying Workspace Access</span>
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#14121E]">
+                Loading your Desi Muchads HQ workspace…
+              </h1>
+              <p className="text-sm text-[#5B586B] leading-relaxed">
+                Checking team access and syncing live permissions for{' '}
+                <strong className="text-[#14121E]">{user.email}</strong>.
+              </p>
+            </div>
+          </div>
+        </main>
       ) : user && isAccessPending ? (
         <main
           className="flex-1 px-4 py-10 sm:py-16 max-w-2xl w-full mx-auto"
           data-testid="access-pending-screen"
         >
           <div className="studio-card p-6 sm:p-8 bg-white space-y-5">
-            <div className="inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#FEF3C7] px-3 py-1.5 text-xs font-extrabold text-[#92400E]">
-              <Lock className="w-4 h-4 shrink-0" />
-              <span>Access Pending — Contact Workspace Owner</span>
-            </div>
-            <div className="space-y-2">
-              <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#14121E]">
-                Your account is signed in, but not yet invited
-              </h1>
-              <p className="text-sm text-[#5B586B] leading-relaxed">
-                You are signed in as <strong className="text-[#14121E]">{user.email}</strong>. Ask the{' '}
-                <strong>Desi Muchads HQ</strong> Workspace Owner or Admin to add your exact email in{' '}
-                <em>Admin Panel → Team &amp; Role Access</em> while connected to Firebase Cloud. Once added, tap Re-check Access below.
-              </p>
-            </div>
+            {syncState === 'error' ? (
+              <>
+                <div className="inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-3 py-1.5 text-xs font-extrabold text-[#9F1239]">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>Could Not Verify Workspace Access</span>
+                </div>
+                <div className="space-y-2">
+                  <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#14121E]">
+                    Unable to reach Firebase permissions
+                  </h1>
+                  <p className="text-sm text-[#5B586B] leading-relaxed">
+                    Signed in as <strong className="text-[#14121E]">{user.email}</strong>, but
+                    Firebase returned an error while checking your team membership:{' '}
+                    <span className="text-[#9F1239] font-semibold">
+                      {authError || 'Temporary network or permission sync error.'}
+                    </span>
+                  </p>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#FEF3C7] px-3 py-1.5 text-xs font-extrabold text-[#92400E]">
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>Access Pending — Contact Workspace Owner</span>
+                </div>
+                <div className="space-y-2">
+                  <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#14121E]">
+                    Your account is signed in, but not yet invited
+                  </h1>
+                  <p className="text-sm text-[#5B586B] leading-relaxed">
+                    You are signed in as <strong className="text-[#14121E]">{user.email}</strong>. Ask the{' '}
+                    <strong>Desi Muchads HQ</strong> Workspace Owner or Admin to add your exact email in{' '}
+                    <em>Admin Panel → Team &amp; Role Access</em> while connected to Firebase Cloud. Once added, tap Re-check Access below.
+                  </p>
+                </div>
+              </>
+            )}
             <div className="flex flex-wrap items-center gap-2.5 pt-2">
               <button
                 type="button"
@@ -5391,7 +5803,7 @@ export default function App() {
                 className="studio-btn-primary px-4 py-2 text-xs"
               >
                 <RefreshCw className="w-4 h-4" />
-                Re-check Access
+                {syncState === 'error' ? 'Retry Workspace Sync' : 'Re-check Access'}
               </button>
               <button
                 type="button"
@@ -5442,13 +5854,18 @@ export default function App() {
           tasks={data.tasks}
           calendarEvents={data.calendarEvents}
           timeEntries={data.timeEntries}
+          attendanceLogs={data.attendanceLogs ?? []}
           employeeProfiles={data.employeeProfiles ?? []}
+          invoices={data.invoices}
+          recurringExpenses={data.recurringExpenses}
           onUpdateLeadStatus={(id, status) => handleUpdateLeadContact(id, { status })}
           onUpdateTaskStatus={(id, status) => handleUpdateTask(id, { status })}
           onCompleteReminder={(id) =>
             handleUpdateFollowUpReminder(id, { status: 'completed' })
           }
           onUpdateReminderVisitStatus={handleUpdateReminderVisitStatus}
+          onClockIn={handleClockIn}
+          onClockOut={handleClockOut}
           onLogCallClick={handleLogCallClick}
           syncState={syncState}
           mrrGoal={mrrGoal}
@@ -5708,6 +6125,7 @@ export default function App() {
                   onUpdateClient={handleUpdateClient}
                   onDeleteClient={handleDeleteClient}
                   onCreateDeal={handleCreateDeal}
+                  onConvertLeadToClientBundle={handleConvertLeadToClientBundle}
                   onUpdateDeal={handleUpdateDeal}
                   onDeleteDeal={handleDeleteDeal}
                   onDeleteQuotation={handleDeleteQuotation}
@@ -5750,6 +6168,7 @@ export default function App() {
                   onCreateLeadContact={handleCreateLeadContact}
                   onBulkCreateLeadContacts={handleBulkCreateLeadContacts}
                   onUpdateLeadContact={handleUpdateLeadContact}
+                  onBulkUpdateLeadContacts={handleBulkUpdateLeadContacts}
                   onDeleteLeadContact={handleDeleteLeadContact}
                   onCreateFollowUpReminder={handleCreateFollowUpReminder}
                   onUpdateFollowUpReminder={handleUpdateFollowUpReminder}
@@ -5835,6 +6254,13 @@ export default function App() {
                   onDeleteMember={handleDeleteMember}
                   hasMore={Boolean(collectionHasMore.timeEntries)}
                   onLoadMore={() => handleLoadMoreCollection('timeEntries')}
+                  attendanceLogs={data.attendanceLogs ?? []}
+                  viewerEmail={user?.email || ''}
+                  viewerName={currentOwnerDisplayName}
+                  isOwnerView={canManageTeam && activeRole === 'owner'}
+                  onClockIn={handleClockIn}
+                  onClockOut={handleClockOut}
+                  onDeleteAttendanceLog={handleDeleteAttendanceLog}
                 />
               )}
 
@@ -5866,6 +6292,9 @@ export default function App() {
                   onLoadMoreInvoices={() => handleLoadMoreCollection('invoices')}
                   hasMoreExpenses={Boolean(collectionHasMore.expenses)}
                   onLoadMoreExpenses={() => handleLoadMoreCollection('expenses')}
+                  billingMeta={billingMeta}
+                  onSaveBillingMeta={canManageTeam ? handleSaveBillingMeta : undefined}
+                  actorName={currentOwnerDisplayName}
                   onNotify={(msg) => showToast(msg)}
                 />
               )}
@@ -5900,6 +6329,10 @@ export default function App() {
                   onCreateWorkspaceRole={handleCreateWorkspaceRole}
                   onUpdateWorkspaceRole={handleUpdateWorkspaceRole}
                   onDeleteWorkspaceRole={handleDeleteWorkspaceRole}
+                  timeEntries={data.timeEntries}
+                  vaultFiles={data.vaultFiles ?? []}
+                  onCreateVaultFile={handleCreateVaultFile}
+                  onDeleteVaultFile={handleDeleteVaultFile}
                 />
               )}
 
@@ -5930,17 +6363,34 @@ export default function App() {
                 <ClientPortalView
                   agencyName={data.profile.agencyName}
                   currency={data.profile.currency}
-                  clients={data.clients}
+                  clients={
+                    activeRole === 'client_viewer' &&
+                    activeMembership &&
+                    activeMembership.assignedClientIds.length > 0
+                      ? data.clients.filter((c) =>
+                          activeMembership.assignedClientIds.includes(c.id),
+                        )
+                      : data.clients
+                  }
                   campaigns={data.campaigns}
                   tasks={data.tasks}
                   timeEntries={data.timeEntries}
                   invoices={data.invoices}
+                  vaultFiles={data.vaultFiles ?? []}
+                  clientMessages={data.clientMessages ?? []}
+                  viewerName={currentOwnerDisplayName}
+                  chatSenderRole={activeRole === 'client_viewer' ? 'client' : 'agency'}
+                  canDeleteClientMessages={canManageTeam}
+                  onSendClientMessage={handleSendClientMessage}
+                  onDeleteClientMessage={handleDeleteClientMessage}
                   initialClientId={portalClientId}
                   lockedClientView={activeRole === 'client_viewer' && Boolean(portalClientId)}
                   onApproveDeliverable={async (taskId) => {
                     await handleUpdateTask(taskId, { status: 'approved' });
                     showToast('Asset approved in Client Portal.');
                   }}
+                  calendarEvents={data.calendarEvents}
+                  onRequestRevisionWithNote={handleRequestRevisionWithNote}
                   onRequestRevision={handleRequestRevisionFromPortal}
                 />
               )}
@@ -6233,10 +6683,10 @@ export default function App() {
                 ]
               : [
                   { id: 'home' as NavSection, label: 'Apps', icon: LayoutGrid },
+                  { id: 'crm' as NavSection, label: 'Leads', icon: Briefcase },
+                  { id: 'discuss' as NavSection, label: 'Discuss', icon: MessageSquare },
+                  { id: 'time' as NavSection, label: 'Time', icon: Clock },
                   { id: 'calendar' as NavSection, label: 'Calendar', icon: CalendarDays },
-                  { id: 'crm' as NavSection, label: 'CRM', icon: Briefcase },
-                  { id: 'finance' as NavSection, label: 'Finance', icon: Receipt },
-                  { id: 'settings' as NavSection, label: 'Settings', icon: Settings },
                 ]
           ).map((item) => {
             const Icon = item.icon;
@@ -6263,6 +6713,112 @@ export default function App() {
           })}
         </div>
       </nav>
+
+      {/* Mobile Floating Quick-Add (+) Button & Action Sheet */}
+      {activeRole !== 'client_viewer' && (
+        <div className="md:hidden no-print">
+          {mobileQuickAddOpen && (
+            <>
+              <div
+                aria-hidden="true"
+                onClick={() => setMobileQuickAddOpen(false)}
+                className="fixed inset-0 z-40 bg-[#14121E]/45 backdrop-blur-[1px]"
+              />
+              <div
+                role="dialog"
+                aria-label="Mobile quick add actions"
+                className="fixed bottom-[134px] right-3 left-3 z-50 rounded-2xl border-2 border-[#14121E] bg-white p-3.5 shadow-[5px_5px_0_#14121E] space-y-2.5 max-w-sm ml-auto"
+              >
+                <div className="flex items-center justify-between border-b border-[#14121E]/15 pb-2">
+                  <span className="font-display text-xs font-extrabold uppercase tracking-wider text-[#14121E]">
+                    Quick Add Action
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMobileQuickAddOpen(false)}
+                    aria-label="Close quick add"
+                    className="rounded-md p-1 text-[#5B586B] hover:bg-[#F5F2EB]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileQuickAddOpen(false);
+                      navigateTo('time');
+                    }}
+                    className="flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3 py-2.5 text-left text-xs font-extrabold text-[#14121E]"
+                  >
+                    <Clock className="w-4 h-4 shrink-0" />
+                    Time In / Out
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileQuickAddOpen(false);
+                      openCrmTab('sheet');
+                    }}
+                    className="flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#FAF7F0] px-3 py-2.5 text-left text-xs font-extrabold text-[#14121E]"
+                  >
+                    <Briefcase className="w-4 h-4 shrink-0 text-[#0D9488]" />
+                    New Lead / Call
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileQuickAddOpen(false);
+                      openCrmTab('reminders');
+                    }}
+                    className="flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#FAF7F0] px-3 py-2.5 text-left text-xs font-extrabold text-[#14121E]"
+                  >
+                    <PhoneCall className="w-4 h-4 shrink-0 text-[#FF5C35]" />
+                    Follow-Up
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileQuickAddOpen(false);
+                      navigateTo('calendar');
+                    }}
+                    className="flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#FAF7F0] px-3 py-2.5 text-left text-xs font-extrabold text-[#14121E]"
+                  >
+                    <CalendarDays className="w-4 h-4 shrink-0 text-[#7C3AED]" />
+                    Calendar Event
+                  </button>
+                  {canManageTeam && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileQuickAddOpen(false);
+                        navigateTo('finance');
+                      }}
+                      className="col-span-2 flex items-center justify-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#14121E] px-3 py-2.5 text-xs font-extrabold text-[#D7FF40]"
+                    >
+                      <Receipt className="w-4 h-4 shrink-0" />
+                      Finance / New Invoice
+                    </button>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+          <button
+            type="button"
+            aria-label={mobileQuickAddOpen ? 'Close quick add menu' : 'Open quick add menu'}
+            aria-expanded={mobileQuickAddOpen}
+            onClick={() => setMobileQuickAddOpen((v) => !v)}
+            className={`fixed bottom-[76px] right-3.5 z-40 h-12 w-12 rounded-2xl border-2 border-[#14121E] shadow-[3px_3px_0_#14121E] flex items-center justify-center transition ${
+              mobileQuickAddOpen
+                ? 'bg-[#14121E] text-[#D7FF40]'
+                : 'bg-[#D7FF40] text-[#14121E] hover:brightness-95'
+            }`}
+          >
+            {mobileQuickAddOpen ? <X className="w-5 h-5" /> : <Plus className="w-6 h-6 stroke-[2.5]" />}
+          </button>
+        </div>
+      )}
 
       {/* Neo-Pop Toast Notification (including Live Remote Team Change Alerts) */}
       {toast && (

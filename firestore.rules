@@ -99,8 +99,26 @@ service cloud.firestore {
       return isVerified() && isValidId(ownerId) && (
         ownerId == request.auth.uid ||
         isAdmin() ||
-        hasWorkspaceRole(ownerId, ['owner', 'account_manager'])
+        hasWorkspaceRole(ownerId, ['owner'])
       );
+    }
+
+    function canAccessClientThread(ownerId, clientId) {
+      return isVerified() && isValidId(ownerId) && isValidId(clientId) && (
+        canEditOperations(ownerId) || (
+          request.auth.token.email is string &&
+          exists(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())) &&
+          get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.status in ['active', 'invited'] &&
+          get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.role == 'client_viewer' &&
+          clientId in get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.assignedClientIds
+        )
+      );
+    }
+
+    // Read-only self lookup for /admins/{uid} documents (never client-writable)
+    match /admins/{uid} {
+      allow get: if isVerified() && isValidId(uid) && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
     }
 
     function clientExistsForWorkspace(clientId, ownerId) {
@@ -176,7 +194,9 @@ service cloud.firestore {
           ]) &&
           data.keys().hasOnly([
             'ownerId', 'agencyName', 'currency', 'defaultTaxRate',
-            'targetUtilization', 'mrrGoal', 'studioTheme', 'createdAt', 'updatedAt'
+            'targetUtilization', 'mrrGoal', 'studioTheme',
+            'gstin', 'upiId', 'bankDetails', 'agencyAddress', 'agencyPhone',
+            'createdAt', 'updatedAt'
           ]) &&
           isValidId(data.ownerId) &&
           isStringBounds(data.agencyName, 1, 120) &&
@@ -185,6 +205,11 @@ service cloud.firestore {
           isNonNegNumber(data.targetUtilization) && data.targetUtilization <= 100 &&
           isNonNegNumber(data.mrrGoal) && data.mrrGoal <= 100000000 &&
           data.studioTheme in ['pop', 'acid', 'sunset'] &&
+          (!('gstin' in data) || isStringBounds(data.gstin, 0, 40)) &&
+          (!('upiId' in data) || isStringBounds(data.upiId, 0, 120)) &&
+          (!('bankDetails' in data) || isStringBounds(data.bankDetails, 0, 300)) &&
+          (!('agencyAddress' in data) || isStringBounds(data.agencyAddress, 0, 300)) &&
+          (!('agencyPhone' in data) || isStringBounds(data.agencyPhone, 0, 40)) &&
           data.createdAt is timestamp &&
           data.updatedAt is timestamp;
       }
@@ -205,7 +230,8 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'agencyName', 'currency', 'defaultTaxRate', 'targetUtilization',
-          'mrrGoal', 'studioTheme', 'updatedAt'
+          'mrrGoal', 'studioTheme', 'gstin', 'upiId', 'bankDetails',
+          'agencyAddress', 'agencyPhone', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(ownerId);
     }
@@ -237,11 +263,12 @@ service cloud.firestore {
       allow get: if isVerified() && isValidAccessId(accessId) && (
         isAdmin() ||
         (resource == null && (
-          isWorkspaceOwner('desi_muchads_hq') ||
           accessId.matches('^' + request.auth.uid + '__.*$') ||
-          (request.auth.token.email is string &&
-            accessId.split('__').size() == 2 &&
-            accessId.split('__')[1] == request.auth.token.email.lower())
+          (accessId.split('__').size() == 2 && (
+            isWorkspaceOwner(accessId.split('__')[0]) ||
+            (request.auth.token.email is string &&
+              accessId.split('__')[1] == request.auth.token.email.lower())
+          ))
         )) ||
         (resource != null && (
           existing().ownerId == request.auth.uid ||
@@ -252,8 +279,8 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isAdmin() ||
         resource.data.ownerId == request.auth.uid ||
-        (resource.data.ownerId == 'desi_muchads_hq' && isWorkspaceOwner('desi_muchads_hq')) ||
-        (request.auth.token.email is string && resource.data.memberEmail == request.auth.token.email.lower())
+        (request.auth.token.email is string && resource.data.memberEmail == request.auth.token.email.lower()) ||
+        (resource.data.ownerId == 'desi_muchads_hq' && isWorkspaceOwner('desi_muchads_hq'))
       );
       allow create: if isVerified() && isValidAccessId(accessId) &&
         isValidWorkspaceAccess(incoming()) &&
@@ -571,7 +598,8 @@ service cloud.firestore {
           data.keys().hasOnly([
             'ownerId', 'clientId', 'clientName', 'campaignId', 'title',
             'deliverableType', 'status', 'priority', 'assignee', 'dueDate',
-            'estimatedHours', 'assetUrl', 'notes', 'createdAt', 'updatedAt'
+            'estimatedHours', 'assetUrl', 'notes', 'checklistLogs', 'revisionNote',
+            'createdAt', 'updatedAt'
           ]) &&
           isValidId(data.ownerId) &&
           isValidId(data.clientId) &&
@@ -586,6 +614,8 @@ service cloud.firestore {
           isNonNegNumber(data.estimatedHours) && data.estimatedHours <= 2000 &&
           isStringBounds(data.assetUrl, 0, 300) &&
           isStringBounds(data.notes, 0, 1000) &&
+          (!('checklistLogs' in data) || isBoundedOwnerReplyList(data.checklistLogs, 25)) &&
+          (!('revisionNote' in data) || isStringBounds(data.revisionNote, 0, 400)) &&
           data.createdAt is timestamp &&
           data.updatedAt is timestamp;
       }
@@ -606,17 +636,19 @@ service cloud.firestore {
           isAdmin() || (
             canEditOperations(existing().ownerId) && (
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['checklistLogs', 'updatedAt']) ||
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'clientName', 'campaignId', 'title', 'deliverableType', 'status',
                 'priority', 'assignee', 'dueDate', 'estimatedHours', 'assetUrl',
-                'notes', 'updatedAt'
+                'notes', 'checklistLogs', 'revisionNote', 'updatedAt'
               ])
             )
           ) || (
+            canAccessClientThread(existing().ownerId, existing().clientId) &&
             hasWorkspaceRole(existing().ownerId, ['client_viewer']) &&
             existing().status == 'client_review' &&
-            incoming().status == 'approved' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            incoming().status in ['approved', 'in_production'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revisionNote', 'updatedAt'])
           )
         );
       allow delete: if isVerified() && isValidId(taskId) && canEditOperations(existing().ownerId);
@@ -782,6 +814,7 @@ service cloud.firestore {
             'ownerId', 'clientId', 'clientName', 'invoiceNumber', 'issueDate',
             'dueDate', 'status', 'retainerFee', 'projectFee', 'mediaPassThrough',
             'taxRate', 'totalAmount', 'lineSummary', 'notes',
+            'paymentLogs', 'hsnSac', 'gstMode',
             'createdAt', 'updatedAt'
           ]) &&
           isValidId(data.ownerId) &&
@@ -798,6 +831,9 @@ service cloud.firestore {
           isNonNegNumber(data.totalAmount) &&
           isBoundedStringList(data.lineSummary, 10) &&
           isStringBounds(data.notes, 0, 800) &&
+          (!('paymentLogs' in data) || isBoundedOwnerReplyList(data.paymentLogs, 20)) &&
+          (!('hsnSac' in data) || isStringBounds(data.hsnSac, 0, 20)) &&
+          (!('gstMode' in data) || data.gstMode in ['cgst_sgst', 'igst']) &&
           data.createdAt is timestamp &&
           data.updatedAt is timestamp;
       }
@@ -819,10 +855,12 @@ service cloud.firestore {
             canEditFinance(existing().ownerId) &&
             !(existing().status in ['paid', 'void']) && (
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['paymentLogs', 'status', 'updatedAt']) ||
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'clientName', 'invoiceNumber', 'issueDate', 'dueDate', 'status',
                 'retainerFee', 'projectFee', 'mediaPassThrough', 'taxRate',
-                'totalAmount', 'lineSummary', 'notes', 'updatedAt'
+                'totalAmount', 'lineSummary', 'notes', 'paymentLogs',
+                'hsnSac', 'gstMode', 'updatedAt'
               ])
             )
           )
@@ -1471,8 +1509,7 @@ service cloud.firestore {
       );
       allow list: if isVerified() && (
         isWorkspaceOwner(resource.data.ownerId) ||
-        (canReadWorkspace(resource.data.ownerId) &&
-          request.auth.token.email is string &&
+        (request.auth.token.email is string &&
           resource.data.email == request.auth.token.email.lower())
       );
       allow create: if isVerified() && isValidId(empId) &&
@@ -1782,6 +1819,193 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         isWorkspaceOwner(existing().ownerId);
       allow delete: if isVerified() && isValidId(targetId) && isWorkspaceOwner(existing().ownerId);
+    }
+
+    // 29. Cloud File Vault (Links & Compact <=600KB Files with Scope-Based Access Control)
+    match /vaultFiles/{vaultId} {
+      function isValidVaultFile(data) {
+        return data.keys().hasAll([
+            'ownerId', 'title', 'category', 'storageType', 'externalUrl',
+            'fileName', 'mimeType', 'sizeBytes', 'fileDataUrl', 'accessScope',
+            'clientId', 'clientName', 'employeeId', 'employeeEmail',
+            'uploadedBy', 'uploadedAt', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'title', 'category', 'storageType', 'externalUrl',
+            'fileName', 'mimeType', 'sizeBytes', 'fileDataUrl', 'accessScope',
+            'clientId', 'clientName', 'employeeId', 'employeeEmail',
+            'uploadedBy', 'uploadedAt', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.title, 1, 160) &&
+          data.category in [
+            'Client Contract', 'Creative Deliverable', 'Expense Receipt',
+            'Brand Guideline', 'Employee KYC', 'General'
+          ] &&
+          data.storageType in ['url', 'inline'] &&
+          isStringBounds(data.externalUrl, 0, 400) &&
+          isStringBounds(data.fileName, 0, 180) &&
+          isStringBounds(data.mimeType, 0, 120) &&
+          isNonNegNumber(data.sizeBytes) && data.sizeBytes <= 614400 &&
+          isStringBounds(data.fileDataUrl, 0, 900000) &&
+          data.accessScope in ['owner_admin', 'team', 'client_shared'] &&
+          isStringBounds(data.clientId, 0, 128) &&
+          isStringBounds(data.clientName, 0, 120) &&
+          isStringBounds(data.employeeId, 0, 128) &&
+          isStringBounds(data.employeeEmail, 0, 160) &&
+          isStringBounds(data.uploadedBy, 1, 120) &&
+          isStringBounds(data.uploadedAt, 1, 40) &&
+          isStringBounds(data.notes, 0, 600) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      function canReadVaultFile(data) {
+        return isWorkspaceOwner(data.ownerId) ||
+          (canEditOperations(data.ownerId) && (
+            data.accessScope in ['team', 'client_shared'] ||
+            (request.auth.token.email is string &&
+              data.employeeEmail == request.auth.token.email.lower())
+          )) ||
+          (canReadWorkspace(data.ownerId) && data.accessScope == 'client_shared');
+      }
+
+      allow get: if isVerified() && isValidId(vaultId) && canReadVaultFile(existing());
+      allow list: if isVerified() && canReadVaultFile(resource.data);
+      allow create: if isVerified() && isValidId(vaultId) &&
+        isValidVaultFile(incoming()) &&
+        ((incoming().accessScope == 'owner_admin' || incoming().category == 'Employee KYC')
+          ? isWorkspaceOwner(incoming().ownerId)
+          : canEditOperations(incoming().ownerId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(vaultId) && isValidVaultFile(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            ((existing().accessScope == 'owner_admin' ||
+              existing().category == 'Employee KYC' ||
+              incoming().accessScope == 'owner_admin' ||
+              incoming().category == 'Employee KYC')
+              ? isWorkspaceOwner(existing().ownerId)
+              : canEditOperations(existing().ownerId)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'category', 'storageType', 'externalUrl',
+              'fileName', 'mimeType', 'sizeBytes', 'fileDataUrl',
+              'accessScope', 'clientId', 'clientName',
+              'employeeId', 'employeeEmail', 'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(vaultId) && (
+        (existing().accessScope == 'owner_admin' || existing().category == 'Employee KYC')
+          ? isWorkspaceOwner(existing().ownerId)
+          : canEditOperations(existing().ownerId)
+      );
+    }
+
+    // 28. Attendance Logs (Employee Time In / Time Out — Self-Punch + Full Owner Visibility)
+    match /attendanceLogs/{attId} {
+      function isValidAttendanceLog(data) {
+        return data.keys().hasAll([
+            'ownerId', 'userEmail', 'userName', 'date', 'timeIn', 'timeOut',
+            'totalHours', 'status', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'userEmail', 'userName', 'date', 'timeIn', 'timeOut',
+            'totalHours', 'status', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.userEmail, 3, 160) &&
+          isStringBounds(data.userName, 1, 120) &&
+          isStringBounds(data.date, 10, 20) &&
+          isStringBounds(data.timeIn, 4, 10) &&
+          isStringBounds(data.timeOut, 0, 10) &&
+          isNonNegNumber(data.totalHours) && data.totalHours <= 24 &&
+          data.status in ['clocked_in', 'clocked_out'] &&
+          isStringBounds(data.notes, 0, 400) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      function isOwnAttendance(data) {
+        return request.auth.token.email is string &&
+          data.userEmail.lower() == request.auth.token.email.lower();
+      }
+
+      allow get: if isVerified() && isValidId(attId) && (
+        isWorkspaceOwner(existing().ownerId) ||
+        (canEditOperations(existing().ownerId) && isOwnAttendance(existing()))
+      );
+      allow list: if isVerified() && (
+        isWorkspaceOwner(resource.data.ownerId) ||
+        (canEditOperations(resource.data.ownerId) && isOwnAttendance(resource.data))
+      );
+      allow create: if isVerified() && isValidId(attId) &&
+        isValidAttendanceLog(incoming()) && (
+          isWorkspaceOwner(incoming().ownerId) ||
+          (canEditOperations(incoming().ownerId) && isOwnAttendance(incoming()))
+        ) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(attId) &&
+        isValidAttendanceLog(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isWorkspaceOwner(existing().ownerId) || (
+            canEditOperations(existing().ownerId) &&
+            isOwnAttendance(existing()) &&
+            incoming().userEmail == existing().userEmail &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'timeOut', 'totalHours', 'status', 'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(attId) && isWorkspaceOwner(existing().ownerId);
+    }
+
+    // 29. Client Messages (Dedicated Client Portal Chat Thread — Separated from Internal Discussions)
+    match /clientMessages/{msgId} {
+      function isValidClientMessage(data) {
+        return data.keys().hasAll([
+            'ownerId', 'clientId', 'clientName', 'senderEmail',
+            'senderName', 'senderRole', 'message', 'sentAtIso',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'clientId', 'clientName', 'senderEmail',
+            'senderName', 'senderRole', 'message', 'sentAtIso',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isValidId(data.clientId) &&
+          isStringBounds(data.clientName, 1, 120) &&
+          isStringBounds(data.senderEmail, 3, 160) &&
+          isStringBounds(data.senderName, 1, 120) &&
+          data.senderRole in ['agency', 'client'] &&
+          isStringBounds(data.message, 1, 1200) &&
+          isStringBounds(data.sentAtIso, 1, 40) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(msgId) &&
+        canAccessClientThread(existing().ownerId, existing().clientId);
+      allow list: if isVerified() &&
+        canAccessClientThread(resource.data.ownerId, resource.data.clientId);
+      allow create: if isVerified() && isValidId(msgId) &&
+        isValidClientMessage(incoming()) &&
+        canAccessClientThread(incoming().ownerId, incoming().clientId) &&
+        request.auth.token.email is string &&
+        incoming().senderEmail.lower() == request.auth.token.email.lower() &&
+        ((canEditOperations(incoming().ownerId) && incoming().senderRole == 'agency') ||
+         (!canEditOperations(incoming().ownerId) && incoming().senderRole == 'client')) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(msgId) && isWorkspaceOwner(existing().ownerId);
     }
   }
 }

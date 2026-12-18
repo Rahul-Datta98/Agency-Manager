@@ -15,11 +15,38 @@ async function startServer() {
   const app = createApiApp();
 
   if (!IS_PROD) {
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ...(disableHmr ? { hmr: false, ws: false } : {}),
+      },
       appType: 'spa',
     });
+    if (disableHmr) {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (!transformed?.code) {
+            next();
+            return;
+          }
+          const patched = transformed.code
+            .replace(
+              /await wsTransport\.connect\(handlers\);?/,
+              '/* HMR disabled (DISABLE_HMR=true) */',
+            )
+            .replace(/await wsTransport\.disconnect\(\);?/, '/* HMR disabled */')
+            .replace(/wsTransport\.send\(data\);?/, '/* HMR disabled */');
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.send(patched);
+        } catch (err) {
+          next(err);
+        }
+      });
+    }
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');

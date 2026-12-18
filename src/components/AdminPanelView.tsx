@@ -18,6 +18,7 @@ import {
   MessageCircle,
   RefreshCw,
   Search,
+  Send,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -75,10 +76,12 @@ import type {
   StuckDeliverableAlert,
 } from '../utils/automationEngine';
 import { DESI_MUCHADS_LOGO, type AdminSessionInfo } from './LoginView';
-import { AdminPasswordGate } from './AdminPasswordGate';
+// Admin Panel is strictly locked to verified Firebase Admin/Owner logins
 import { EmployeeDatabasePanel } from './EmployeeDatabasePanel';
 import { FollowUpRemindersPanel } from './FollowUpRemindersPanel';
 import { AutomationsCenterPanel } from './AutomationsCenterPanel';
+import { Modal } from './Modal';
+import { getClientAuthHeaders, reportApiDiagnosticError } from '../lib/apiClient';
 
 interface SecurityAuditResponse {
   adminUsername: string;
@@ -257,9 +260,9 @@ export function AdminPanelView({
   }, [initialTab]);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState<WorkspaceRoleType>('account_manager');
+  const [role, setRole] = useState<WorkspaceRoleType>('creative_media');
   const [selectedSections, setSelectedSections] = useState<NavSection[]>(() =>
-    getDefaultSectionsForRole('account_manager'),
+    getDefaultSectionsForRole('creative_media'),
   );
   const [selectedClientIds, setSelectedClientIds] = useState<string[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
@@ -270,6 +273,17 @@ export function AdminPanelView({
   const [memberSearch, setMemberSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'invited' | 'revoked'>('all');
   const [refreshingSync, setRefreshingSync] = useState(false);
+  const [autoSendInvite, setAutoSendInvite] = useState(true);
+  const [inviteProviderReady, setInviteProviderReady] = useState<boolean | null>(null);
+  const [sendingInviteEmailId, setSendingInviteEmailId] = useState<string | null>(null);
+  const [inviteDraftModal, setInviteDraftModal] = useState<{
+    recipientEmail: string;
+    subject: string;
+    body: string;
+    workspaceUrl: string;
+    detail: string;
+  } | null>(null);
+  const [copiedDraftBody, setCopiedDraftBody] = useState(false);
 
   const adminAlertSummary = useMemo(() => {
     const now = new Date();
@@ -381,6 +395,91 @@ export function AdminPanelView({
     );
   };
 
+  useEffect(() => {
+    if (!canEditAccess || (!isFirebaseAuthenticated && !adminSession?.token)) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const headers = await getClientAuthHeaders();
+        const resp = await fetch('/api/team/invite-status', { headers });
+        if (!resp.ok || cancelled) return;
+        const payload = (await resp.json().catch(() => ({}))) as { anyConfigured?: boolean };
+        if (!cancelled && typeof payload.anyConfigured === 'boolean') {
+          setInviteProviderReady(payload.anyConfigured);
+        }
+      } catch {
+        // non-fatal status check
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [canEditAccess, isFirebaseAuthenticated, adminSession?.token]);
+
+  const dispatchInviteEmail = async (params: {
+    trackingId: string;
+    name: string;
+    email: string;
+    memberRole: WorkspaceRoleType;
+  }) => {
+    setSendingInviteEmailId(params.trackingId);
+    try {
+      const headers = await getClientAuthHeaders();
+      const mappedRole =
+        params.memberRole === 'owner'
+          ? 'owner'
+          : params.memberRole === 'account_manager'
+            ? 'manager'
+            : 'member';
+      const resp = await fetch('/api/team/send-invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          email: params.email,
+          name: params.name,
+          role: mappedRole,
+          agencyName,
+          workspaceOwnerId: ownerId,
+          appUrl: typeof window !== 'undefined' ? window.location.origin : '',
+          inviterName: currentUserName || firebaseEmail || 'Workspace Owner',
+        }),
+      });
+      const payload = (await resp.json().catch(() => ({}))) as {
+        sent?: boolean;
+        providerConfigured?: boolean;
+        detail?: string;
+        error?: string;
+        fallbackSubject?: string;
+        fallbackBody?: string;
+        workspaceUrl?: string;
+      };
+      if (!resp.ok) {
+        const errMsg = payload.error || `Invite email dispatch failed (HTTP ${resp.status}).`;
+        reportApiDiagnosticError('/api/team/send-invite', resp.status, errMsg);
+        onNotify?.(errMsg);
+        return;
+      }
+      if (payload.sent) {
+        onNotify?.(payload.detail || `Automated invite email sent to ${params.email}.`);
+      } else {
+        setCopiedDraftBody(false);
+        setInviteDraftModal({
+          recipientEmail: params.email,
+          subject: payload.fallbackSubject || `You're invited to ${agencyName} ERP`,
+          body: payload.fallbackBody || '',
+          workspaceUrl: payload.workspaceUrl || inviteUrl,
+          detail:
+            payload.detail ||
+            'Automated server email is not configured yet. Copy or open this draft in Gmail.',
+        });
+      }
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Unable to reach /api/team/send-invite.');
+    } finally {
+      setSendingInviteEmailId((prev) => (prev === params.trackingId ? null : prev));
+    }
+  };
+
   const handleGrantUser = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -406,8 +505,9 @@ export function AdminPanelView({
       return;
     }
 
+    const newId = generateSafeId('rol');
     onCreateRole({
-      id: generateSafeId('rol'),
+      id: newId,
       ownerId,
       name: cleanName.slice(0, 120),
       email: cleanEmail.slice(0, 160),
@@ -417,10 +517,19 @@ export function AdminPanelView({
       status: 'active',
     });
 
+    if (autoSendInvite && (isFirebaseAuthenticated || adminSession?.token)) {
+      void dispatchInviteEmail({
+        trackingId: newId,
+        name: cleanName.slice(0, 120),
+        email: cleanEmail.slice(0, 160),
+        memberRole: role,
+      });
+    }
+
     setName('');
     setEmail('');
-    setRole('account_manager');
-    setSelectedSections(getDefaultSectionsForRole('account_manager'));
+    setRole('creative_media');
+    setSelectedSections(getDefaultSectionsForRole('creative_media'));
     setSelectedClientIds([]);
   };
 
@@ -576,18 +685,29 @@ export function AdminPanelView({
               ? 'Offline Cache Mode'
               : 'Sync Attention Needed';
 
-  if (!adminSession?.token) {
+  if (!isFirebaseAuthenticated || !canEditAccess) {
     return (
-      <AdminPasswordGate
-        agencyName={agencyName}
-        isFirebaseOwnerVerified={Boolean(isFirebaseAuthenticated && canEditAccess)}
-        firebaseEmail={firebaseEmail}
-        onUnlocked={(session) => {
-          onAdminUnlocked(session);
-          onNotify?.('Admin Panel unlocked.');
-        }}
-        onReturnHome={onReturnHome}
-      />
+      <div className="max-w-xl mx-auto my-8 studio-card p-6 sm:p-8 bg-white space-y-4 text-center">
+        <div className="mx-auto h-12 w-12 rounded-2xl border-2 border-[#14121E] bg-[#FFE4E6] text-[#9F1239] flex items-center justify-center">
+          <Lock className="w-5 h-5" />
+        </div>
+        <h1 className="font-display text-2xl font-extrabold text-[#14121E]">
+          Verified Firebase Admin Login Required
+        </h1>
+        <p className="text-sm text-[#5B586B] leading-relaxed">
+          The Admin Panel is separated from workspace profiles and is strictly accessible only to verified Firebase Admin or Owner accounts.
+          {firebaseEmail ? ` Signed in as ${firebaseEmail}.` : ''}
+        </p>
+        <div className="flex justify-center pt-1">
+          <button
+            type="button"
+            onClick={onReturnHome}
+            className="studio-btn-primary px-5 py-2.5 text-xs"
+          >
+            Return to Home
+          </button>
+        </div>
+      </div>
     );
   }
 
@@ -613,11 +733,7 @@ export function AdminPanelView({
                 User Access, Live Sync &amp; Security Control
               </h1>
               <p className="text-xs text-white/75 mt-0.5">
-                {adminSession
-                  ? `Authenticated as ${adminSession.username} · Session active until ${new Date(adminSession.expiresAt).toLocaleTimeString()}`
-                  : isFirebaseAuthenticated
-                    ? `Firebase Workspace Owner (${firebaseEmail}) · Real-time RBAC sync enabled`
-                    : 'Unlocked local admin workspace · Connect Firebase to sync team permissions live across all devices'}
+                {`Verified Firebase Admin/Owner (${firebaseEmail || 'Owner'}) · Live RBAC sync enabled`}
               </p>
             </div>
           </div>
@@ -1130,8 +1246,24 @@ export function AdminPanelView({
             </div>
           )}
 
-          <div className="flex justify-end">
-            <button type="submit" className="studio-btn-primary px-5 py-2.5 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-[#14121E] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoSendInvite}
+                onChange={(e) => setAutoSendInvite(e.target.checked)}
+                className="h-4 w-4 rounded border-2 border-[#14121E] accent-[#6D28D9]"
+              />
+              <span>
+                Auto-send invite email on grant
+                {inviteProviderReady === true
+                  ? ' (Server Email Ready)'
+                  : inviteProviderReady === false
+                    ? ' (Draft fallback if Resend/Webhook unset)'
+                    : ''}
+              </span>
+            </label>
+            <button type="submit" className="studio-btn-primary px-5 py-2.5 text-xs shrink-0">
               <UserPlus className="w-4 h-4" />
               Grant Live Access
             </button>
@@ -1189,8 +1321,12 @@ export function AdminPanelView({
                   : getDefaultSectionsForRole(member.role);
               const isExpanded = expandedUserId === member.id;
               const isConfirmingDelete = confirmDeleteId === member.id;
+              const isLegacyManager = member.role === 'account_manager';
+              const displayRoleValue: WorkspaceRoleType = isLegacyManager
+                ? 'creative_media'
+                : member.role;
               const roleLabel =
-                WORKSPACE_ROLES.find((r) => r.value === member.role)?.label ?? member.role;
+                WORKSPACE_ROLES.find((r) => r.value === displayRoleValue)?.label ?? 'Employee';
               const inviteMsg = buildTeamInviteMessage({
                 memberName: member.name,
                 memberEmail: member.email,
@@ -1231,6 +1367,11 @@ export function AdminPanelView({
                         <span className="text-[11px] font-bold text-[#6D28D9]">
                           {memberSections.length} sections
                         </span>
+                        {isLegacyManager && (
+                          <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded border border-[#14121E]/40 bg-[#EEF2FF] text-[#4338CA]">
+                            Legacy → Employee
+                          </span>
+                        )}
                         {member.assignedClientIds.length > 0 && (
                           <span className="text-[11px] font-bold text-[#0F766E]">
                             · {member.assignedClientIds.length} brand
@@ -1261,7 +1402,7 @@ export function AdminPanelView({
                       {canEditAccess ? (
                         <select
                           aria-label={`Role for ${member.name}`}
-                          value={member.role}
+                          value={displayRoleValue}
                           onChange={(e) => {
                             const nextRole = e.target.value as WorkspaceRoleType;
                             onUpdateRole(member.id, {
@@ -1315,8 +1456,28 @@ export function AdminPanelView({
                         className="studio-btn-outline px-2.5 py-1.5 text-xs"
                       >
                         <Mail className="w-3.5 h-3.5" />
-                        Email
+                        Gmail
                       </a>
+
+                      {canEditAccess && (
+                        <button
+                          type="button"
+                          disabled={sendingInviteEmailId === member.id}
+                          onClick={() =>
+                            void dispatchInviteEmail({
+                              trackingId: member.id,
+                              name: member.name,
+                              email: member.email,
+                              memberRole: member.role,
+                            })
+                          }
+                          title="Send workspace invite email via server provider (or open copyable fallback draft)"
+                          className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-2.5 py-1.5 text-xs font-extrabold text-[#14121E] hover:brightness-95 transition disabled:opacity-60"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          {sendingInviteEmailId === member.id ? 'Sending...' : 'Send Invite Email'}
+                        </button>
+                      )}
 
                       {canEditAccess && (
                         <button
@@ -1567,144 +1728,19 @@ export function AdminPanelView({
           </div>
         </div>
 
-        {/* Change Admin Panel Password Card (Owner Only) */}
+        {/* Firebase-Only Admin Authentication Policy Card */}
         {canEditAccess && (
-          <div className="rounded-2xl border-2 border-[#14121E] bg-[#F5F2EB] p-4 sm:p-5 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#6D28D9]">
-                  <KeyRound className="w-3.5 h-3.5" />
-                  Admin Panel Password Management
-                </div>
-                <h3 className="font-display text-base font-extrabold text-[#14121E]">
-                  Change Admin Panel Password
-                </h3>
-              </div>
-              {!auditData?.configuredViaEnv && (
-                <button
-                  type="button"
-                  onClick={() => setShowChangePasswords((prev) => !prev)}
-                  className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
-                >
-                  {showChangePasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  {showChangePasswords ? 'Hide Passwords' : 'Show Passwords'}
-                </button>
-              )}
+          <div className="rounded-2xl border-2 border-[#14121E] bg-[#F5F2EB] p-4 sm:p-5 space-y-2">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#0F766E]">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Firebase-Only Admin Authentication
             </div>
-
-            {isFirebaseOwnerMode ? (
-              <div className="rounded-xl border-2 border-[#14121E] bg-white px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#5B586B]">
-                <div>
-                  Unlocked via verified Firebase Owner ({firebaseEmail || adminSession.username}).
-                  To inspect server authentication logs or rotate the Admin Panel password, lock
-                  and sign in with the Admin ID &amp; password.
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleLockPanelClick()}
-                  className="studio-btn-outline px-3 py-1.5 text-xs shrink-0"
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  Use Admin Password
-                </button>
-              </div>
-            ) : auditData?.configuredViaEnv ? (
-              <div className="rounded-xl border-2 border-[#14121E] bg-white px-3.5 py-3 text-xs text-[#5B586B]">
-                The Admin Panel password is controlled by the server{' '}
-                <code className="font-mono font-bold text-[#14121E]">ADMIN_PASSWORD</code> secret.
-                To set or change it, open <strong>Settings → Secrets</strong>, update{' '}
-                <code className="font-mono font-bold text-[#14121E]">ADMIN_PASSWORD</code>, and
-                refresh the app.
-              </div>
-            ) : (
-              <form onSubmit={handleChangeAdminPassword} className="space-y-3">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div>
-                    <label
-                      htmlFor="admin-current-password"
-                      className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-1"
-                    >
-                      Current Password
-                    </label>
-                    <input
-                      id="admin-current-password"
-                      type={showChangePasswords ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      value={currentAdminPassword}
-                      onChange={(e) => setCurrentAdminPassword(e.target.value)}
-                      placeholder="Current Admin password"
-                      className="w-full rounded-xl border-2 border-[#14121E] bg-white px-3 py-2 text-xs font-bold text-[#14121E]"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="admin-new-password"
-                      className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-1"
-                    >
-                      New Password (min 8 chars)
-                    </label>
-                    <input
-                      id="admin-new-password"
-                      type={showChangePasswords ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      value={newAdminPassword}
-                      onChange={(e) => setNewAdminPassword(e.target.value)}
-                      placeholder="New strong password"
-                      className="w-full rounded-xl border-2 border-[#14121E] bg-white px-3 py-2 text-xs font-bold text-[#14121E]"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="admin-confirm-new-password"
-                      className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-1"
-                    >
-                      Confirm New Password
-                    </label>
-                    <input
-                      id="admin-confirm-new-password"
-                      type={showChangePasswords ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      value={confirmNewAdminPassword}
-                      onChange={(e) => setConfirmNewAdminPassword(e.target.value)}
-                      placeholder="Re-enter new password"
-                      className="w-full rounded-xl border-2 border-[#14121E] bg-white px-3 py-2 text-xs font-bold text-[#14121E]"
-                      required
-                    />
-                  </div>
-                </div>
-
-                {changePasswordError && (
-                  <div
-                    role="alert"
-                    className="rounded-xl border-2 border-[#E11D48] bg-[#FFE4E6] px-3 py-2 text-xs font-bold text-[#9F1239]"
-                  >
-                    {changePasswordError}
-                  </div>
-                )}
-
-                {changePasswordSuccess && (
-                  <div className="rounded-xl border-2 border-[#0F766E] bg-[#CCFBF1] px-3 py-2 text-xs font-bold text-[#0F766E]">
-                    {changePasswordSuccess}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-[#5B586B]">
-                    Updating the password automatically invalidates older Admin Panel sessions.
-                  </span>
-                  <button
-                    type="submit"
-                    disabled={changingPassword}
-                    className="studio-btn-primary px-4 py-2 text-xs disabled:opacity-60"
-                  >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    {changingPassword ? 'Updating...' : 'Update Admin Password'}
-                  </button>
-                </div>
-              </form>
-            )}
+            <h3 className="font-display text-base font-extrabold text-[#14121E]">
+              Separate Admin Panel Locked to Verified Firebase Logins
+            </h3>
+            <p className="text-xs text-[#5B586B] leading-relaxed">
+              Legacy shared Admin password logins and local unlocked bypasses have been removed. Access to this Admin Panel is strictly enforced by your verified Firebase account (<strong className="text-[#14121E]">{firebaseEmail || 'Owner'}</strong>) and Firestore RBAC security rules. To rotate your login password, update your Google or Firebase email account password.
+            </p>
           </div>
         )}
 
@@ -1744,6 +1780,71 @@ export function AdminPanelView({
       </div>
       </div>
       )}
+
+      {/* Honest Server Email Fallback Draft Modal */}
+      <Modal
+        open={Boolean(inviteDraftModal)}
+        title={`Invite Email Draft for ${inviteDraftModal?.recipientEmail ?? ''}`}
+        subtitle={inviteDraftModal?.detail}
+        onClose={() => setInviteDraftModal(null)}
+      >
+        {inviteDraftModal && (
+          <div className="space-y-4">
+            <div className="rounded-xl border-2 border-[#14121E] bg-[#FEF3C7] p-3 text-xs font-bold text-[#92400E]">
+              Server automated delivery needs <code className="font-mono">RESEND_API_KEY</code> +{' '}
+              <code className="font-mono">INVITE_FROM_EMAIL</code> (or{' '}
+              <code className="font-mono">TEAM_INVITE_WEBHOOK_URL</code>) configured on the backend. Use this ready draft immediately:
+            </div>
+            <div>
+              <div className="text-[11px] font-extrabold uppercase text-[#5B586B] mb-1">Subject</div>
+              <div className="studio-input text-xs font-bold bg-[#F5F2EB]">
+                {inviteDraftModal.subject}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-extrabold uppercase text-[#5B586B] mb-1">Message Body</div>
+              <textarea
+                readOnly
+                rows={7}
+                value={inviteDraftModal.body}
+                className="studio-input text-xs font-mono leading-relaxed"
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(
+                      `Subject: ${inviteDraftModal.subject}\n\n${inviteDraftModal.body}`,
+                    );
+                  } catch {
+                    // ignore clipboard fallback
+                  }
+                  setCopiedDraftBody(true);
+                }}
+                className="studio-btn-outline px-3.5 py-2 text-xs"
+              >
+                {copiedDraftBody ? <Check className="w-3.5 h-3.5 text-[#0F766E]" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedDraftBody ? 'Copied Draft' : 'Copy Email Draft'}
+              </button>
+              <a
+                href={buildGmailComposeUrl(
+                  inviteDraftModal.recipientEmail,
+                  inviteDraftModal.subject,
+                  inviteDraftModal.body,
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="studio-btn-primary px-4 py-2 text-xs"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                Open in Gmail
+              </a>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

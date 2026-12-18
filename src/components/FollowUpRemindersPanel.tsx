@@ -16,6 +16,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Trophy,
   X,
 } from 'lucide-react';
 import type {
@@ -43,6 +44,13 @@ import {
   type AutomationConfig,
 } from '../utils/automationEngine';
 import { buildSafeTelHref } from '../utils/leadSheetUtils';
+import {
+  buildDailySalesTargetsSummary,
+  buildTemplatedWhatsAppUrl,
+  computeNextCallSchedule,
+  WHATSAPP_FOLLOW_UP_TEMPLATES,
+  type WhatsAppTemplateId,
+} from '../utils/salesWorkflowUtils';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { Modal } from './Modal';
 
@@ -131,6 +139,38 @@ export function FollowUpRemindersPanel({
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<FollowUpReminder | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [waTemplate, setWaTemplate] = useState<WhatsAppTemplateId>('post_call_recap');
+  const [showLeaderboard, setShowLeaderboard] = useState(adminMode);
+  const [dailyTargets, setDailyTargets] = useState<{ callTarget: number; visitTarget: number }>(() => {
+    try {
+      const saved = window.localStorage.getItem('desimuchads_daily_sales_targets_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as { callTarget?: number; visitTarget?: number };
+        return {
+          callTarget: Math.max(1, Math.min(200, Number(parsed.callTarget) || 20)),
+          visitTarget: Math.max(1, Math.min(50, Number(parsed.visitTarget) || 3)),
+        };
+      }
+    } catch {
+      // ignore storage read error
+    }
+    return { callTarget: 20, visitTarget: 3 };
+  });
+
+  const updateDailyTargets = (patch: Partial<{ callTarget: number; visitTarget: number }>) => {
+    setDailyTargets((prev) => {
+      const next = {
+        callTarget: Math.max(1, Math.min(200, Number(patch.callTarget ?? prev.callTarget) || 20)),
+        visitTarget: Math.max(1, Math.min(50, Number(patch.visitTarget ?? prev.visitTarget) || 3)),
+      };
+      try {
+        window.localStorage.setItem('desimuchads_daily_sales_targets_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage write error
+      }
+      return next;
+    });
+  };
 
   // Inline Due Date & Time Editor state (per reminder card)
   const [editingDueId, setEditingDueId] = useState<string | null>(null);
@@ -201,6 +241,18 @@ export function FollowUpRemindersPanel({
     }
     return map;
   }, [reminders, todayIso, nowTime, automationConfig]);
+
+  const targetLeaderboard = useMemo(
+    () =>
+      buildDailySalesTargetsSummary({
+        reminders,
+        leadContacts,
+        todayIso,
+        callTarget: dailyTargets.callTarget,
+        visitTarget: dailyTargets.visitTarget,
+      }),
+    [reminders, leadContacts, todayIso, dailyTargets],
+  );
 
   const emailByReminderKey = useMemo(() => {
     const leadEmailById = new Map<string, string>();
@@ -419,6 +471,19 @@ export function FollowUpRemindersPanel({
     onNotify?.(`${labelMap[nextStatus]} for ${rem.businessName}.`);
   };
 
+  const handleScheduleNextCallDays = async (rem: FollowUpReminder, daysAhead: number) => {
+    const next = computeNextCallSchedule(daysAhead, rem.followUpTime || '11:00');
+    await onUpdateReminder(rem.id, {
+      followUpDate: next.followUpDate,
+      followUpTime: next.followUpTime,
+      status: 'upcoming',
+    });
+    if (editingDueId === rem.id) setEditingDueId(null);
+    onNotify?.(
+      `Next call for ${rem.businessName} auto-scheduled in +${daysAhead}d (${next.followUpDate} at ${formatDisplayTime12h(next.followUpTime)}).`,
+    );
+  };
+
   return (
     <div className="space-y-5">
       {/* Header Banner */}
@@ -498,6 +563,115 @@ export function FollowUpRemindersPanel({
         </div>
       </div>
 
+      {/* Daily Call & Visit Targets + Owner Leaderboard */}
+      <div className="studio-card-sm overflow-hidden bg-white">
+        <div className="px-4 py-2.5 bg-[#FAF7F0] border-b border-[#14121E]/15 flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setShowLeaderboard((v) => !v)}
+            className="inline-flex items-center gap-2 text-xs font-extrabold text-[#14121E]"
+          >
+            <Trophy className="w-4 h-4 text-[#7C3AED]" />
+            <span>
+              Daily Call &amp; Visit Targets ({dailyTargets.callTarget} calls / {dailyTargets.visitTarget} visits)
+            </span>
+            <span className="rounded bg-[#EDE9FE] px-1.5 py-0.5 text-[10px] font-bold text-[#6D28D9]">
+              {showLeaderboard ? 'Hide' : `Leaderboard (${targetLeaderboard.length})`}
+            </span>
+          </button>
+
+          {adminMode && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[#5B586B]">
+              <label className="inline-flex items-center gap-1">
+                Calls/day
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={dailyTargets.callTarget}
+                  onChange={(e) => updateDailyTargets({ callTarget: Number(e.target.value) })}
+                  className="w-14 rounded-lg border border-[#14121E]/40 bg-white px-2 py-0.5 font-mono text-xs font-bold text-[#14121E]"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1">
+                Visits/day
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={dailyTargets.visitTarget}
+                  onChange={(e) => updateDailyTargets({ visitTarget: Number(e.target.value) })}
+                  className="w-12 rounded-lg border border-[#14121E]/40 bg-white px-2 py-0.5 font-mono text-xs font-bold text-[#14121E]"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {showLeaderboard && (
+          <div className="p-3.5">
+            {targetLeaderboard.length === 0 ? (
+              <p className="text-xs text-[#5B586B]">
+                No daily call or visit activity logged yet today.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {targetLeaderboard.slice(0, 6).map((row, idx) => (
+                  <div
+                    key={row.repName}
+                    className="rounded-xl border-2 border-[#14121E]/20 bg-[#FFFDF7] p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="inline-flex h-5 w-5 items-center justify-center rounded border border-[#14121E] bg-[#D7FF40] font-mono text-[10px] font-extrabold text-[#14121E] shrink-0">
+                          {idx + 1}
+                        </span>
+                        <span className="text-xs font-extrabold text-[#14121E] truncate">
+                          {row.repName}
+                        </span>
+                      </div>
+                      <span className="font-mono text-[11px] font-bold text-[#6D28D9]">
+                        {row.overallScore} pts
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 text-[10px] font-bold text-[#5B586B]">
+                      <div>
+                        <div className="flex justify-between">
+                          <span>Calls Done Today</span>
+                          <span className="font-mono text-[#14121E]">
+                            {row.callsToday}/{row.callTarget} ({row.callPct}%)
+                          </span>
+                        </div>
+                        <div className="mt-0.5 h-1.5 w-full rounded-full bg-[#14121E]/10 overflow-hidden">
+                          <div
+                            className="h-full bg-[#7C3AED]"
+                            style={{ width: `${row.callPct}%` }}
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <div className="flex justify-between">
+                          <span>Visits Completed ({row.visitsActive} active)</span>
+                          <span className="font-mono text-[#14121E]">
+                            {row.visitsCompleted}/{row.visitTarget} ({row.visitPct}%)
+                          </span>
+                        </div>
+                        <div className="mt-0.5 h-1.5 w-full rounded-full bg-[#14121E]/10 overflow-hidden">
+                          <div
+                            className="h-full bg-[#0D9488]"
+                            style={{ width: `${row.visitPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Filters & Search */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -563,6 +737,25 @@ export function FollowUpRemindersPanel({
             {vf.label}
           </button>
         ))}
+
+        <div className="w-full sm:w-auto sm:ml-auto flex items-center gap-1.5 pt-1 sm:pt-0">
+          <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-[#0F766E]">
+            <MessageCircle className="w-3 h-3" />
+            WA Template:
+          </span>
+          <select
+            aria-label="Select WhatsApp follow-up template"
+            value={waTemplate}
+            onChange={(e) => setWaTemplate(e.target.value as WhatsAppTemplateId)}
+            className="rounded-lg border border-[#14121E]/40 bg-white px-2 py-1 text-[11px] font-extrabold text-[#14121E]"
+          >
+            {WHATSAPP_FOLLOW_UP_TEMPLATES.map((tpl) => (
+              <option key={tpl.id} value={tpl.id}>
+                {tpl.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* Category 2: Post-Call Quick Log Prompt */}
@@ -640,7 +833,14 @@ export function FollowUpRemindersPanel({
             const escalatedMinutes = escalatedById.get(rem.id);
             const showTemplates = automationConfig?.whatsappEmailTemplatesEnabled !== false;
             const waTemplateUrl = showTemplates
-              ? buildReminderWhatsAppUrl(rem, agencyName)
+              ? (buildTemplatedWhatsAppUrl(rem.phone, waTemplate, {
+                  contactName: rem.contactName,
+                  businessName: rem.businessName,
+                  agencyName,
+                  senderName: currentUserName || 'Team',
+                  nextDate: rem.followUpDate,
+                  nextTime: rem.followUpTime ? formatDisplayTime12h(rem.followUpTime) : undefined,
+                }) ?? buildReminderWhatsAppUrl(rem, agencyName))
               : null;
             const contactEmail =
               (rem.leadId && emailByReminderKey.leadEmailById.get(rem.leadId)) ||
@@ -994,13 +1194,17 @@ export function FollowUpRemindersPanel({
                         >
                           +1h
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleSnooze(rem, 'tomorrow_11am')}
-                          className="rounded-lg border border-[#14121E]/40 bg-white px-2 py-1 text-[11px] font-bold text-[#14121E] hover:bg-[#F5F2EB]"
-                        >
-                          Tomorrow 11:00
-                        </button>
+                        {([1, 3, 7] as const).map((days) => (
+                          <button
+                            key={days}
+                            type="button"
+                            title={`Auto-schedule next call in +${days} day${days === 1 ? '' : 's'}`}
+                            onClick={() => void handleScheduleNextCallDays(rem, days)}
+                            className="rounded-lg border border-[#14121E]/40 bg-[#FAF7F0] px-2 py-1 text-[11px] font-bold text-[#14121E] hover:bg-[#D7FF40]"
+                          >
+                            +{days}d
+                          </button>
+                        ))}
                       </>
                     )}
                   </div>

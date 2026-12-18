@@ -30,8 +30,11 @@ import {
   WifiOff,
 } from 'lucide-react';
 import type {
+  CalendarEvent,
   Campaign,
   Client,
+  ClientMessage,
+  ClientMessageSenderRole,
   CurrencyCode,
   Deal,
   DeliverableTask,
@@ -42,6 +45,7 @@ import type {
   QuotaCounters,
   TimeEntry,
   UserProfile,
+  VaultFile,
   WorkspaceRole,
   WorkspaceRoleType,
 } from '../types/erp';
@@ -56,6 +60,7 @@ import {
   isSafeHttpUrl,
   toCsv,
 } from '../utils/erpCalculations';
+import { formatVaultFileSize } from '../utils/vaultFiles';
 import {
   buildTeamInviteMessage,
   buildWhatsAppInviteUrl,
@@ -66,6 +71,7 @@ import { formatRelativeActivityTime } from '../utils/liveActivity';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SystemHealthDiagnosticsCard } from './SystemHealthDiagnosticsCard';
 import { parseWorkspaceBackupJson, type ParsedBackupSummary } from '../utils/backupRestore';
+import { ClientChatPanel } from './ClientChatPanel';
 import {
   buildWorkspaceSwitcherOptions,
   normalizeAgencyBrandName,
@@ -79,10 +85,19 @@ interface ClientPortalViewProps {
   tasks: DeliverableTask[];
   timeEntries: TimeEntry[];
   invoices: Invoice[];
+  calendarEvents?: CalendarEvent[];
+  vaultFiles?: VaultFile[];
+  clientMessages?: ClientMessage[];
+  viewerName?: string;
+  chatSenderRole?: ClientMessageSenderRole;
+  canDeleteClientMessages?: boolean;
+  onSendClientMessage?: (clientId: string, clientName: string, message: string) => Promise<void>;
+  onDeleteClientMessage?: (msgId: string) => Promise<void>;
   initialClientId?: string | null;
   lockedClientView?: boolean;
   onApproveDeliverable: (taskId: string) => Promise<void>;
   onRequestRevision?: (client: Client, task: DeliverableTask) => void;
+  onRequestRevisionWithNote?: (taskId: string, note: string) => Promise<void>;
 }
 
 export function ClientPortalView({
@@ -93,10 +108,19 @@ export function ClientPortalView({
   tasks,
   timeEntries,
   invoices,
+  calendarEvents = [],
+  vaultFiles = [],
+  clientMessages = [],
+  viewerName = 'Agency Team',
+  chatSenderRole,
+  canDeleteClientMessages = false,
+  onSendClientMessage,
+  onDeleteClientMessage,
   initialClientId,
   lockedClientView = false,
   onApproveDeliverable,
   onRequestRevision,
+  onRequestRevisionWithNote,
 }: ClientPortalViewProps) {
   const [selectedClientId, setSelectedClientId] = useState(
     initialClientId && clients.some((c) => c.id === initialClientId)
@@ -105,6 +129,9 @@ export function ClientPortalView({
   );
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [revisionTaskId, setRevisionTaskId] = useState<string | null>(null);
+  const [revisionDraft, setRevisionDraft] = useState('');
+  const [sendingRevision, setSendingRevision] = useState(false);
 
   useEffect(() => {
     if (initialClientId && clients.some((c) => c.id === initialClientId)) {
@@ -125,6 +152,31 @@ export function ClientPortalView({
   const clientInvoices = useMemo(
     () => (client ? invoices.filter((i) => i.clientId === client.id) : []),
     [invoices, client],
+  );
+  const clientVaultDocs = useMemo(
+    () =>
+      client
+        ? vaultFiles.filter(
+            (f) => f.accessScope === 'client_shared' && (!f.clientId || f.clientId === client.id),
+          )
+        : [],
+    [vaultFiles, client],
+  );
+  const upcomingPosts = useMemo(
+    () =>
+      client
+        ? calendarEvents
+            .filter(
+              (ev) =>
+                ev.category === 'post' &&
+                ev.status !== 'completed' &&
+                (ev.clientId === client.id ||
+                  ev.clientName.toLowerCase() === client.name.toLowerCase()),
+            )
+            .sort((a, b) => a.date.localeCompare(b.date))
+            .slice(0, 8)
+        : [],
+    [calendarEvents, client],
   );
   const loggedHours = useMemo(
     () =>
@@ -353,6 +405,53 @@ export function ClientPortalView({
                 <div className="text-xs text-[#5B586B] mt-0.5">
                   {task.deliverableType} · Lead: {task.assignee} · Due {task.dueDate}
                 </div>
+                {task.revisionNote && (
+                  <div className="mt-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#FEF3C7] px-2.5 py-1 text-[11px] text-[#92400E] font-medium">
+                    Latest revision note: {task.revisionNote}
+                  </div>
+                )}
+                {revisionTaskId === task.id && (
+                  <div className="mt-2 flex flex-col sm:flex-row gap-2 max-w-xl">
+                    <input
+                      type="text"
+                      maxLength={360}
+                      value={revisionDraft}
+                      onChange={(e) => setRevisionDraft(e.target.value)}
+                      placeholder="Describe the change needed (e.g., trim intro hook, update logo color)..."
+                      className="studio-input flex-1 px-3 py-1.5 text-xs"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={sendingRevision || !revisionDraft.trim()}
+                        onClick={async () => {
+                          if (!onRequestRevisionWithNote || !revisionDraft.trim()) return;
+                          setSendingRevision(true);
+                          try {
+                            await onRequestRevisionWithNote(task.id, revisionDraft.trim());
+                            setRevisionTaskId(null);
+                            setRevisionDraft('');
+                          } finally {
+                            setSendingRevision(false);
+                          }
+                        }}
+                        className="rounded-xl border-2 border-[#14121E] bg-[#FF5C35] px-3 py-1.5 text-xs font-extrabold text-white disabled:opacity-50"
+                      >
+                        Send Note
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRevisionTaskId(null);
+                          setRevisionDraft('');
+                        }}
+                        className="studio-btn-outline px-2.5 py-1.5 text-xs"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0 no-print">
@@ -377,10 +476,17 @@ export function ClientPortalView({
                     Approve Asset
                   </button>
                 )}
-                {onRequestRevision && task.status !== 'live' && (
+                {(onRequestRevisionWithNote || onRequestRevision) && task.status !== 'live' && (
                   <button
                     type="button"
-                    onClick={() => onRequestRevision(client, task)}
+                    onClick={() => {
+                      if (onRequestRevisionWithNote && task.status === 'client_review') {
+                        setRevisionTaskId(task.id);
+                        setRevisionDraft(task.revisionNote ?? '');
+                      } else if (onRequestRevision) {
+                        onRequestRevision(client, task);
+                      }
+                    }}
                     className="studio-btn-outline px-3 py-1.5 text-xs hover:bg-[#FFE4E6] hover:text-[#9F1239]"
                   >
                     <Flag className="w-3.5 h-3.5" />
@@ -397,6 +503,45 @@ export function ClientPortalView({
           )}
         </div>
       </div>
+
+      {/* Upcoming Social Posts Preview */}
+      {upcomingPosts.length > 0 && (
+        <div className="studio-card overflow-hidden">
+          <div className="p-4 border-b-2 border-[#14121E] bg-[#F5F2EB] flex items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-extrabold text-[#14121E] inline-flex items-center gap-1.5">
+                <Calendar className="w-4 h-4 text-[#6D3BFF]" />
+                Upcoming Social Posts Preview ({upcomingPosts.length})
+              </h2>
+              <p className="text-[11px] text-[#5B586B]">
+                Read-only schedule of posts queued to go live for {client.name}.
+              </p>
+            </div>
+          </div>
+          <div className="divide-y divide-[#14121E]/10 bg-white">
+            {upcomingPosts.map((post) => (
+              <div
+                key={post.id}
+                className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="font-display text-sm font-extrabold text-[#14121E]">
+                    {post.title}
+                  </div>
+                  <div className="text-xs text-[#5B586B] mt-0.5">
+                    {post.platform || 'Social'} · {post.date}
+                    {post.startTime ? ` at ${post.startTime}` : ''}
+                    {post.notes ? ` · ${post.notes}` : ''}
+                  </div>
+                </div>
+                <span className="self-start sm:self-center text-[10px] font-bold uppercase px-2 py-0.5 rounded border border-[#14121E]/25 bg-[#EDE9FE] text-[#6D28D9]">
+                  {post.status.replace('_', ' ')}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Campaigns & Invoices Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -459,6 +604,92 @@ export function ClientPortalView({
           </div>
         </div>
       </div>
+
+      {/* Shared Client Documents (Client Portal Scope) */}
+      <div className="studio-card overflow-hidden">
+        <div className="p-4 border-b-2 border-[#14121E] bg-[#F5F2EB] flex items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-base font-extrabold text-[#14121E]">
+              Shared Client Documents &amp; Brand Files
+            </h2>
+            <p className="text-[11px] text-[#5B586B]">
+              Contracts, brand guidelines, creative deliverables &amp; drive links shared by {agencyName}.
+            </p>
+          </div>
+          <span className="text-xs font-mono font-bold text-[#0F766E]">
+            {clientVaultDocs.length} shared
+          </span>
+        </div>
+        {clientVaultDocs.length > 0 ? (
+          <div className="divide-y-2 divide-[#14121E]/10 bg-white">
+            {clientVaultDocs.map((vf) => (
+              <div
+                key={vf.id}
+                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-display text-sm font-extrabold text-[#14121E]">
+                      {vf.title}
+                    </span>
+                    <span className="rounded border border-[#14121E]/25 bg-[#F5F2EB] px-2 py-0.5 text-[10px] font-bold text-[#14121E]">
+                      {vf.category}
+                    </span>
+                  </div>
+                  <div className="text-xs text-[#5B586B] mt-0.5">
+                    {vf.storageType === 'inline'
+                      ? `${vf.fileName} (${formatVaultFileSize(vf.sizeBytes)})`
+                      : 'External Cloud Link'}{' '}
+                    · Shared {vf.uploadedAt}
+                    {vf.notes ? ` · ${vf.notes}` : ''}
+                  </div>
+                </div>
+                <div className="shrink-0">
+                  {vf.storageType === 'url' && isSafeHttpUrl(vf.externalUrl) ? (
+                    <a
+                      href={vf.externalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1.5 text-xs font-extrabold text-[#14121E]"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Open Document
+                    </a>
+                  ) : vf.storageType === 'inline' && vf.fileDataUrl ? (
+                    <a
+                      href={vf.fileDataUrl}
+                      download={vf.fileName || `${vf.title}.pdf`}
+                      className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#CCFBF1] px-3 py-1.5 text-xs font-extrabold text-[#0F766E]"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download File
+                    </a>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="p-6 text-center text-xs text-[#5B586B] bg-white">
+            No shared contracts or brand files uploaded for {client.name} yet.
+          </div>
+        )}
+      </div>
+
+      {/* Dedicated Client Portal Chat Thread (Strictly Separate from Internal Discussions) */}
+      {onSendClientMessage && (
+        <ClientChatPanel
+          clientId={client.id}
+          clientName={client.name}
+          agencyName={agencyName}
+          messages={clientMessages}
+          viewerRole={chatSenderRole ?? (lockedClientView ? 'client' : 'agency')}
+          viewerName={viewerName}
+          canDelete={canDeleteClientMessages}
+          onSendMessage={onSendClientMessage}
+          onDeleteMessage={onDeleteClientMessage}
+        />
+      )}
     </div>
   );
 }
@@ -573,7 +804,7 @@ export function SettingsView({
   // Team Access invite form state
   const [memberName, setMemberName] = useState('');
   const [memberEmail, setMemberEmail] = useState('');
-  const [memberRole, setMemberRole] = useState<WorkspaceRoleType>('account_manager');
+  const [memberRole, setMemberRole] = useState<WorkspaceRoleType>('creative_media');
   const [teamError, setTeamError] = useState<string | null>(null);
   const [copiedInviteUrl, setCopiedInviteUrl] = useState(false);
   const [copiedMemberId, setCopiedMemberId] = useState<string | null>(null);

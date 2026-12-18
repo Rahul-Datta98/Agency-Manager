@@ -2,8 +2,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Briefcase,
+  Calculator,
+  CalendarClock,
   CalendarOff,
   Check,
+  Download,
+  FolderLock,
   Link2,
   Mail,
   Pencil,
@@ -27,6 +31,8 @@ import type {
   SalesPerformanceRecord,
   TeamMember,
   TeamMemberStatus,
+  TimeEntry,
+  VaultFile,
   WorkspaceRole,
   WorkspaceRoleType,
 } from '../types/erp';
@@ -39,9 +45,15 @@ import {
   isValidEmailAddress,
   normalizeEmail,
 } from '../utils/erpCalculations';
+import {
+  buildMonthlyPayrollCsv,
+  computeLeaveQuotasForEmployee,
+  computeMonthlyPayrollSummary,
+} from '../utils/hrPayroll';
 import { Modal } from './Modal';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { EmployeeSelfPortalView } from './EmployeeSelfPortalView';
+import { FileVaultPanel } from './FileVaultPanel';
 
 interface HrTimeOffViewProps {
   ownerId: string;
@@ -75,6 +87,10 @@ interface HrTimeOffViewProps {
   onCreateWorkspaceRole: (input: Omit<WorkspaceRole, 'id' | 'ownerId'>) => void;
   onUpdateWorkspaceRole: (id: string, patch: Partial<WorkspaceRole>) => void;
   onDeleteWorkspaceRole: (id: string) => void;
+  timeEntries?: TimeEntry[];
+  vaultFiles?: VaultFile[];
+  onCreateVaultFile?: (file: VaultFile) => Promise<void>;
+  onDeleteVaultFile?: (id: string) => Promise<void>;
 }
 
 const LEAVE_BADGE: Record<LeaveStatus, string> = {
@@ -118,17 +134,29 @@ export function HrTimeOffView({
   onCreateWorkspaceRole,
   onUpdateWorkspaceRole,
   onDeleteWorkspaceRole,
+  timeEntries = [],
+  vaultFiles = [],
+  onCreateVaultFile,
+  onDeleteVaultFile,
 }: HrTimeOffViewProps) {
   const isAdminViewer = Boolean(canManageTeam && activeRole === 'owner');
-  const [tab, setTab] = useState<'portal' | 'directory' | 'timeoff' | 'rbac'>('portal');
+  const hideFinancials = activeRole === 'creative_media';
+  const [tab, setTab] = useState<'portal' | 'directory' | 'timeoff' | 'payroll' | 'vault' | 'rbac'>('portal');
   const [deptFilter, setDeptFilter] = useState<string>('ALL');
   const [leaveStatusFilter, setLeaveStatusFilter] = useState<'ALL' | LeaveStatus>('ALL');
+  const [payrollMonth, setPayrollMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [commissionPerLead, setCommissionPerLead] = useState(() =>
+    currency === 'USD' ? 75 : 1500,
+  );
+  const [bonusByEmployeeKey, setBonusByEmployeeKey] = useState<Record<string, number>>({});
 
   useEffect(() => {
-    if (!isAdminViewer && (tab === 'directory' || tab === 'rbac')) {
+    if (!isAdminViewer && (tab === 'directory' || tab === 'rbac' || tab === 'payroll')) {
+      setTab('portal');
+    } else if (hideFinancials && tab === 'payroll') {
       setTab('portal');
     }
-  }, [isAdminViewer, tab]);
+  }, [isAdminViewer, hideFinancials, tab]);
 
   const [memberModalOpen, setMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<TeamMember | null>(null);
@@ -139,9 +167,8 @@ export function HrTimeOffView({
 
   const [invName, setInvName] = useState('');
   const [invEmail, setInvEmail] = useState('');
-  const [invRole, setInvRole] = useState<WorkspaceRoleType>('account_manager');
+  const [invRole, setInvRole] = useState<WorkspaceRoleType>('creative_media');
   const [invClientIds, setInvClientIds] = useState<string[]>([]);
-  const hideFinancials = activeRole === 'creative_media';
 
   const teamInviteUrl =
     typeof window !== 'undefined'
@@ -215,6 +242,64 @@ export function HrTimeOffView({
         : leaveRequests.filter((l) => l.status === leaveStatusFilter),
     [leaveRequests, leaveStatusFilter],
   );
+
+  const teamQuotaSummaries = useMemo(() => {
+    const namesMap = new Map<string, { id?: string; name: string }>();
+    for (const ep of employeeProfiles) {
+      if (ep.status === 'inactive') continue;
+      const key = ep.fullName.trim().toLowerCase();
+      if (key) namesMap.set(key, { id: ep.id, name: ep.fullName });
+    }
+    for (const tm of teamMembers) {
+      const key = tm.name.trim().toLowerCase();
+      if (key && !namesMap.has(key)) namesMap.set(key, { id: tm.id, name: tm.name });
+    }
+    return Array.from(namesMap.values()).map((person) =>
+      computeLeaveQuotasForEmployee({
+        employeeId: person.id,
+        employeeName: person.name,
+        leaveRequests,
+      }),
+    );
+  }, [employeeProfiles, teamMembers, leaveRequests]);
+
+  const payrollSummary = useMemo(
+    () =>
+      computeMonthlyPayrollSummary({
+        monthKey: payrollMonth,
+        employeeProfiles,
+        teamMembers,
+        timeEntries,
+        leaveRequests,
+        salesPerformance,
+        commissionPerWonLead: commissionPerLead,
+        bonusByEmployeeKey,
+      }),
+    [
+      payrollMonth,
+      employeeProfiles,
+      teamMembers,
+      timeEntries,
+      leaveRequests,
+      salesPerformance,
+      commissionPerLead,
+      bonusByEmployeeKey,
+    ],
+  );
+
+  const handleExportPayrollCsv = () => {
+    const csv = buildMonthlyPayrollCsv(payrollSummary, currency);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `payroll-${payrollSummary.monthKey}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    onNotify?.(`Exported payroll-${payrollSummary.monthKey}.csv.`);
+  };
 
   const openCreateMember = () => {
     setEditingMember(null);
@@ -353,6 +438,32 @@ export function HrTimeOffView({
             >
               Time Off ({capacity.pendingLeaveCount} pending)
             </button>
+            {isAdminViewer && !hideFinancials && (
+              <button
+                type="button"
+                onClick={() => setTab('payroll')}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                  tab === 'payroll'
+                    ? 'bg-[#14121E] text-[#D7FF40]'
+                    : 'text-[#5B586B] hover:text-[#14121E]'
+                }`}
+              >
+                <Calculator className="w-3.5 h-3.5" />
+                Payroll &amp; Quotas
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setTab('vault')}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                tab === 'vault'
+                  ? 'bg-[#14121E] text-[#D7FF40]'
+                  : 'text-[#5B586B] hover:text-[#14121E]'
+              }`}
+            >
+              <FolderLock className="w-3.5 h-3.5" />
+              File Vault ({vaultFiles.length})
+            </button>
             {isAdminViewer && (
               <button
                 type="button"
@@ -378,7 +489,7 @@ export function HrTimeOffView({
               <UserPlus className="w-4 h-4" />
               Invite User / Client
             </button>
-          ) : tab !== 'portal' ? (
+          ) : tab === 'directory' || tab === 'timeoff' ? (
             <>
               <button
                 type="button"
@@ -408,7 +519,7 @@ export function HrTimeOffView({
       </div>
 
       {/* Capacity KPI Matrix (Admin Directory / Time Off views) */}
-      {isAdminViewer && tab !== 'portal' && (
+      {isAdminViewer && (tab === 'directory' || tab === 'timeoff') && (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="studio-card-sm p-4">
           <div className="text-[11px] font-bold uppercase tracking-wider text-[#5B586B]">
@@ -504,6 +615,8 @@ export function HrTimeOffView({
           employeeProfiles={employeeProfiles}
           salesPerformance={salesPerformance}
           leadContacts={leadContacts}
+          leaveRequests={leaveRequests}
+          vaultFiles={vaultFiles}
           onFetchEmployeePdf={
             onFetchEmployeePdf ?? (async () => null)
           }
@@ -511,6 +624,175 @@ export function HrTimeOffView({
           onBack={onBack}
           onNotify={onNotify}
         />
+      ) : tab === 'vault' ? (
+        <FileVaultPanel
+          ownerId={ownerId}
+          agencyName={agencyName}
+          currentUserName={viewerName || viewerEmail || 'Team Member'}
+          viewerEmail={viewerEmail}
+          isAdminViewer={isAdminViewer}
+          canUpload={Boolean(onCreateVaultFile)}
+          files={vaultFiles}
+          clients={clients}
+          employeeProfiles={employeeProfiles}
+          onCreateFile={
+            onCreateVaultFile ?? (async () => undefined)
+          }
+          onDeleteFile={
+            onDeleteVaultFile ?? (async () => undefined)
+          }
+          onNotify={onNotify}
+        />
+      ) : tab === 'payroll' && isAdminViewer && !hideFinancials ? (
+        <div className="space-y-4">
+          <div className="studio-card-sm p-4 flex flex-col lg:flex-row lg:items-end justify-between gap-3 bg-[#FFFDF8]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1 max-w-xl">
+              <div>
+                <label htmlFor="payroll-month" className="block text-[11px] font-extrabold uppercase text-[#14121E] mb-1">
+                  Payroll Month
+                </label>
+                <input
+                  id="payroll-month"
+                  type="month"
+                  value={payrollMonth}
+                  onChange={(e) => setPayrollMonth(e.target.value || new Date().toISOString().slice(0, 7))}
+                  className="studio-input text-xs font-mono font-bold"
+                />
+              </div>
+              <div>
+                <label htmlFor="payroll-commission" className="block text-[11px] font-extrabold uppercase text-[#14121E] mb-1">
+                  Commission / Won Lead ({currency})
+                </label>
+                <input
+                  id="payroll-commission"
+                  type="number"
+                  min={0}
+                  step={50}
+                  value={commissionPerLead}
+                  onChange={(e) => setCommissionPerLead(Math.max(0, Number(e.target.value) || 0))}
+                  className="studio-input text-xs font-mono font-bold"
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={payrollSummary.rows.length === 0}
+              onClick={handleExportPayrollCsv}
+              className="studio-btn-primary px-4 py-2 text-xs shrink-0 disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export Payroll CSV
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="studio-card-sm p-3.5">
+              <div className="text-[11px] font-extrabold uppercase text-[#5B586B]">Base Payroll</div>
+              <div className="font-display text-xl font-extrabold text-[#14121E] mt-0.5 tabular-nums">
+                {formatCurrency(payrollSummary.totalBasePayroll, currency)}
+              </div>
+            </div>
+            <div className="studio-card-sm p-3.5 bg-[#EDE9FE]">
+              <div className="text-[11px] font-extrabold uppercase text-[#6D28D9]">Sales Commissions</div>
+              <div className="font-display text-xl font-extrabold text-[#14121E] mt-0.5 tabular-nums">
+                {formatCurrency(payrollSummary.totalCommissions, currency)}
+              </div>
+            </div>
+            <div className="studio-card-sm p-3.5 bg-[#FFE4E6]">
+              <div className="text-[11px] font-extrabold uppercase text-[#9F1239]">Unpaid Deductions</div>
+              <div className="font-display text-xl font-extrabold text-[#9F1239] mt-0.5 tabular-nums">
+                -{formatCurrency(payrollSummary.totalDeductions, currency)}
+              </div>
+            </div>
+            <div className="studio-card-sm p-3.5 bg-[#D7FF40]">
+              <div className="text-[11px] font-extrabold uppercase text-[#14121E]">Total Net Payout</div>
+              <div className="font-display text-xl font-extrabold text-[#14121E] mt-0.5 tabular-nums">
+                {formatCurrency(payrollSummary.totalNetPayout, currency)}
+              </div>
+            </div>
+          </div>
+
+          <div className="studio-card overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b-2 border-[#14121E] bg-[#F5F2EB] text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]">
+                    <th className="py-3 px-4">Employee</th>
+                    <th className="py-3 px-3 text-right">Base Salary</th>
+                    <th className="py-3 px-3 text-right">Hours (Billable)</th>
+                    <th className="py-3 px-3 text-right">Leave / Unpaid</th>
+                    <th className="py-3 px-3 text-right">Closed Leads</th>
+                    <th className="py-3 px-3 text-right">Commission</th>
+                    <th className="py-3 px-3 text-right">Bonus</th>
+                    <th className="py-3 px-4 text-right">Net Payout</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y-2 divide-[#14121E]/10 text-xs bg-white">
+                  {payrollSummary.rows.map((row) => (
+                    <tr key={row.employeeKey} className="hover:bg-[#FFFBF4]">
+                      <td className="py-3 px-4">
+                        <div className="font-display font-extrabold text-[#14121E]">{row.fullName}</div>
+                        <div className="text-[11px] text-[#5B586B]">
+                          {row.designation} · {row.department}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono font-bold tabular-nums">
+                        {formatCurrency(row.baseSalary, currency)}
+                        {row.salarySource === 'capacity_rate' && (
+                          <span className="block text-[9px] font-normal text-[#5B586B]">est. from hourly cost</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        {row.loggedHours}h ({row.billableHours}h)
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <span>{row.approvedLeaveDays}d</span>
+                        {row.leaveDeduction > 0 && (
+                          <span className="block text-[10px] font-bold text-[#E11D48]">
+                            -{formatCurrency(row.leaveDeduction, currency)} ({row.excessUnpaidDays}d)
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono font-bold tabular-nums">
+                        {row.leadsCompleted}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono font-bold text-[#6D28D9] tabular-nums">
+                        {formatCurrency(row.commissionAmount, currency)}
+                      </td>
+                      <td className="py-3 px-3 text-right">
+                        <input
+                          type="number"
+                          min={0}
+                          step={100}
+                          aria-label={`Bonus for ${row.fullName}`}
+                          value={bonusByEmployeeKey[row.employeeKey] ?? 0}
+                          onChange={(e) =>
+                            setBonusByEmployeeKey((prev) => ({
+                              ...prev,
+                              [row.employeeKey]: Math.max(0, Number(e.target.value) || 0),
+                            }))
+                          }
+                          className="studio-input !w-24 !py-1 !px-2 text-right font-mono text-xs"
+                        />
+                      </td>
+                      <td className="py-3 px-4 text-right font-display text-sm font-extrabold text-[#0F766E] tabular-nums">
+                        {formatCurrency(row.netPayout, currency)}
+                      </td>
+                    </tr>
+                  ))}
+                  {payrollSummary.rows.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-sm text-[#5B586B]">
+                        Add employees in Directory or Admin Panel → Employee Database to generate monthly payroll.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       ) : tab === 'directory' && isAdminViewer ? (
         <div className="space-y-4">
           {/* Department Filter Bar */}
@@ -779,6 +1061,51 @@ export function HrTimeOffView({
       ) : (
         /* TIME OFF TAB */
         <div className="space-y-4">
+          {teamQuotaSummaries.length > 0 && (
+            <div className="studio-card-sm p-4 bg-[#FFFDF8] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#14121E]">
+                  <CalendarClock className="w-4 h-4 text-[#6D28D9]" />
+                  Annual Leave Quota Balances (PTO 18d · Sick 8d · Remote 24d · Training 5d)
+                </div>
+                <span className="text-[11px] font-bold text-[#5B586B]">
+                  Excess days auto-flag unpaid deductions in Payroll
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {teamQuotaSummaries.map((qs) => (
+                  <div
+                    key={qs.employeeKey}
+                    className="rounded-xl border-2 border-[#14121E]/20 bg-white p-3 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-xs font-extrabold text-[#14121E] truncate">
+                        {qs.employeeName}
+                      </span>
+                      <span className="font-mono text-[11px] font-extrabold text-[#0F766E] tabular-nums">
+                        {qs.totalRemainingDays}d left
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 text-[10px] font-bold text-[#5B586B]">
+                      {qs.buckets.map((b) => (
+                        <span
+                          key={b.leaveType}
+                          className={`rounded border px-1.5 py-0.5 ${
+                            b.overQuotaDays > 0
+                              ? 'border-[#E11D48] bg-[#FFE4E6] text-[#9F1239]'
+                              : 'border-[#14121E]/20 bg-[#F5F2EB]'
+                          }`}
+                        >
+                          {b.leaveType.split(' ')[0]} {b.remainingDays}/{b.annualAllowance}d
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             {(['ALL', 'pending', 'approved', 'refused'] as const).map((st) => (
               <button

@@ -271,13 +271,15 @@ export function resolveEffectiveWorkspacePermissions(
     membershipRole === 'account_manager' ||
     membershipRole === 'creative_media';
 
-  const canEditFinance =
-    canManageTeam ||
-    membershipRole === 'account_manager';
+  const canEditFinance = canManageTeam;
 
   const effectiveRole: WorkspaceRoleType = canManageTeam
     ? 'owner'
-    : membershipRole ?? 'client_viewer';
+    : membershipRole === 'client_viewer'
+      ? 'client_viewer'
+      : membershipRole
+        ? 'creative_media'
+        : 'client_viewer';
 
   return {
     isPrimaryAdmin,
@@ -308,7 +310,7 @@ export interface AccessPermissionChange {
 
 const ROLE_DISPLAY_LABELS: Record<WorkspaceRoleType, string> = {
   owner: 'Owner',
-  account_manager: 'Manager',
+  account_manager: 'Employee',
   creative_media: 'Employee',
   client_viewer: 'Client',
 };

@@ -26,7 +26,10 @@ export type CollectionKey =
   | 'salesPerformance'
   | 'followUpReminders'
   | 'ownerNotes'
-  | 'ownerPhoneTargets';
+  | 'ownerPhoneTargets'
+  | 'vaultFiles'
+  | 'attendanceLogs'
+  | 'clientMessages';
 
 export const ALL_COLLECTIONS: CollectionKey[] = [
   'clients',
@@ -55,6 +58,9 @@ export const ALL_COLLECTIONS: CollectionKey[] = [
   'followUpReminders',
   'ownerNotes',
   'ownerPhoneTargets',
+  'vaultFiles',
+  'attendanceLogs',
+  'clientMessages',
 ];
 
 export const HIGH_GROWTH_COLLECTIONS: readonly CollectionKey[] = [
@@ -63,6 +69,7 @@ export const HIGH_GROWTH_COLLECTIONS: readonly CollectionKey[] = [
   'timeEntries',
   'invoices',
   'expenses',
+  'attendanceLogs',
 ] as const;
 
 export const DEFAULT_COLLECTION_LIMIT = 100;
@@ -103,6 +110,7 @@ const NAV_COLLECTION_MAP: Record<NavSection, CollectionKey[]> = {
     'workspaceRoles',
     'ownerNotes',
     'ownerPhoneTargets',
+    'attendanceLogs',
   ],
   crm: [
     'clients',
@@ -120,11 +128,12 @@ const NAV_COLLECTION_MAP: Record<NavSection, CollectionKey[]> = {
     'teamMembers',
     'salesPerformance',
     'workspaceRoles',
+    'vaultFiles',
   ],
   sales: ['clients', 'deals', 'quotations', 'invoices', 'chatterLogs'],
   campaigns: ['clients', 'campaigns', 'automations', 'utmLinks', 'creativeAssets', 'mediaPlans'],
-  deliverables: ['clients', 'campaigns', 'teamMembers', 'tasks', 'leaveRequests', 'chatterLogs'],
-  time: ['clients', 'teamMembers', 'timeEntries'],
+  deliverables: ['clients', 'campaigns', 'teamMembers', 'tasks', 'leaveRequests', 'chatterLogs', 'vaultFiles'],
+  time: ['clients', 'teamMembers', 'timeEntries', 'attendanceLogs'],
   finance: [
     'clients',
     'deals',
@@ -142,9 +151,12 @@ const NAV_COLLECTION_MAP: Record<NavSection, CollectionKey[]> = {
     'employeeProfiles',
     'salesPerformance',
     'leadContacts',
+    'timeEntries',
+    'vaultFiles',
+    'attendanceLogs',
   ],
   helpdesk: ['tickets', 'clients', 'teamMembers', 'chatterLogs'],
-  knowledge: ['knowledgeDocs'],
+  knowledge: ['knowledgeDocs', 'vaultFiles'],
   discuss: ['chatterLogs', 'clients', 'deals', 'tasks', 'tickets'],
   calendar: ['calendarEvents', 'clients', 'teamMembers', 'tasks', 'leaveRequests'],
   copilot: [
@@ -156,7 +168,7 @@ const NAV_COLLECTION_MAP: Record<NavSection, CollectionKey[]> = {
     'quotations',
     'knowledgeDocs',
   ],
-  portal: ['clients', 'campaigns', 'tasks', 'timeEntries', 'invoices'],
+  portal: ['clients', 'campaigns', 'tasks', 'timeEntries', 'invoices', 'vaultFiles', 'clientMessages'],
   admin: [
     'workspaceRoles',
     'clients',
@@ -176,6 +188,9 @@ const NAV_COLLECTION_MAP: Record<NavSection, CollectionKey[]> = {
     'quotations',
     'ownerNotes',
     'ownerPhoneTargets',
+    'vaultFiles',
+    'attendanceLogs',
+    'clientMessages',
   ],
   settings: [
     'clients',
@@ -201,6 +216,7 @@ export function getCollectionsForNav(
   const set = new Set<CollectionKey>(NAV_COLLECTION_MAP[activeNav] ?? BASE_HOME_COLLECTIONS);
 
   if (activeNav === 'home') {
+    set.add('attendanceLogs');
     if (opts.dashboardTab === 'employee') {
       set.add('leadContacts');
       set.add('calendarEvents');

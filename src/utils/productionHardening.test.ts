@@ -138,8 +138,10 @@ test('getCollectionsForNav routes lazily per module and respects high-growth def
   });
   assert.ok(homeCols.length < ALL_COLLECTIONS.length);
   assert.ok(homeCols.includes('ownerNotes'));
+  assert.ok(homeCols.includes('employeeProfiles'));
   assert.equal(homeCols.includes('ownerPhoneTargets'), false);
   assert.equal(homeCols.includes('invoices'), false);
+  assert.equal(homeCols.includes('expenses'), false);
 
   const crmCols = getCollectionsForNav('crm', {
     dashboardTab: 'personal_owner',

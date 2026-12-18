@@ -1,9 +1,11 @@
 import type {
+  AttendanceLog,
   AutomationFlow,
   CalendarEvent,
   Campaign,
   ChatterLog,
   Client,
+  ClientMessage,
   CreativeAsset,
   Deal,
   DeliverableTask,
@@ -25,6 +27,7 @@ import type {
   TimeEntry,
   UserProfile,
   UtmLink,
+  VaultFile,
   WorkspaceRole,
 } from '../types/erp';
 
@@ -56,6 +59,9 @@ export interface ErpDataset {
   followUpReminders: FollowUpReminder[];
   ownerNotes: OwnerNote[];
   ownerPhoneTargets?: OwnerPhoneTarget[];
+  vaultFiles?: VaultFile[];
+  attendanceLogs?: AttendanceLog[];
+  clientMessages?: ClientMessage[];
 }
 
 export function createEmptyDataset(
@@ -100,5 +106,8 @@ export function createEmptyDataset(
     followUpReminders: [],
     ownerNotes: [],
     ownerPhoneTargets: [],
+    vaultFiles: [],
+    attendanceLogs: [],
+    clientMessages: [],
   };
 }

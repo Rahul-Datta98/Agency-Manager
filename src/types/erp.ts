@@ -276,6 +276,12 @@ export interface AutomationFlow {
   conversionRate: number;
 }
 
+export interface DeliverableChecklistItem {
+  id: string;
+  label: string;
+  done: boolean;
+}
+
 export interface DeliverableTask {
   id: string;
   ownerId: string;
@@ -291,6 +297,10 @@ export interface DeliverableTask {
   estimatedHours: number;
   assetUrl: string;
   notes: string;
+  /** Compact Firestore-synced subtask list ("1|Label" or "0|Label"). */
+  checklistLogs?: string[];
+  /** Optional latest feedback note submitted by Client Portal when requesting revision. */
+  revisionNote?: string;
 }
 
 export interface TeamMember {
@@ -335,6 +345,17 @@ export interface TimeEntry {
   notes: string;
 }
 
+export type GstTaxMode = 'cgst_sgst' | 'igst';
+
+export interface InvoicePaymentEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  amount: number;
+  method: string; // UPI / Bank Transfer / Cash / Cheque / Card
+  reference: string;
+  recordedBy: string;
+}
+
 export interface Invoice {
   id: string;
   ownerId: string;
@@ -351,6 +372,12 @@ export interface Invoice {
   totalAmount: number;
   lineSummary: string[];
   notes: string;
+  /** Compact Firestore-synced payment receipts ("date|amount|method|reference|recordedBy"). */
+  paymentLogs?: string[];
+  /** Optional HSN / SAC code printed on GST tax invoices (default 998314 for marketing services). */
+  hsnSac?: string;
+  /** CGST+SGST split vs IGST for interstate billing. */
+  gstMode?: GstTaxMode;
 }
 
 export interface Expense {
@@ -625,6 +652,11 @@ export interface WorkspaceSettings {
   targetUtilization: number;
   mrrGoal: number;
   studioTheme: StudioThemeId;
+  gstin?: string;
+  upiId?: string;
+  bankDetails?: string;
+  agencyAddress?: string;
+  agencyPhone?: string;
 }
 
 export interface WorkspaceAccess {
@@ -708,22 +740,17 @@ export const WORKSPACE_ROLES: { value: WorkspaceRoleType; label: string; desc: s
   {
     value: 'owner',
     label: 'Owner',
-    desc: 'Full ERP control — the ONLY role allowed to edit Admin Access, invite members, and manage margins & billing.',
-  },
-  {
-    value: 'account_manager',
-    label: 'Manager',
-    desc: 'Operations, CRM, Lead Datasheet, Sales, Projects, Finance & Automations (Admin Access is read-only).',
+    desc: 'Full ERP visibility — sees every record, input, margin, attendance log, calendar, lead sheet & billing just like Admin.',
   },
   {
     value: 'creative_media',
     label: 'Employee',
-    desc: 'Lead Datasheet calling, Follow-Up Reminders, Deliverables, Calendar, Timesheets & My Sales Performance.',
+    desc: 'Focused workspace: Lead Sheet, Discussions, Attendance (Time In / Time Out), Calendar & Important Notes.',
   },
   {
     value: 'client_viewer',
     label: 'Client',
-    desc: 'Branded Client Portal, Deliverable Approvals & Helpdesk scoped to assigned client account only.',
+    desc: 'Restricted Client Portal showing ONLY the sections and assigned brand account(s) managed by Admin.',
   },
 ];
 
@@ -754,6 +781,8 @@ export const BLUEPRINT_LIMITS = {
   lineSummaryMax: 10,
   employeePdfMaxBytes: 650 * 1024, // 650 KB raw PDF (~880 KB base64, safely under Firestore 1 MiB limit)
   employeePdfDataUrlMaxChars: 900000,
+  vaultFileMaxBytes: 600 * 1024, // 600 KB compact file upload limit
+  vaultFileDataUrlMaxChars: 900000,
 } as const;
 
 export type EmployeeProfileStatus = 'active' | 'probation' | 'on_leave' | 'inactive';
@@ -1006,3 +1035,82 @@ export interface OwnerPushDispatchLog {
   dispatchedAt: string;
   recipients: OwnerPushDispatchRecipient[];
 }
+
+export type VaultCategory =
+  | 'Client Contract'
+  | 'Creative Deliverable'
+  | 'Expense Receipt'
+  | 'Brand Guideline'
+  | 'Employee KYC'
+  | 'General';
+
+export type VaultAccessScope = 'owner_admin' | 'team' | 'client_shared';
+export type VaultStorageType = 'url' | 'inline';
+
+export interface VaultFile {
+  id: string;
+  ownerId: string;
+  title: string;
+  category: VaultCategory;
+  storageType: VaultStorageType;
+  externalUrl: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  fileDataUrl: string;
+  accessScope: VaultAccessScope;
+  clientId: string;
+  clientName: string;
+  employeeId: string;
+  employeeEmail: string;
+  uploadedBy: string;
+  uploadedAt: string;
+  notes: string;
+}
+
+export const VAULT_CATEGORIES: VaultCategory[] = [
+  'Client Contract',
+  'Creative Deliverable',
+  'Expense Receipt',
+  'Brand Guideline',
+  'Employee KYC',
+  'General',
+];
+
+export const VAULT_ACCESS_SCOPES: { value: VaultAccessScope; label: string; hint: string }[] = [
+  { value: 'team', label: 'Team Internal', hint: 'Visible to Owners & Employees' },
+  { value: 'owner_admin', label: 'Owner / Employee Self', hint: 'Private to Owners & tagged Employee email' },
+  { value: 'client_shared', label: 'Client Portal Shared', hint: 'Shared with agency team & assigned Client Portal' },
+];
+
+export type AttendanceStatus = 'clocked_in' | 'clocked_out';
+
+export interface AttendanceLog {
+  id: string;
+  ownerId: string;
+  userEmail: string;
+  userName: string;
+  date: string; // YYYY-MM-DD
+  timeIn: string; // HH:MM (24h)
+  timeOut: string; // HH:MM (24h) or '' while clocked in
+  totalHours: number; // Decimal hours (0 while clocked in)
+  status: AttendanceStatus;
+  notes: string;
+}
+
+export type ClientMessageSenderRole = 'agency' | 'client';
+
+export interface ClientMessage {
+  id: string;
+  ownerId: string;
+  clientId: string;
+  clientName: string;
+  senderEmail: string;
+  senderName: string;
+  senderRole: ClientMessageSenderRole;
+  message: string;
+  sentAtIso: string;
+}
+
+
+

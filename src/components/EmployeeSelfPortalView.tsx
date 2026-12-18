@@ -2,9 +2,12 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Award,
+  CalendarClock,
   Download,
+  ExternalLink,
   FileText,
   Flame,
+  FolderLock,
   Lock,
   Phone,
   ShieldCheck,
@@ -17,13 +20,17 @@ import type {
   EmployeePdfDocument,
   EmployeeProfile,
   LeadContact,
+  LeaveRequest,
   SalesPerformanceRecord,
+  VaultFile,
 } from '../types/erp';
-import { formatCurrency } from '../utils/erpCalculations';
+import { formatCurrency, isSafeHttpUrl } from '../utils/erpCalculations';
 import {
   buildSalesPerformanceLeaderboard,
   filterVisibleEmployeeProfiles,
 } from '../utils/employeeAndReminders';
+import { computeLeaveQuotasForEmployee } from '../utils/hrPayroll';
+import { filterVisibleVaultFiles, formatVaultFileSize } from '../utils/vaultFiles';
 
 interface EmployeeSelfPortalViewProps {
   currency: CurrencyCode;
@@ -33,6 +40,8 @@ interface EmployeeSelfPortalViewProps {
   employeeProfiles: EmployeeProfile[];
   salesPerformance: SalesPerformanceRecord[];
   leadContacts: LeadContact[];
+  leaveRequests?: LeaveRequest[];
+  vaultFiles?: VaultFile[];
   onFetchEmployeePdf: (empId: string) => Promise<EmployeePdfDocument | null>;
   onOpenAdminPanel?: () => void;
   onBack?: () => void;
@@ -47,6 +56,8 @@ export function EmployeeSelfPortalView({
   employeeProfiles,
   salesPerformance,
   leadContacts,
+  leaveRequests = [],
+  vaultFiles = [],
   onFetchEmployeePdf,
   onOpenAdminPanel,
   onBack,
@@ -60,6 +71,27 @@ export function EmployeeSelfPortalView({
     [employeeProfiles, viewerEmail],
   );
   const myProfile = myProfiles[0] ?? null;
+
+  const myQuotas = useMemo(
+    () =>
+      computeLeaveQuotasForEmployee({
+        employeeId: myProfile?.id,
+        employeeName: myProfile?.fullName || viewerName || viewerEmail || 'Team Member',
+        leaveRequests,
+      }),
+    [myProfile, viewerName, viewerEmail, leaveRequests],
+  );
+
+  const visibleVaultDocs = useMemo(
+    () =>
+      filterVisibleVaultFiles({
+        files: vaultFiles,
+        isAdminViewer: isAdmin,
+        isInternalStaff: true,
+        userEmail: viewerEmail ?? '',
+      }),
+    [vaultFiles, isAdmin, viewerEmail],
+  );
 
   const leaderboard = useMemo(
     () => buildSalesPerformanceLeaderboard(salesPerformance, leadContacts),
@@ -257,6 +289,104 @@ export function EmployeeSelfPortalView({
                     : 'Your personal details and PDF dossier are managed by Admin. Once added with your login email, your private details will appear here automatically.'}
                 </p>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* My Remaining Leave Quotas */}
+        <div className="rounded-2xl border-2 border-[#14121E] bg-[#FFFDF8] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#14121E]">
+              <CalendarClock className="w-4 h-4 text-[#6D28D9]" />
+              My Remaining Leave Quotas
+            </div>
+            <span className="text-[11px] font-bold text-[#5B586B] tabular-nums">
+              {myQuotas.totalRemainingDays} / {myQuotas.totalAnnualAllowance} days remaining
+              {myQuotas.totalPendingDays > 0 ? ` · ${myQuotas.totalPendingDays}d pending` : ''}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {myQuotas.buckets.map((bucket) => (
+              <div
+                key={bucket.leaveType}
+                className="rounded-xl border-2 border-[#14121E]/20 bg-white p-3 space-y-1"
+              >
+                <div className="text-[11px] font-extrabold text-[#14121E] truncate">
+                  {bucket.leaveType}
+                </div>
+                <div className="flex items-baseline justify-between gap-1 tabular-nums">
+                  <span className="font-display text-lg font-extrabold text-[#0F766E]">
+                    {bucket.remainingDays}d left
+                  </span>
+                  <span className="text-[10px] font-mono text-[#5B586B]">
+                    /{bucket.annualAllowance}d
+                  </span>
+                </div>
+                <div className="text-[10px] font-bold text-[#5B586B] tabular-nums">
+                  {bucket.approvedDays}d used
+                  {bucket.pendingDays > 0 ? ` · ${bucket.pendingDays}d pending` : ''}
+                  {bucket.overQuotaDays > 0 ? (
+                    <span className="text-[#E11D48]"> · {bucket.overQuotaDays}d unpaid</span>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Team & Private Vault Documents Accessible to Viewer */}
+        {visibleVaultDocs.length > 0 && (
+          <div className="rounded-2xl border-2 border-[#14121E] bg-[#FFFDF8] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#14121E]">
+                <FolderLock className="w-4 h-4 text-[#0F766E]" />
+                Accessible Cloud Vault Files ({visibleVaultDocs.length})
+              </div>
+              <span className="text-[11px] font-bold text-[#5B586B]">
+                Team SOPs, Contracts &amp; Self KYC
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {visibleVaultDocs.slice(0, 6).map((vf) => (
+                <div
+                  key={vf.id}
+                  className="rounded-xl border-2 border-[#14121E]/20 bg-white p-3 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="font-display text-xs font-extrabold text-[#14121E] truncate">
+                      {vf.title}
+                    </div>
+                    <div className="text-[10px] font-bold text-[#5B586B] truncate">
+                      {vf.category} ·{' '}
+                      {vf.storageType === 'inline'
+                        ? formatVaultFileSize(vf.sizeBytes)
+                        : 'Cloud Link'}
+                    </div>
+                  </div>
+                  <div className="shrink-0">
+                    {vf.storageType === 'url' && isSafeHttpUrl(vf.externalUrl) ? (
+                      <a
+                        href={vf.externalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-2.5 py-1 text-[10px] font-extrabold text-[#14121E]"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        Open
+                      </a>
+                    ) : vf.storageType === 'inline' && vf.fileDataUrl ? (
+                      <a
+                        href={vf.fileDataUrl}
+                        download={vf.fileName || `${vf.title}.pdf`}
+                        className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#CCFBF1] px-2.5 py-1 text-[10px] font-extrabold text-[#0F766E]"
+                      >
+                        <Download className="w-3 h-3" />
+                        Download
+                      </a>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         )}

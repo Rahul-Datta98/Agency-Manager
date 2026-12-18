@@ -18,11 +18,13 @@ import {
 import { db, handleFirestoreError, OperationType, recordDiagnosticError } from './firebase';
 import { createEmptyDataset, type ErpDataset } from '../data/demoSeed';
 import type {
+  AttendanceLog,
   AutomationFlow,
   CalendarEvent,
   Campaign,
   ChatterLog,
   Client,
+  ClientMessage,
   CreativeAsset,
   Deal,
   DeliverableTask,
@@ -47,6 +49,7 @@ import type {
   TimeEntry,
   UserProfile,
   UtmLink,
+  VaultFile,
   WorkspaceAccess,
   WorkspaceRole,
   WorkspaceSettings,
@@ -173,12 +176,17 @@ export async function fetchAccessibleWorkspaces(
     ),
   );
 
+  let directSucceeded = false;
   for (const hintOwnerId of uniqueHints) {
     const expectedId = buildWorkspaceAccessId(hintOwnerId, emailLower);
-    if (foundById.has(expectedId)) continue;
+    if (foundById.has(expectedId)) {
+      directSucceeded = true;
+      continue;
+    }
     try {
       const directSnap = await getDoc(doc(db, 'workspaceAccess', expectedId));
       onQuota({ reads: 1 });
+      directSucceeded = true;
       if (directSnap.exists()) {
         const mapped = mapWorkspaceAccessDoc(directSnap.id, directSnap.data());
         if (mapped.ownerId.length > 0) {
@@ -195,7 +203,7 @@ export async function fetchAccessibleWorkspaces(
     }
   }
 
-  if (foundById.size === 0 && listError) {
+  if (foundById.size === 0 && listError && !directSucceeded) {
     handleFirestoreError(listError, OperationType.LIST, 'workspaceAccess');
   }
 
@@ -283,7 +291,9 @@ export async function loadWorkspaceFromFirestore(
 ): Promise<LoadedWorkspaceResult> {
   const isOwnWorkspace = workspaceOwnerId === callerUid;
   const safeCallerEmail =
-    callerEmail && callerEmail.trim().length >= 3 ? callerEmail.trim() : 'owner@agency.local';
+    callerEmail && callerEmail.trim().length >= 3
+      ? callerEmail.trim().slice(0, 160)
+      : 'owner@agency.local';
   const safeCallerName =
     callerDisplayName && callerDisplayName.trim().length >= 1
       ? callerDisplayName.trim().slice(0, 100)
@@ -362,6 +372,11 @@ export async function loadWorkspaceFromFirestore(
         targetUtilization: Number(s.targetUtilization ?? profile.targetUtilization),
         mrrGoal: Number(s.mrrGoal ?? 0),
         studioTheme: coerceTheme(s.studioTheme),
+        ...(typeof s.gstin === 'string' ? { gstin: s.gstin } : {}),
+        ...(typeof s.upiId === 'string' ? { upiId: s.upiId } : {}),
+        ...(typeof s.bankDetails === 'string' ? { bankDetails: s.bankDetails } : {}),
+        ...(typeof s.agencyAddress === 'string' ? { agencyAddress: s.agencyAddress } : {}),
+        ...(typeof s.agencyPhone === 'string' ? { agencyPhone: s.agencyPhone } : {}),
       };
       profile = {
         ...profile,
@@ -406,7 +421,7 @@ export async function loadWorkspaceFromFirestore(
       if (colName === 'ownerNotes' && !canReadOwnerNotes) {
         return [];
       }
-      // Strict PII query compliance: non-admin employees query ONLY their own email on employeeProfiles
+      // Strict PII query compliance: non-admin employees query ONLY their own email on employeeProfiles & attendanceLogs
       const q =
         colName === 'employeeProfiles' && !canReadAllEmployeeProfiles
           ? isValidEmailAddress(callerEmailLower)
@@ -417,11 +432,20 @@ export async function loadWorkspaceFromFirestore(
                 limit(5),
               )
             : null
-          : query(
-              collection(db, colName),
-              where('ownerId', '==', workspaceOwnerId),
-              limit(MAX_DOCS_PER_COLLECTION),
-            );
+          : colName === 'attendanceLogs' && !canReadAllEmployeeProfiles
+            ? isValidEmailAddress(callerEmailLower)
+              ? query(
+                  collection(db, colName),
+                  where('ownerId', '==', workspaceOwnerId),
+                  where('userEmail', '==', callerEmailLower),
+                  limit(DEFAULT_COLLECTION_LIMIT),
+                )
+              : null
+            : query(
+                collection(db, colName),
+                where('ownerId', '==', workspaceOwnerId),
+                limit(MAX_DOCS_PER_COLLECTION),
+              );
       if (!q) return [];
       const snap = await getDocs(q);
       onQuota({ reads: Math.max(1, snap.size) });
@@ -440,7 +464,12 @@ export async function loadWorkspaceFromFirestore(
         .sort((a, b) => b.sortMs - a.sortMs)
         .map((entry) => entry.record);
     } catch (error) {
-      if (colName === 'employeeProfiles' || colName === 'ownerNotes' || colName === 'ownerPhoneTargets') {
+      if (
+        colName === 'employeeProfiles' ||
+        colName === 'ownerNotes' ||
+        colName === 'ownerPhoneTargets' ||
+        colName === 'attendanceLogs'
+      ) {
         // Non-fatal fallback if caller is not an admin/owner
         return [];
       }
@@ -475,6 +504,9 @@ export async function loadWorkspaceFromFirestore(
     followUpReminders,
     ownerNotes,
     ownerPhoneTargets,
+    vaultFiles,
+    attendanceLogs,
+    clientMessages,
   ] = await Promise.all([
     fetchCollection<Client>('clients'),
     fetchCollection<Deal>('deals'),
@@ -502,6 +534,9 @@ export async function loadWorkspaceFromFirestore(
     fetchCollection<FollowUpReminder>('followUpReminders'),
     fetchCollection<OwnerNote>('ownerNotes'),
     fetchCollection<OwnerPhoneTarget>('ownerPhoneTargets'),
+    fetchCollection<VaultFile>('vaultFiles'),
+    fetchCollection<AttendanceLog>('attendanceLogs'),
+    fetchCollection<ClientMessage>('clientMessages'),
   ]);
 
   return {
@@ -534,6 +569,9 @@ export async function loadWorkspaceFromFirestore(
       followUpReminders,
       ownerNotes,
       ownerPhoneTargets,
+      vaultFiles,
+      attendanceLogs,
+      clientMessages,
     },
   };
 }
@@ -610,6 +648,9 @@ export async function exportAllWorkspaceCollectionsForBackup(
     followUpReminders,
     ownerNotes,
     ownerPhoneTargets,
+    vaultFiles,
+    attendanceLogs,
+    clientMessages,
   ] = await Promise.all([
     fetchFullCollection<Client>('clients'),
     fetchFullCollection<Deal>('deals'),
@@ -637,6 +678,9 @@ export async function exportAllWorkspaceCollectionsForBackup(
     fetchFullCollection<FollowUpReminder>('followUpReminders'),
     fetchFullCollection<OwnerNote>('ownerNotes'),
     fetchFullCollection<OwnerPhoneTarget>('ownerPhoneTargets'),
+    fetchFullCollection<VaultFile>('vaultFiles'),
+    fetchFullCollection<AttendanceLog>('attendanceLogs'),
+    fetchFullCollection<ClientMessage>('clientMessages'),
   ]);
 
   return {
@@ -667,6 +711,9 @@ export async function exportAllWorkspaceCollectionsForBackup(
     followUpReminders,
     ownerNotes,
     ownerPhoneTargets,
+    vaultFiles,
+    attendanceLogs,
+    clientMessages,
   };
 }
 
@@ -692,6 +739,8 @@ export interface WorkspaceRealtimeOptions {
   callerEmail?: string;
   canReadAllEmployeeProfiles?: boolean;
   canReadOwnerNotes?: boolean;
+  isClientViewer?: boolean;
+  assignedClientIds?: string[];
 }
 
 export interface WorkspaceRealtimeController {
@@ -715,6 +764,11 @@ export function createWorkspaceRealtimeController(
   const callerEmailLower = normalizeEmail(options?.callerEmail ?? '');
   const canReadAllEmp = options?.canReadAllEmployeeProfiles ?? true;
   const canReadNotes = options?.canReadOwnerNotes ?? true;
+  const isClientViewer = options?.isClientViewer ?? false;
+  const assignedClientIds = (options?.assignedClientIds ?? [])
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0)
+    .slice(0, 10);
   const activeListeners = new Map<CollectionKey, { queryKey: string; unsub: Unsubscribe }>();
   let destroyed = false;
 
@@ -722,9 +776,28 @@ export function createWorkspaceRealtimeController(
     colName: CollectionKey,
     colLimit: number,
     preferOrderedQuery: boolean,
+    preferCompositeEmployeeQuery = true,
   ) => {
-    const useOrdered = preferOrderedQuery && isHighGrowthCollection(colName);
-    const queryKey = `${colName}:${colLimit}:${useOrdered ? 'ordered' : 'basic'}`;
+    const isEmployeeSelfQuery = colName === 'employeeProfiles' && !canReadAllEmp;
+    const isAttendanceSelfQuery = colName === 'attendanceLogs' && !canReadAllEmp;
+    const isScopedVaultQuery = colName === 'vaultFiles' && !canReadAllEmp;
+    const isClientMessagesScoped = colName === 'clientMessages' && isClientViewer;
+    const useOrdered =
+      !isEmployeeSelfQuery &&
+      !isAttendanceSelfQuery &&
+      !isScopedVaultQuery &&
+      !isClientMessagesScoped &&
+      preferOrderedQuery &&
+      isHighGrowthCollection(colName);
+    const queryKey = isEmployeeSelfQuery
+      ? `${colName}:${colLimit}:${preferCompositeEmployeeQuery ? 'emp_comp' : 'emp_email'}`
+      : isAttendanceSelfQuery
+        ? `${colName}:${colLimit}:att_self`
+        : isScopedVaultQuery
+          ? `${colName}:${colLimit}:${isClientViewer ? 'vault_client' : 'vault_staff'}`
+          : isClientMessagesScoped
+            ? `${colName}:${colLimit}:cmsg_${assignedClientIds.join('|')}`
+            : `${colName}:${colLimit}:${useOrdered ? 'ordered' : 'basic'}`;
     const existing = activeListeners.get(colName);
     if (existing && existing.queryKey === queryKey) {
       return;
@@ -738,26 +811,59 @@ export function createWorkspaceRealtimeController(
       activeListeners.delete(colName);
     }
 
-    const q =
-      colName === 'employeeProfiles' && !canReadAllEmp
+    const q = isEmployeeSelfQuery
+      ? preferCompositeEmployeeQuery
         ? query(
             collection(db, colName),
             where('ownerId', '==', workspaceOwnerId),
             where('email', '==', callerEmailLower),
             limit(5),
           )
-        : useOrdered
-          ? query(
-              collection(db, colName),
-              where('ownerId', '==', workspaceOwnerId),
-              orderBy('updatedAt', 'desc'),
-              limit(colLimit),
-            )
-          : query(
-              collection(db, colName),
-              where('ownerId', '==', workspaceOwnerId),
-              limit(colLimit),
-            );
+        : query(
+            collection(db, colName),
+            where('email', '==', callerEmailLower),
+            limit(10),
+          )
+      : isAttendanceSelfQuery
+        ? query(
+            collection(db, colName),
+            where('ownerId', '==', workspaceOwnerId),
+            where('userEmail', '==', callerEmailLower),
+            limit(colLimit),
+          )
+        : isScopedVaultQuery
+          ? isClientViewer
+            ? query(
+                collection(db, colName),
+                where('ownerId', '==', workspaceOwnerId),
+                where('accessScope', '==', 'client_shared'),
+                limit(colLimit),
+              )
+            : query(
+                collection(db, colName),
+                where('ownerId', '==', workspaceOwnerId),
+                where('accessScope', 'in', ['team', 'client_shared']),
+                limit(colLimit),
+              )
+          : isClientMessagesScoped
+            ? query(
+                collection(db, colName),
+                where('ownerId', '==', workspaceOwnerId),
+                where('clientId', 'in', assignedClientIds),
+                limit(colLimit),
+              )
+            : useOrdered
+              ? query(
+                  collection(db, colName),
+                  where('ownerId', '==', workspaceOwnerId),
+                  orderBy('updatedAt', 'desc'),
+                  limit(colLimit),
+                )
+              : query(
+                  collection(db, colName),
+                  where('ownerId', '==', workspaceOwnerId),
+                  limit(colLimit),
+                );
 
     const unsub = onSnapshot(
       q,
@@ -775,6 +881,11 @@ export function createWorkspaceRealtimeController(
                 : { id: docSnap.id, ...rest };
             return { record, sortMs };
           })
+          .filter(({ record }) =>
+            isEmployeeSelfQuery && !preferCompositeEmployeeQuery
+              ? record.ownerId === workspaceOwnerId
+              : true,
+          )
           .sort((a, b) => b.sortMs - a.sortMs)
           .map((entry) => entry.record);
 
@@ -801,9 +912,31 @@ export function createWorkspaceRealtimeController(
           error,
         });
         // If composite index is missing before `firebase deploy --only firestore:indexes`,
-        // downgrade gracefully to unordered ownerId query so UI never breaks.
+        // downgrade gracefully to unordered / single-field query so UI never breaks.
         if (useOrdered && code === 'failed-precondition' && !destroyed) {
-          attachCollectionListener(colName, colLimit, false);
+          attachCollectionListener(colName, colLimit, false, preferCompositeEmployeeQuery);
+          return;
+        }
+        if (
+          isEmployeeSelfQuery &&
+          preferCompositeEmployeeQuery &&
+          code === 'failed-precondition' &&
+          !destroyed
+        ) {
+          attachCollectionListener(colName, colLimit, preferOrderedQuery, false);
+          return;
+        }
+        // Optional PII/role-restricted collections shouldn't trigger global sync error banners for employees
+        if (
+          (isEmployeeSelfQuery || isAttendanceSelfQuery || isScopedVaultQuery || isClientMessagesScoped || colName === 'ownerPhoneTargets') &&
+          (code === 'permission-denied' || code === 'failed-precondition')
+        ) {
+          callbacks.onCollectionData(colName, [], {
+            fromCache: false,
+            hasPendingWrites: false,
+            hasMore: false,
+            limitApplied: colLimit,
+          });
           return;
         }
         callbacks.onError(colName, error);
@@ -829,6 +962,11 @@ export function createWorkspaceRealtimeController(
           targetUtilization: Number(s.targetUtilization ?? 78),
           mrrGoal: Number(s.mrrGoal ?? 500000),
           studioTheme: coerceTheme(s.studioTheme),
+          ...(typeof s.gstin === 'string' ? { gstin: s.gstin } : {}),
+          ...(typeof s.upiId === 'string' ? { upiId: s.upiId } : {}),
+          ...(typeof s.bankDetails === 'string' ? { bankDetails: s.bankDetails } : {}),
+          ...(typeof s.agencyAddress === 'string' ? { agencyAddress: s.agencyAddress } : {}),
+          ...(typeof s.agencyPhone === 'string' ? { agencyPhone: s.agencyPhone } : {}),
         },
         {
           fromCache: snap.metadata.fromCache,
@@ -855,6 +993,14 @@ export function createWorkspaceRealtimeController(
         if (colName === 'ownerPhoneTargets' && !canReadAllEmp) continue;
         if (colName === 'ownerNotes' && !canReadNotes) continue;
         if (colName === 'employeeProfiles' && !canReadAllEmp && !isValidEmailAddress(callerEmailLower)) {
+          continue;
+        }
+        if (colName === 'clientMessages' && isClientViewer && assignedClientIds.length === 0) {
+          callbacks.onCollectionData('clientMessages', [], {
+            fromCache: false,
+            hasPendingWrites: false,
+            hasMore: false,
+          });
           continue;
         }
         desired.add(colName);
@@ -970,6 +1116,31 @@ export async function updateFirestoreRecord(
   }
 }
 
+export async function batchUpdateFirestoreRecords(
+  colName: CollectionKey,
+  updates: Array<{ id: string; patch: Record<string, unknown> }>,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<void> {
+  if (updates.length === 0) return;
+  const CHUNK_SIZE = 350;
+  for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
+    const chunk = updates.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      batch.update(doc(db, colName, item.id), {
+        ...stripClientMetaFields(item.patch),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+      onQuota({ writes: chunk.length });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `${colName}/batch`);
+    }
+  }
+}
+
 export async function deleteFirestoreRecord(
   colName: CollectionKey,
   id: string,
@@ -1016,6 +1187,11 @@ export async function saveWorkspaceSettingsInFirestore(
         targetUtilization: Math.max(0, Math.min(100, Number(fullSettings.targetUtilization) || 78)),
         mrrGoal: Math.max(0, Math.min(100000000, Number(fullSettings.mrrGoal) || 0)),
         studioTheme: coerceTheme(fullSettings.studioTheme),
+        ...(fullSettings.gstin !== undefined ? { gstin: String(fullSettings.gstin).trim().slice(0, 40) } : {}),
+        ...(fullSettings.upiId !== undefined ? { upiId: String(fullSettings.upiId).trim().slice(0, 120) } : {}),
+        ...(fullSettings.bankDetails !== undefined ? { bankDetails: String(fullSettings.bankDetails).trim().slice(0, 300) } : {}),
+        ...(fullSettings.agencyAddress !== undefined ? { agencyAddress: String(fullSettings.agencyAddress).trim().slice(0, 300) } : {}),
+        ...(fullSettings.agencyPhone !== undefined ? { agencyPhone: String(fullSettings.agencyPhone).trim().slice(0, 40) } : {}),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -1027,6 +1203,11 @@ export async function saveWorkspaceSettingsInFirestore(
         targetUtilization: Math.max(0, Math.min(100, Number(fullSettings.targetUtilization) || 78)),
         mrrGoal: Math.max(0, Math.min(100000000, Number(fullSettings.mrrGoal) || 0)),
         studioTheme: coerceTheme(fullSettings.studioTheme),
+        ...(fullSettings.gstin !== undefined ? { gstin: String(fullSettings.gstin).trim().slice(0, 40) } : {}),
+        ...(fullSettings.upiId !== undefined ? { upiId: String(fullSettings.upiId).trim().slice(0, 120) } : {}),
+        ...(fullSettings.bankDetails !== undefined ? { bankDetails: String(fullSettings.bankDetails).trim().slice(0, 300) } : {}),
+        ...(fullSettings.agencyAddress !== undefined ? { agencyAddress: String(fullSettings.agencyAddress).trim().slice(0, 300) } : {}),
+        ...(fullSettings.agencyPhone !== undefined ? { agencyPhone: String(fullSettings.agencyPhone).trim().slice(0, 40) } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1245,9 +1426,19 @@ export async function reconcileWorkspaceAccessFromRoles(
         syncedCount += 1;
       } else {
         const raw = snap.data();
+        const rawSections = Array.isArray(raw.allowedSections)
+          ? [...raw.allowedSections.map(String)].sort().join('|')
+          : '';
+        const targetSections = safeSections ? [...safeSections].sort().join('|') : '';
+        const rawClients = Array.isArray(raw.assignedClientIds)
+          ? [...raw.assignedClientIds.map(String)].sort().join('|')
+          : '';
+        const targetClients = [...roleRec.assignedClientIds.slice(0, 25)].sort().join('|');
         const needsSync =
           raw.role !== roleRec.role ||
-          raw.status !== roleRec.status;
+          raw.status !== roleRec.status ||
+          rawSections !== targetSections ||
+          rawClients !== targetClients;
         if (needsSync) {
           batch.update(accessRef, {
             memberName: roleRec.name.trim().slice(0, 120) || 'Team Member',
@@ -1342,6 +1533,21 @@ export async function syncLocalWorkspaceToFirestore(
       ...r,
       ownerId: targetOwnerId,
     })),
+    vaultFiles: (localData.vaultFiles ?? []).map((r) => ({
+      ...r,
+      ownerId: targetOwnerId,
+      employeeEmail: normalizeEmail(r.employeeEmail || ''),
+    })),
+    attendanceLogs: (localData.attendanceLogs ?? []).map((r) => ({
+      ...r,
+      ownerId: targetOwnerId,
+      userEmail: normalizeEmail(r.userEmail || ''),
+    })),
+    clientMessages: (localData.clientMessages ?? []).map((r) => ({
+      ...r,
+      ownerId: targetOwnerId,
+      senderEmail: normalizeEmail(r.senderEmail || ''),
+    })),
   };
 
   // Ordered so clients & teamMembers commit first (satisfying relational rules)
@@ -1381,6 +1587,7 @@ export async function syncLocalWorkspaceToFirestore(
     pushCol('salesPerformance', scoped.salesPerformance);
     pushCol('ownerNotes', scoped.ownerNotes);
     pushCol('ownerPhoneTargets', scoped.ownerPhoneTargets ?? []);
+    pushCol('vaultFiles', scoped.vaultFiles ?? []);
   }
   pushCol('utmLinks', scoped.utmLinks);
   pushCol('creativeAssets', scoped.creativeAssets);
@@ -1389,6 +1596,8 @@ export async function syncLocalWorkspaceToFirestore(
   pushCol('recurringExpenses', scoped.recurringExpenses);
   pushCol('leadContacts', scoped.leadContacts);
   pushCol('followUpReminders', scoped.followUpReminders);
+  pushCol('attendanceLogs', scoped.attendanceLogs ?? []);
+  pushCol('clientMessages', scoped.clientMessages ?? []);
 
   const accessUpdates: { id: string; data: Record<string, unknown> }[] = [];
   if (canWriteAdminCollections) {

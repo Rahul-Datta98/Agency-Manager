@@ -147,10 +147,10 @@ test('brute-force rate limiting locks after 5 failed attempts (429 + Retry-After
   }
 });
 
-test('general API rate limiter enforces 80 requests per minute window', () => {
+test('general API rate limiter enforces 240 requests per minute window', () => {
   __resetSecurityAuthForTests();
   const ip = '192.0.2.44';
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 240; i++) {
     const check = checkGeneralApiRateLimit(ip);
     assert.equal(check.allowed, true);
   }

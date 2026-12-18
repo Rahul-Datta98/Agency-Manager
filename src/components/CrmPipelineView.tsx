@@ -88,6 +88,7 @@ interface CrmPipelineViewProps {
   onUpdateClient: (id: string, patch: Partial<Client>) => Promise<void>;
   onDeleteClient: (id: string) => Promise<void>;
   onCreateDeal: (deal: Deal) => Promise<void>;
+  onConvertLeadToClientBundle?: (lead: LeadContact) => Promise<void>;
   onUpdateDeal: (id: string, patch: Partial<Deal>) => Promise<void>;
   onDeleteDeal: (id: string) => Promise<void>;
   onDeleteQuotation?: (id: string) => void;
@@ -101,6 +102,9 @@ interface CrmPipelineViewProps {
   onCreateLeadContact: (lead: LeadContact) => Promise<void>;
   onBulkCreateLeadContacts: (leads: LeadContact[]) => Promise<void>;
   onUpdateLeadContact: (id: string, patch: Partial<LeadContact>) => Promise<void>;
+  onBulkUpdateLeadContacts?: (
+    updates: Array<{ id: string; patch: Partial<LeadContact> }>,
+  ) => Promise<void>;
   onDeleteLeadContact: (id: string) => Promise<void>;
   onCreateFollowUpReminder: (reminder: FollowUpReminder) => Promise<void>;
   onUpdateFollowUpReminder: (id: string, patch: Partial<FollowUpReminder>) => Promise<void>;
@@ -150,6 +154,7 @@ export function CrmPipelineView({
   onUpdateClient,
   onDeleteClient,
   onCreateDeal,
+  onConvertLeadToClientBundle,
   onUpdateDeal,
   onDeleteDeal,
   onDeleteQuotation,
@@ -163,6 +168,7 @@ export function CrmPipelineView({
   onCreateLeadContact,
   onBulkCreateLeadContacts,
   onUpdateLeadContact,
+  onBulkUpdateLeadContacts,
   onDeleteLeadContact,
   onCreateFollowUpReminder,
   onUpdateFollowUpReminder,
@@ -734,8 +740,10 @@ export function CrmPipelineView({
           onCreateLeadContact={onCreateLeadContact}
           onBulkCreateLeadContacts={onBulkCreateLeadContacts}
           onUpdateLeadContact={onUpdateLeadContact}
+          onBulkUpdateLeadContacts={onBulkUpdateLeadContacts}
           onDeleteLeadContact={onDeleteLeadContact}
           onCreateDeal={onCreateDeal}
+          onConvertLeadToClientBundle={onConvertLeadToClientBundle}
           onScheduleFollowUp={(prefill) => {
             setPendingReminderPrefill(prefill);
             setSubTab('reminders');

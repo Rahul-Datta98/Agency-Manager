@@ -1260,6 +1260,8 @@ export function countDatasetRecords(data: {
   leadContacts?: unknown[];
   ownerNotes?: unknown[];
   ownerPhoneTargets?: unknown[];
+  attendanceLogs?: unknown[];
+  clientMessages?: unknown[];
 }): number {
   return (
     data.clients.length +
@@ -1284,8 +1286,20 @@ export function countDatasetRecords(data: {
     (data.recurringExpenses?.length ?? 0) +
     (data.leadContacts?.length ?? 0) +
     (data.ownerNotes?.length ?? 0) +
-    (data.ownerPhoneTargets?.length ?? 0)
+    (data.ownerPhoneTargets?.length ?? 0) +
+    (data.attendanceLogs?.length ?? 0) +
+    (data.clientMessages?.length ?? 0)
   );
+}
+
+/**
+ * Maps legacy stored roles (e.g. `account_manager`) into the 3 active profile styles
+ * (`owner`, `creative_media` Employee, `client_viewer` Client) without deleting stored docs.
+ */
+export function normalizeProfileRole(role: string): 'owner' | 'creative_media' | 'client_viewer' {
+  if (role === 'owner') return 'owner';
+  if (role === 'client_viewer') return 'client_viewer';
+  return 'creative_media';
 }
 
 export function canManageTeamForRole(role: string): boolean {
@@ -1293,7 +1307,7 @@ export function canManageTeamForRole(role: string): boolean {
 }
 
 export function canEditFinanceForRole(role: string): boolean {
-  return role === 'owner' || role === 'account_manager';
+  return role === 'owner';
 }
 
 export function canEditOperationsForRole(role: string): boolean {
@@ -1303,13 +1317,11 @@ export function canEditOperationsForRole(role: string): boolean {
 const VALID_ASSIGNABLE_SET = new Set<string>(ALL_ASSIGNABLE_SECTIONS.map((s) => s.id));
 
 export function getDefaultSectionsForRole(role: WorkspaceRoleType): NavSection[] {
-  switch (role) {
+  switch (normalizeProfileRole(role)) {
     case 'owner':
       return ALL_ASSIGNABLE_SECTIONS.map((s) => s.id);
-    case 'account_manager':
-      return ['copilot', 'calendar', 'overview', 'discuss', 'crm', 'sales', 'campaigns', 'deliverables', 'time', 'finance', 'hr', 'helpdesk', 'knowledge', 'portal'];
     case 'creative_media':
-      return ['copilot', 'calendar', 'discuss', 'crm', 'campaigns', 'deliverables', 'time', 'hr', 'helpdesk', 'knowledge'];
+      return ['crm', 'discuss', 'time', 'calendar', 'hr'];
     case 'client_viewer':
       return ['portal', 'deliverables', 'helpdesk'];
     default:
