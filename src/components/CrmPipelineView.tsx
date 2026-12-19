@@ -31,6 +31,7 @@ import type {
   HelpdeskTicket,
   Invoice,
   LeadContact,
+  LeadRoutingRule,
   Quotation,
   TimeEntry,
 } from '../types/erp';
@@ -62,6 +63,17 @@ import {
   generateUniqueRecordCode,
   getEffectiveUniqueCode,
 } from '../utils/uniqueIdLookup';
+import {
+  ACTIVITY_PLAN_PRESETS,
+  buildPlanReminders,
+  computeDealActivityBadges,
+  encodeLostReasonNote,
+  LOST_REASONS,
+  predictDealProbability,
+} from '../utils/crmEnterpriseSuite';
+import { CrmInsightsTab } from './CrmInsightsTab';
+import type { LeaveRequest, SalesPerformanceRecord, TeamMember } from '../types/erp';
+import { CalendarPlus, Sparkles, Trophy } from 'lucide-react';
 
 interface CrmPipelineViewProps {
   ownerId: string;
@@ -77,6 +89,9 @@ interface CrmPipelineViewProps {
   deals: Deal[];
   leadContacts: LeadContact[];
   followUpReminders?: FollowUpReminder[];
+  salesPerformance?: SalesPerformanceRecord[];
+  teamMembers?: TeamMember[];
+  leaveRequests?: LeaveRequest[];
   timeEntries: TimeEntry[];
   quotations?: Quotation[];
   campaigns?: Campaign[];
@@ -106,14 +121,25 @@ interface CrmPipelineViewProps {
     updates: Array<{ id: string; patch: Partial<LeadContact> }>,
   ) => Promise<void>;
   onDeleteLeadContact: (id: string) => Promise<void>;
+  leadRoutingRules?: LeadRoutingRule[];
+  onCreateLeadRoutingRule?: (rule: LeadRoutingRule) => Promise<void>;
+  onUpdateLeadRoutingRule?: (id: string, patch: Partial<LeadRoutingRule>) => Promise<void>;
+  onDeleteLeadRoutingRule?: (id: string) => Promise<void>;
   onCreateFollowUpReminder: (reminder: FollowUpReminder) => Promise<void>;
   onUpdateFollowUpReminder: (id: string, patch: Partial<FollowUpReminder>) => Promise<void>;
   onDeleteFollowUpReminder: (id: string) => Promise<void>;
   onConvertDealToClient: (deal: Deal, newClient: Client) => Promise<void>;
   onCreateQuotationFromDeal?: (deal: Deal) => void;
   onOpenChatter?: (ctx: ChatterRecordContext) => void;
+  onCreateTaskFromCallTip?: (payload: {
+    clientId: string;
+    businessName: string;
+    title: string;
+    notes: string;
+    dueDate: string;
+  }) => Promise<void> | void;
   onNotify?: (msg: string) => void;
-  initialSubTab?: 'pipeline' | 'clients' | 'sheet' | 'reminders';
+  initialSubTab?: 'pipeline' | 'clients' | 'sheet' | 'reminders' | 'insights';
   onSubTabChange?: (tab: 'pipeline' | 'clients' | 'sheet' | 'reminders') => void;
   hasMoreLeads?: boolean;
   loadingMoreLeads?: boolean;
@@ -143,6 +169,9 @@ export function CrmPipelineView({
   deals,
   leadContacts,
   followUpReminders = [],
+  salesPerformance = [],
+  teamMembers = [],
+  leaveRequests = [],
   timeEntries,
   quotations = [],
   campaigns = [],
@@ -170,12 +199,17 @@ export function CrmPipelineView({
   onUpdateLeadContact,
   onBulkUpdateLeadContacts,
   onDeleteLeadContact,
+  leadRoutingRules = [],
+  onCreateLeadRoutingRule,
+  onUpdateLeadRoutingRule,
+  onDeleteLeadRoutingRule,
   onCreateFollowUpReminder,
   onUpdateFollowUpReminder,
   onDeleteFollowUpReminder,
   onConvertDealToClient,
   onCreateQuotationFromDeal,
   onOpenChatter,
+  onCreateTaskFromCallTip,
   onNotify,
   initialSubTab,
   onSubTabChange,
@@ -183,15 +217,25 @@ export function CrmPipelineView({
   loadingMoreLeads = false,
   onLoadMoreLeads,
 }: CrmPipelineViewProps) {
-  const [subTab, setSubTab] = useState<'pipeline' | 'clients' | 'sheet' | 'reminders'>(
+  const [subTab, setSubTab] = useState<'pipeline' | 'clients' | 'sheet' | 'reminders' | 'insights'>(
     initialSubTab ?? 'pipeline',
   );
   const [pendingReminderPrefill, setPendingReminderPrefill] =
     useState<FollowUpReminderPrefill | null>(null);
+  const [lostDealTarget, setLostDealTarget] = useState<Deal | null>(null);
+  const [lostReason, setLostReason] = useState<string>(LOST_REASONS[0]);
+  const [lostCompetitor, setLostCompetitor] = useState('');
+  const [lostDetail, setLostDetail] = useState('');
+  const [planDealTarget, setPlanDealTarget] = useState<Deal | null>(null);
+  const [planPresetId, setPlanPresetId] = useState<string>(ACTIVITY_PLAN_PRESETS[0].id);
+  const [probReasons, setProbReasons] = useState<string[]>([]);
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
-  const switchSubTab = (next: 'pipeline' | 'clients' | 'sheet' | 'reminders') => {
+  const switchSubTab = (next: 'pipeline' | 'clients' | 'sheet' | 'reminders' | 'insights') => {
     setSubTab(next);
-    onSubTabChange?.(next);
+    if (next !== 'insights') {
+      onSubTabChange?.(next);
+    }
   };
 
   useEffect(() => {
@@ -504,17 +548,65 @@ export function CrmPipelineView({
     }
   };
 
+  const requestStageChange = (deal: Deal, targetStage: DealStage) => {
+    if (targetStage === 'lost' && deal.stage !== 'lost') {
+      setLostDealTarget(deal);
+      setLostReason(LOST_REASONS[0]);
+      setLostCompetitor('');
+      setLostDetail('');
+      return;
+    }
+    const stageMeta = DEAL_STAGES.find((s) => s.value === targetStage);
+    void onUpdateDeal(deal.id, {
+      stage: targetStage,
+      probability: stageMeta ? stageMeta.defaultProb : deal.probability,
+    });
+  };
+
+  const handleConfirmLostReason = async () => {
+    if (!lostDealTarget) return;
+    const nextNotes = encodeLostReasonNote(
+      lostDealTarget.notes,
+      lostReason,
+      lostCompetitor,
+      lostDetail,
+    );
+    await onUpdateDeal(lostDealTarget.id, {
+      stage: 'lost',
+      probability: 0,
+      notes: nextNotes,
+    });
+    onNotify?.(`Archived ${lostDealTarget.title} as Lost (${lostReason})`);
+    setLostDealTarget(null);
+  };
+
+  const handleApplyActivityPlan = async () => {
+    if (!planDealTarget) return;
+    const items = buildPlanReminders(
+      planPresetId,
+      planDealTarget,
+      ownerId,
+      currentUserName || repPool[0] || 'Unassigned',
+      currentUserName || 'Owner',
+      todayIso,
+    );
+    for (const item of items) {
+      await onCreateFollowUpReminder({
+        id: generateSafeId('rem'),
+        ...item,
+      });
+    }
+    onNotify?.(`Queued ${items.length} activity plan steps for ${planDealTarget.companyName}!`);
+    setPlanDealTarget(null);
+  };
+
   const handleDropOnStage = (targetStage: DealStage) => {
     if (!dragDealId) return;
     const found = deals.find((d) => d.id === dragDealId);
     setDragDealId(null);
     setDragOverStage(null);
     if (!found || found.stage === targetStage) return;
-    const stageMeta = DEAL_STAGES.find((s) => s.value === targetStage);
-    void onUpdateDeal(found.id, {
-      stage: targetStage,
-      probability: stageMeta ? stageMeta.defaultProb : found.probability,
-    });
+    requestStageChange(found, targetStage);
   };
 
   const handleConvertDeal = async (deal: Deal) => {
@@ -619,6 +711,18 @@ export function CrmPipelineView({
             >
               <BellRing className="w-3.5 h-3.5" />
               Call Reminders ({activeRemindersCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => switchSubTab('insights')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-extrabold rounded-lg transition whitespace-nowrap ${
+                subTab === 'insights'
+                  ? 'bg-[#14121E] text-[var(--studio-pop)]'
+                  : 'text-[#14121E] hover:bg-white'
+              }`}
+            >
+              <Trophy className="w-3.5 h-3.5" />
+              Insights &amp; Funnel
             </button>
           </div>
           {isOwner && (
@@ -736,6 +840,12 @@ export function CrmPipelineView({
           existingDeals={deals}
           automationConfig={automationConfig}
           repPool={repPool}
+          teamMembers={teamMembers}
+          leaveRequests={leaveRequests}
+          leadRoutingRules={leadRoutingRules}
+          onCreateLeadRoutingRule={onCreateLeadRoutingRule}
+          onUpdateLeadRoutingRule={onUpdateLeadRoutingRule}
+          onDeleteLeadRoutingRule={onDeleteLeadRoutingRule}
           onLogCallClick={(lead) => onLogCallClick?.(lead.businessName)}
           onCreateLeadContact={onCreateLeadContact}
           onBulkCreateLeadContacts={onBulkCreateLeadContacts}
@@ -771,7 +881,31 @@ export function CrmPipelineView({
           onCreateReminder={onCreateFollowUpReminder}
           onUpdateReminder={onUpdateFollowUpReminder}
           onDeleteReminder={onDeleteFollowUpReminder}
+          onCreateTaskFromCallTip={onCreateTaskFromCallTip}
           onNotify={onNotify}
+        />
+      )}
+
+      {/* Sub-view: Cohort Funnel, Lost Reasons, Unattended Leads & Sales Gamification */}
+      {subTab === 'insights' && (
+        <CrmInsightsTab
+          currency={currency}
+          leads={leadContacts}
+          deals={deals}
+          reminders={followUpReminders}
+          salesPerformance={salesPerformance}
+          todayIso={todayIso}
+          onQuickFollowUpLead={(lead) => {
+            setPendingReminderPrefill({
+              leadId: lead.id,
+              businessName: lead.businessName,
+              contactName: lead.contactPerson,
+              phone: lead.phone,
+              clientRemarks: lead.notes || 'Initial discovery call',
+            });
+            setSubTab('reminders');
+          }}
+          onOpenDeal={(deal) => openEditDealModal(deal)}
         />
       )}
 
@@ -966,7 +1100,7 @@ export function CrmPipelineView({
                                   client.health === 'at_risk'
                                     ? 'bg-rose-500 text-white'
                                     : client.health === 'expansion'
-                                      ? 'bg-[var(--studio-accent)] text-white'
+                                      ? 'bg-[var(--studio-accent)] text-[var(--studio-accent-fg)]'
                                       : 'bg-[var(--studio-pop)] text-[#14121E]'
                                 }`}
                               >
@@ -1179,18 +1313,35 @@ export function CrmPipelineView({
                               {deal.serviceLines.slice(0, 3).join(' · ') || 'Agency Retainer'}
                             </p>
 
+                            {(() => {
+                              const act = computeDealActivityBadges(deal, followUpReminders, chatterLogs, todayIso);
+                              if (act.totalOpen === 0) return null;
+                              return (
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                  {act.overdueCount > 0 && (
+                                    <span className="rounded bg-[#FFE4E6] px-1.5 py-0.5 text-[10px] font-extrabold text-[#9F1239]">
+                                      {act.overdueCount} Overdue
+                                    </span>
+                                  )}
+                                  {act.todayCount > 0 && (
+                                    <span className="rounded bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-extrabold text-[#92400E]">
+                                      {act.todayCount} Today
+                                    </span>
+                                  )}
+                                  {act.upcomingCount > 0 && (
+                                    <span className="rounded bg-[#CCFBF1] px-1.5 py-0.5 text-[10px] font-extrabold text-[#0F766E]">
+                                      {act.upcomingCount} Upcoming
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
+
                             <div className="pt-2 border-t-2 border-dashed border-[#14121E]/15 flex flex-wrap items-center justify-between gap-1.5">
                               <select
                                 aria-label={`Stage for ${deal.title}`}
                                 value={deal.stage}
-                                onChange={(e) => {
-                                  const nextStage = e.target.value as DealStage;
-                                  const match = DEAL_STAGES.find((s) => s.value === nextStage);
-                                  void onUpdateDeal(deal.id, {
-                                    stage: nextStage,
-                                    probability: match ? match.defaultProb : deal.probability,
-                                  });
-                                }}
+                                onChange={(e) => requestStageChange(deal, e.target.value as DealStage)}
                                 className="text-[11px] font-bold border-2 border-[#14121E] rounded-md px-1.5 py-0.5 bg-[var(--studio-canvas)] text-[#14121E]"
                               >
                                 {DEAL_STAGES.map((opt) => (
@@ -1201,6 +1352,19 @@ export function CrmPipelineView({
                               </select>
 
                               <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPlanDealTarget(deal);
+                                    const matchPreset = ACTIVITY_PLAN_PRESETS.find((p) => p.recommendedStage === deal.stage);
+                                    setPlanPresetId(matchPreset?.id || ACTIVITY_PLAN_PRESETS[0].id);
+                                  }}
+                                  title="Launch Multi-Step Activity Plan"
+                                  aria-label={`Launch activity plan for ${deal.title}`}
+                                  className="p-1 text-[#6D28D9] bg-[#EDE9FE] hover:bg-[#D7FF40] hover:text-[#14121E] border border-[#14121E] rounded-md transition"
+                                >
+                                  <CalendarPlus className="w-3.5 h-3.5" />
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => openEditDealModal(deal)}
@@ -1977,9 +2141,37 @@ export function CrmPipelineView({
               />
             </div>
             <div>
-              <label htmlFor="deal-prob" className="block text-xs font-bold text-[#14121E] mb-1">
-                Win Probability (%)
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="deal-prob" className="block text-xs font-bold text-[#14121E]">
+                  Win Probability (%)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tempDeal: Deal = {
+                      id: editingDeal?.id || 'tmp',
+                      ownerId,
+                      title: dTitle,
+                      companyName: dCompany,
+                      contactName: dContact,
+                      contactEmail: dEmail,
+                      stage: dStage,
+                      value: Number(dValue) || 0,
+                      probability: Number(dProb) || 0,
+                      expectedCloseDate: dCloseDate,
+                      serviceLines: dServices,
+                      notes: dNotes,
+                    };
+                    const pred = predictDealProbability(tempDeal, followUpReminders, chatterLogs, todayIso);
+                    setDProb(String(pred.probability));
+                    setProbReasons(pred.reasons);
+                  }}
+                  className="inline-flex items-center gap-1 text-[10px] font-extrabold text-[#6D28D9] hover:underline"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  AI Predict
+                </button>
+              </div>
               <input
                 id="deal-prob"
                 type="number"
@@ -1989,6 +2181,11 @@ export function CrmPipelineView({
                 onChange={(e) => setDProb(e.target.value)}
                 className="studio-input font-mono tabular-nums"
               />
+              {probReasons.length > 0 && (
+                <div className="mt-1 text-[10px] text-[#5B586B]">
+                  {probReasons.join(' · ')}
+                </div>
+              )}
             </div>
           </div>
 
@@ -2128,6 +2325,96 @@ export function CrmPipelineView({
           onNotify={onNotify}
         />
       )}
+      {/* Structured Lost Reason Modal */}
+      <Modal
+        open={Boolean(lostDealTarget)}
+        onClose={() => setLostDealTarget(null)}
+        title="Archive Deal — Select Lost Reason"
+        subtitle={lostDealTarget ? `${lostDealTarget.title} · ${lostDealTarget.companyName}` : ''}
+      >
+        <div className="space-y-3">
+          <label className="block space-y-1">
+            <span className="text-xs font-bold text-[#14121E]">Standardized Lost Reason *</span>
+            <select
+              value={lostReason}
+              onChange={(e) => setLostReason(e.target.value)}
+              className="studio-input text-xs font-bold"
+            >
+              {LOST_REASONS.map((r) => (
+                <option key={r} value={r}>{r}</option>
+              ))}
+            </select>
+          </label>
+          <input
+            type="text"
+            value={lostCompetitor}
+            onChange={(e) => setLostCompetitor(e.target.value)}
+            placeholder="Competitor name (optional, e.g., AgencyX)"
+            className="studio-input text-xs"
+          />
+          <textarea
+            rows={2}
+            value={lostDetail}
+            onChange={(e) => setLostDetail(e.target.value)}
+            placeholder="Short debrief note (what to improve next time)..."
+            className="studio-input text-xs"
+          />
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setLostDealTarget(null)} className="studio-btn-outline px-4 py-2 text-xs">
+              Cancel
+            </button>
+            <button type="button" onClick={() => void handleConfirmLostReason()} className="studio-btn-primary px-4 py-2 text-xs">
+              Save Lost Reason
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Multi-Step Activity Plan Modal */}
+      <Modal
+        open={Boolean(planDealTarget)}
+        onClose={() => setPlanDealTarget(null)}
+        title="Launch Multi-Step Activity Plan"
+        subtitle={planDealTarget ? `Auto-queues timed follow-ups for ${planDealTarget.companyName}` : ''}
+      >
+        <div className="space-y-3">
+          <div className="space-y-2">
+            {ACTIVITY_PLAN_PRESETS.map((preset) => (
+              <label
+                key={preset.id}
+                className={`block cursor-pointer rounded-xl border-2 p-3 transition ${
+                  planPresetId === preset.id
+                    ? 'border-[#14121E] bg-[#D7FF40]/35'
+                    : 'border-[#14121E]/20 bg-[#F5F2EB]'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <input
+                    type="radio"
+                    name="activity-plan"
+                    checked={planPresetId === preset.id}
+                    onChange={() => setPlanPresetId(preset.id)}
+                    className="accent-[#7C3AED]"
+                  />
+                  <span className="font-display text-sm font-extrabold text-[#14121E]">
+                    {preset.name}
+                  </span>
+                </div>
+                <p className="text-xs text-[#5B586B] mt-1 pl-5">{preset.summary}</p>
+              </label>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setPlanDealTarget(null)} className="studio-btn-outline px-4 py-2 text-xs">
+              Cancel
+            </button>
+            <button type="button" onClick={() => void handleApplyActivityPlan()} className="studio-btn-pop px-4 py-2 text-xs">
+              <CalendarPlus className="w-3.5 h-3.5" />
+              Queue Sequence
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

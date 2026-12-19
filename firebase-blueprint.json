@@ -703,6 +703,8 @@
         "visitStatus": { "type": "string", "enum": ["none", "going_to_visit", "on_visit", "visited_client"] },
         "visitUpdatedAt": { "type": "string", "maxLength": 64 },
         "visitUpdatedBy": { "type": "string", "maxLength": 100 },
+        "callUpdates": { "type": "array", "maxItems": 20 },
+        "lastCallStudyBrief": { "type": "string", "maxLength": 1000 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -915,6 +917,127 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "RecruitmentCandidate": {
+      "title": "RecruitmentCandidate",
+      "description": "HR hiring candidate record synced across Owners and Admin.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "roleTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "source": { "type": "string", "maxLength": 80 },
+        "expectedMonthlySalary": { "type": "number" },
+        "resumeUrl": { "type": "string", "maxLength": 500 },
+        "stage": {
+          "type": "string",
+          "enum": ["applied", "screening", "interview", "offer", "hired", "rejected"]
+        },
+        "interviewNotes": { "type": "string", "maxLength": 1200 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "fullName",
+        "roleTitle",
+        "department",
+        "email",
+        "phone",
+        "source",
+        "expectedMonthlySalary",
+        "resumeUrl",
+        "stage",
+        "interviewNotes",
+        "createdAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommsBroadcast": {
+      "title": "CommsBroadcast",
+      "description": "Shared outbound Email, SMS, or WhatsApp broadcast draft and delivery log.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "channel": { "type": "string", "enum": ["Email", "SMS", "WhatsApp"] },
+        "audience": { "type": "string", "enum": ["All Leads", "Active Clients", "Follow-Up Due"] },
+        "subject": { "type": "string", "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "recipientCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "queued", "sent"] },
+        "sentBy": { "type": "string", "maxLength": 120 },
+        "sentAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "channel",
+        "audience",
+        "subject",
+        "body",
+        "recipientCount",
+        "status",
+        "sentBy",
+        "sentAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NpsSurveyResponse": {
+      "title": "NpsSurveyResponse",
+      "description": "Client pulse NPS satisfaction response synced across agency team.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "score": { "type": "number" },
+        "feedback": { "type": "string", "maxLength": 1000 },
+        "submittedBy": { "type": "string", "maxLength": 120 },
+        "submittedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "clientName",
+        "score",
+        "feedback",
+        "submittedBy",
+        "submittedAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeadRoutingRule": {
+      "title": "LeadRoutingRule",
+      "description": "Shared rule-based lead assignment rule synced across sales team.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "matchField": { "type": "string", "enum": ["area", "category", "source", "minValue"] },
+        "matchValue": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "assigneeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "label",
+        "matchField",
+        "matchValue",
+        "assigneeName",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1049,6 +1172,22 @@
     "/clientMessages/{msgId}": {
       "schema": { "$ref": "#/entities/ClientMessage" },
       "description": "Dedicated Client Portal chat thread strictly scoped by clientId and separated from internal Discussions."
+    },
+    "/recruitmentCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/RecruitmentCandidate" },
+      "description": "HR hiring pipeline candidates restricted to internal agency team (managed by Owner/Admin/Finance editors)."
+    },
+    "/commsBroadcasts/{broadcastId}": {
+      "schema": { "$ref": "#/entities/CommsBroadcast" },
+      "description": "Email, SMS, and WhatsApp broadcast drafts and delivery log shared across internal team."
+    },
+    "/npsSurveys/{surveyId}": {
+      "schema": { "$ref": "#/entities/NpsSurveyResponse" },
+      "description": "Client Pulse NPS survey scores and feedback shared across internal team."
+    },
+    "/leadRoutingRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/LeadRoutingRule" },
+      "description": "Rule-based lead assignment rules synced live across all sales reps."
     }
   }
 }

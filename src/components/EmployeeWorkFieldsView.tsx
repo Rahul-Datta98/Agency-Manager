@@ -3,6 +3,8 @@ import {
   ArrowUpRight,
   Briefcase,
   CalendarDays,
+  CalendarOff,
+  Check,
   CheckCheck,
   CheckCircle2,
   Clock,
@@ -14,6 +16,7 @@ import {
   MessageSquare,
   Navigation,
   PhoneCall,
+  Plus,
   Search,
   Table2,
   Trophy,
@@ -21,6 +24,8 @@ import {
   X,
 } from 'lucide-react';
 import { AttendancePanel } from './AttendancePanel';
+import { ConfirmDeleteButton, useCanDelete } from './ConfirmDeleteButton';
+import { Modal } from './Modal';
 import type {
   AttendanceLog,
   CalendarEvent,
@@ -30,12 +35,29 @@ import type {
   FollowUpReminder,
   LeadContact,
   LeadContactStatus,
+  LeaveRequest,
+  LeaveStatus,
+  LeaveType,
   NavSection,
   TaskStatus,
+  TeamMember,
   TimeEntry,
 } from '../types/erp';
-import { CLIENT_VISIT_STATUSES, LEAD_CONTACT_STATUSES, TASK_STATUSES } from '../types/erp';
+import {
+  CLIENT_VISIT_STATUSES,
+  LEAD_CONTACT_STATUSES,
+  LEAVE_TYPES,
+  TASK_STATUSES,
+} from '../types/erp';
 import { isSafeHttpUrl } from '../utils/erpCalculations';
+import {
+  buildEmployeeAttendanceMonthSummary,
+  calculateInclusiveLeaveDays,
+  filterLeaveRequestsForEmployee,
+  findEmployeeMatchingMember,
+  HR_POLICY_HIGHLIGHTS,
+} from '../utils/hrEmployeeUtils';
+import { computeLeaveQuotasForEmployee } from '../utils/hrPayroll';
 import { buildSafeTelHref } from '../utils/leadSheetUtils';
 import {
   buildEmployeeWorkingDataset,
@@ -43,7 +65,7 @@ import {
   EMPLOYEE_REQUIRED_TASK_FIELDS,
 } from '../utils/workspaceTabs';
 
-type EmployeeFieldTab = 'leads' | 'attendance' | 'reminders' | 'tasks' | 'schedule';
+type EmployeeFieldTab = 'leads' | 'attendance' | 'hr' | 'reminders' | 'tasks' | 'schedule';
 
 interface EmployeeWorkFieldsViewProps {
   viewerName: string;
@@ -54,6 +76,8 @@ interface EmployeeWorkFieldsViewProps {
   calendarEvents: CalendarEvent[];
   timeEntries: TimeEntry[];
   attendanceLogs?: AttendanceLog[];
+  leaveRequests?: LeaveRequest[];
+  teamMembers?: TeamMember[];
   employeeProfiles: EmployeeProfile[];
   allowedSections?: Set<NavSection>;
   onUpdateLeadStatus: (id: string, status: LeadContactStatus) => Promise<void> | void;
@@ -65,6 +89,13 @@ interface EmployeeWorkFieldsViewProps {
   ) => Promise<void> | void;
   onClockIn?: (notes: string) => void | Promise<void>;
   onClockOut?: (logId: string, notes: string) => void | Promise<void>;
+  onAddLeaveRequest?: (input: Omit<LeaveRequest, 'id' | 'ownerId'>) => void;
+  onUpdateLeaveStatus?: (id: string, status: LeaveStatus) => void;
+  onDeleteLeaveRequest?: (id: string) => void;
+  onDeleteLeadContact?: (id: string) => Promise<void> | void;
+  onDeleteTask?: (id: string) => Promise<void> | void;
+  onDeleteReminder?: (id: string) => Promise<void> | void;
+  onDeleteAttendanceLog?: (id: string) => Promise<void> | void;
   onLogCallClick?: (targetName: string) => void;
   onOpenApp: (section: NavSection) => void;
   onOpenCrmTab?: (subTab: 'pipeline' | 'clients' | 'sheet' | 'reminders') => void;
@@ -88,6 +119,8 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
   calendarEvents,
   timeEntries,
   attendanceLogs = [],
+  leaveRequests = [],
+  teamMembers = [],
   employeeProfiles,
   allowedSections,
   onUpdateLeadStatus,
@@ -96,13 +129,29 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
   onUpdateReminderVisitStatus,
   onClockIn,
   onClockOut,
+  onAddLeaveRequest,
+  onUpdateLeaveStatus,
+  onDeleteLeaveRequest,
+  onDeleteLeadContact,
+  onDeleteTask,
+  onDeleteReminder,
+  onDeleteAttendanceLog,
   onLogCallClick,
   onOpenApp,
   onOpenCrmTab,
 }) => {
+  const canDelete = useCanDelete();
   const [activeFieldTab, setActiveFieldTab] = useState<EmployeeFieldTab>('leads');
   const [onlyMine, setOnlyMine] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const currentMonthYm = todayIso.slice(0, 7);
+  const [leaveModalOpen, setLeaveModalOpen] = useState(false);
+  const [lType, setLType] = useState<LeaveType>('Paid Time Off');
+  const [lStart, setLStart] = useState(todayIso);
+  const [lEnd, setLEnd] = useState(todayIso);
+  const [lDays, setLDays] = useState(1);
+  const [lNotes, setLNotes] = useState('');
 
   const work = useMemo(
     () =>
@@ -132,11 +181,64 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
     ],
   );
 
+  const matchedIdentity = useMemo(
+    () =>
+      findEmployeeMatchingMember({
+        viewerEmail,
+        viewerName,
+        teamMembers,
+        employeeProfiles,
+      }),
+    [viewerEmail, viewerName, teamMembers, employeeProfiles],
+  );
+
+  const visibleHrLeaves = useMemo(() => {
+    if (canDelete) return leaveRequests;
+    return filterLeaveRequestsForEmployee(leaveRequests, {
+      memberIds: [matchedIdentity.matchedProfile?.id, matchedIdentity.memberId],
+      memberNames: [matchedIdentity.matchedProfile?.fullName, matchedIdentity.memberName, viewerName],
+    });
+  }, [canDelete, leaveRequests, matchedIdentity, viewerName]);
+
+  const myQuotas = useMemo(
+    () =>
+      computeLeaveQuotasForEmployee({
+        employeeId: matchedIdentity.matchedProfile?.id ?? (matchedIdentity.memberId || undefined),
+        employeeName:
+          matchedIdentity.matchedProfile?.fullName || matchedIdentity.memberName || viewerName || 'Team Member',
+        leaveRequests,
+      }),
+    [matchedIdentity, viewerName, leaveRequests],
+  );
+
+  const myAttendanceMonth = useMemo(
+    () => buildEmployeeAttendanceMonthSummary(attendanceLogs, viewerEmail, currentMonthYm),
+    [attendanceLogs, viewerEmail, currentMonthYm],
+  );
+
+  const handleSubmitQuickLeave = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddLeaveRequest || !matchedIdentity.memberId) return;
+    onAddLeaveRequest({
+      memberId: matchedIdentity.memberId,
+      memberName: matchedIdentity.memberName,
+      leaveType: lType,
+      startDate: lStart,
+      endDate: lEnd >= lStart ? lEnd : lStart,
+      days: Math.max(0.5, Math.min(90, Number(lDays) || 1)),
+      status: 'pending',
+      notes: lNotes.trim(),
+    });
+    setLeaveModalOpen(false);
+    setLNotes('');
+  };
+
   const canSee = (sec: NavSection) => !allowedSections || allowedSections.has(sec);
 
   const subTabs: { id: EmployeeFieldTab; label: string; count: number }[] = [
     { id: 'leads', label: 'Lead Sheet', count: work.leads.length },
     { id: 'attendance', label: 'Attendance (In/Out)', count: attendanceLogs.length },
+    { id: 'hr', label: 'Leave & HR', count: visibleHrLeaves.length },
     { id: 'reminders', label: 'Call Reminders', count: work.reminders.length },
     { id: 'tasks', label: 'Deliverables', count: work.tasks.length },
     { id: 'schedule', label: 'Calendar & Time', count: work.schedule.length },
@@ -415,20 +517,29 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
                             {lead.generatedBy ? ` · Rep: ${lead.generatedBy}` : ''}
                           </div>
                         </div>
-                        <select
-                          aria-label={`Update status for ${lead.businessName}`}
-                          value={lead.status}
-                          onChange={(e) =>
-                            void onUpdateLeadStatus(lead.id, e.target.value as LeadContactStatus)
-                          }
-                          className={`rounded-lg border-2 border-[#14121E] px-2 py-1 text-[11px] font-extrabold shrink-0 ${LEAD_STATUS_BADGE[lead.status]}`}
-                        >
-                          {LEAD_CONTACT_STATUSES.map((st) => (
-                            <option key={st.value} value={st.value}>
-                              {st.label}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <select
+                            aria-label={`Update status for ${lead.businessName}`}
+                            value={lead.status}
+                            onChange={(e) =>
+                              void onUpdateLeadStatus(lead.id, e.target.value as LeadContactStatus)
+                            }
+                            className={`rounded-lg border-2 border-[#14121E] px-2 py-1 text-[11px] font-extrabold shrink-0 ${LEAD_STATUS_BADGE[lead.status]}`}
+                          >
+                            {LEAD_CONTACT_STATUSES.map((st) => (
+                              <option key={st.value} value={st.value}>
+                                {st.label}
+                              </option>
+                            ))}
+                          </select>
+                          {onDeleteLeadContact && (
+                            <ConfirmDeleteButton
+                              ariaLabel={`Delete lead ${lead.businessName}`}
+                              onConfirm={() => onDeleteLeadContact(lead.id)}
+                              size="xs"
+                            />
+                          )}
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-lg border border-[#14121E]/15 bg-white p-2.5 text-xs">
@@ -639,6 +750,13 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
                           <CheckCircle2 className="h-3.5 w-3.5" />
                           Mark Done
                         </button>
+                        {onDeleteReminder && (
+                          <ConfirmDeleteButton
+                            ariaLabel={`Delete reminder ${rem.businessName}`}
+                            onConfirm={() => onDeleteReminder(rem.id)}
+                            size="xs"
+                          />
+                        )}
                       </div>
                     </div>
                   );
@@ -725,17 +843,28 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
                       <p className="text-[11px] text-[#322E44] line-clamp-2">{task.notes}</p>
                     )}
 
-                    {task.assetUrl && isSafeHttpUrl(task.assetUrl) && (
-                      <a
-                        href={task.assetUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#0D9488] hover:underline"
-                      >
-                        Open Working Asset
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {task.assetUrl && isSafeHttpUrl(task.assetUrl) ? (
+                        <a
+                          href={task.assetUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#0D9488] hover:underline"
+                        >
+                          Open Working Asset
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      ) : (
+                        <span />
+                      )}
+                      {onDeleteTask && (
+                        <ConfirmDeleteButton
+                          ariaLabel={`Delete deliverable ${task.title}`}
+                          onConfirm={() => onDeleteTask(task.id)}
+                          size="xs"
+                        />
+                      )}
+                    </div>
                   </article>
                 ))}
               </div>
@@ -826,9 +955,10 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
                 logs={attendanceLogs}
                 viewerEmail={viewerEmail || ''}
                 viewerName={work.matchedProfile?.fullName || viewerName}
-                isOwnerView={false}
+                isOwnerView={canDelete}
                 onClockIn={onClockIn}
                 onClockOut={onClockOut}
+                onDeleteLog={onDeleteAttendanceLog}
                 compact
               />
             ) : (
@@ -838,7 +968,300 @@ export const EmployeeWorkFieldsView: React.FC<EmployeeWorkFieldsViewProps> = ({
             )}
           </div>
         )}
+
+        {activeFieldTab === 'hr' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-display text-sm font-extrabold text-[#14121E]">
+                  {canDelete ? 'Team Leave Requests & HR Hub' : 'My Leave Requests & HR Self-Service'}
+                </div>
+                <p className="text-xs text-[#58546B]">
+                  {canDelete
+                    ? 'Review, approve, refuse, or delete employee leave requests across the team.'
+                    : 'Check leave balances, apply for leave (reviewed by Admin & Owners), and track attendance.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {onAddLeaveRequest && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLStart(todayIso);
+                      setLEnd(todayIso);
+                      setLDays(1);
+                      setLeaveModalOpen(true);
+                    }}
+                    className="studio-btn-primary px-3.5 py-2 text-xs"
+                  >
+                    <CalendarOff className="h-3.5 w-3.5" />
+                    Apply for Leave
+                  </button>
+                )}
+                {canSee('hr') && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenApp('hr')}
+                    className="studio-btn-outline px-3 py-2 text-xs"
+                  >
+                    Open Full HR Portal
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Leave Balance Chips + Current Month Attendance */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+              {myQuotas.buckets.map((b) => (
+                <div
+                  key={b.leaveType}
+                  className="rounded-xl border-2 border-[#14121E]/20 bg-[#FFFDF8] p-3"
+                >
+                  <div className="text-[10px] font-extrabold uppercase text-[#58546B] truncate">
+                    {b.leaveType}
+                  </div>
+                  <div className="font-display text-lg font-extrabold text-[#0F766E] tabular-nums">
+                    {b.remainingDays}d left
+                  </div>
+                  <div className="text-[10px] font-bold text-[#58546B] tabular-nums">
+                    {b.approvedDays} used · {b.pendingDays} pending
+                  </div>
+                </div>
+              ))}
+              <div className="rounded-xl border-2 border-[#14121E] bg-[#D7FF40]/40 p-3">
+                <div className="text-[10px] font-extrabold uppercase text-[#14121E]">
+                  {currentMonthYm} Hours
+                </div>
+                <div className="font-display text-lg font-extrabold text-[#14121E] tabular-nums">
+                  {myAttendanceMonth.totalHours}h
+                </div>
+                <div className="text-[10px] font-bold text-[#14121E]/80 tabular-nums">
+                  {myAttendanceMonth.daysWorked} days worked
+                </div>
+              </div>
+            </div>
+
+            {/* Leave Requests List */}
+            {visibleHrLeaves.length === 0 ? (
+              <div className="rounded-xl border-2 border-dashed border-[#14121E]/25 bg-[#FAF8F2] p-6 text-center text-xs font-medium text-[#58546B]">
+                No leave requests yet. Click &ldquo;Apply for Leave&rdquo; to submit a request for Owner/Admin review.
+              </div>
+            ) : (
+              <div className="rounded-xl border-2 border-[#14121E] bg-white overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b-2 border-[#14121E] bg-[#F5F2EB] text-[10px] font-extrabold uppercase tracking-wider text-[#14121E]">
+                        {canDelete && <th className="py-2.5 px-3">Employee</th>}
+                        <th className="py-2.5 px-3">Type</th>
+                        <th className="py-2.5 px-3">Dates</th>
+                        <th className="py-2.5 px-3 text-right">Days</th>
+                        <th className="py-2.5 px-3">Status</th>
+                        {canDelete && <th className="py-2.5 px-3 text-right">Owner Actions</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#14121E]/10">
+                      {visibleHrLeaves.slice(0, 12).map((lv) => (
+                        <tr key={lv.id} className="hover:bg-[#FFFBF4]">
+                          {canDelete && (
+                            <td className="py-2.5 px-3 font-bold text-[#14121E]">
+                              {lv.memberName}
+                            </td>
+                          )}
+                          <td className="py-2.5 px-3 font-semibold text-[#14121E]">
+                            {lv.leaveType}
+                            {lv.notes && (
+                              <div className="text-[10px] font-normal text-[#58546B] truncate max-w-[180px]">
+                                {lv.notes}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-[#58546B] whitespace-nowrap">
+                            {lv.startDate} → {lv.endDate}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums">
+                            {lv.days}d
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`inline-block rounded border border-[#14121E] px-2 py-0.5 text-[10px] font-extrabold capitalize ${
+                                lv.status === 'approved'
+                                  ? 'bg-[#CCFBF1] text-[#0F766E]'
+                                  : lv.status === 'refused'
+                                    ? 'bg-[#FFE4E6] text-[#9F1239]'
+                                    : 'bg-[#FEF3C7] text-[#92400E]'
+                              }`}
+                            >
+                              {lv.status}
+                            </span>
+                          </td>
+                          {canDelete && (
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                {lv.status === 'pending' && onUpdateLeaveStatus && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => onUpdateLeaveStatus(lv.id, 'approved')}
+                                      aria-label={`Approve leave for ${lv.memberName}`}
+                                      className="rounded border border-[#14121E] bg-[#0D9488] px-2 py-0.5 text-[10px] font-bold text-white inline-flex items-center gap-0.5"
+                                    >
+                                      <Check className="h-3 w-3" />
+                                      Approve
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => onUpdateLeaveStatus(lv.id, 'refused')}
+                                      aria-label={`Refuse leave for ${lv.memberName}`}
+                                      className="rounded border border-[#14121E] bg-[#FFE4E6] px-2 py-0.5 text-[10px] font-bold text-[#9F1239] inline-flex items-center gap-0.5"
+                                    >
+                                      <X className="h-3 w-3" />
+                                      Refuse
+                                    </button>
+                                  </>
+                                )}
+                                {onDeleteLeaveRequest && (
+                                  <ConfirmDeleteButton
+                                    ariaLabel={`Delete leave request for ${lv.memberName}`}
+                                    onConfirm={() => onDeleteLeaveRequest(lv.id)}
+                                    size="xs"
+                                  />
+                                )}
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* Quick HR Policy Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {HR_POLICY_HIGHLIGHTS.map((p) => (
+                <div
+                  key={p.id}
+                  className="rounded-xl border border-[#14121E]/15 bg-[#FAF8F2] p-3 space-y-1"
+                >
+                  <div className="text-[10px] font-black uppercase text-[#6D28D9]">{p.badge}</div>
+                  <div className="font-display text-xs font-extrabold text-[#14121E]">{p.title}</div>
+                  <p className="text-[11px] text-[#58546B] leading-snug">{p.detail}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Quick Apply for Leave Modal */}
+      <Modal
+        open={leaveModalOpen}
+        onClose={() => setLeaveModalOpen(false)}
+        title="Apply for Leave"
+      >
+        <form onSubmit={handleSubmitQuickLeave} className="space-y-4">
+          <div className="rounded-xl border border-[#14121E]/15 bg-[#F5F2EB] px-3 py-2 text-xs">
+            <span className="font-bold text-[#58546B]">Requesting as: </span>
+            <span className="font-extrabold text-[#14121E]">{matchedIdentity.memberName}</span>
+            {matchedIdentity.source === 'none' && (
+              <p className="text-[11px] text-[#9F1239] mt-1 font-bold">
+                Ask Admin/Owner to add your email in Employee Database or Team Directory first.
+              </p>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Leave Type</label>
+              <select
+                value={lType}
+                onChange={(e) => setLType(e.target.value as LeaveType)}
+                className="studio-input w-full px-3 py-2 text-sm"
+              >
+                {LEAVE_TYPES.map((lt) => (
+                  <option key={lt} value={lt}>
+                    {lt}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Total Days</label>
+              <input
+                type="number"
+                min="0.5"
+                max="90"
+                step="0.5"
+                value={lDays}
+                onChange={(e) => setLDays(Number(e.target.value))}
+                className="studio-input w-full px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">Start Date</label>
+              <input
+                type="date"
+                required
+                value={lStart}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setLStart(next);
+                  const nextEnd = lEnd < next ? next : lEnd;
+                  setLEnd(nextEnd);
+                  setLDays(calculateInclusiveLeaveDays(next, nextEnd));
+                }}
+                className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#14121E] mb-1">End Date</label>
+              <input
+                type="date"
+                required
+                min={lStart}
+                value={lEnd}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setLEnd(next);
+                  setLDays(calculateInclusiveLeaveDays(lStart, next));
+                }}
+                className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold text-[#14121E] mb-1">
+                Reason &amp; Handover Note
+              </label>
+              <textarea
+                rows={2}
+                value={lNotes}
+                onChange={(e) => setLNotes(e.target.value)}
+                placeholder="Reason for leave and who is covering your active leads/tasks..."
+                className="studio-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setLeaveModalOpen(false)}
+              className="studio-btn-outline px-4 py-2 text-xs"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!matchedIdentity.memberId}
+              className="studio-btn-primary px-5 py-2 text-xs disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Submit for Approval
+            </button>
+          </div>
+        </form>
+      </Modal>
     </section>
   );
 };

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
+  Brain,
   CalendarClock,
   CheckCheck,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   MapPin,
   MessageCircle,
   MessageSquareQuote,
+  Mic,
   Navigation,
   Pencil,
   PhoneCall,
@@ -18,6 +20,7 @@ import {
   Search,
   Trophy,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   Client,
@@ -51,8 +54,19 @@ import {
   WHATSAPP_FOLLOW_UP_TEMPLATES,
   type WhatsAppTemplateId,
 } from '../utils/salesWorkflowUtils';
+import {
+  buildCallHistoryStudyDigest,
+  getEffectiveCallHistory,
+} from '../utils/callNotesUtils';
+import {
+  detectBestCallWindow,
+  extractSmartCallTags,
+} from '../utils/smartAutomationSuite';
+import { CallHistoryStudyModal } from './CallHistoryStudyModal';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { Modal } from './Modal';
+import { PowerDialerModal } from './PowerDialerModal';
+import { VoiceCallNoteInput } from './VoiceCallNoteInput';
 
 export interface FollowUpReminderPrefill {
   leadId: string;
@@ -77,6 +91,13 @@ interface FollowUpRemindersPanelProps {
   onCreateReminder: (reminder: FollowUpReminder) => Promise<void>;
   onUpdateReminder: (id: string, patch: Partial<FollowUpReminder>) => Promise<void>;
   onDeleteReminder: (id: string) => Promise<void>;
+  onCreateTaskFromCallTip?: (payload: {
+    clientId: string;
+    businessName: string;
+    title: string;
+    notes: string;
+    dueDate: string;
+  }) => Promise<void> | void;
   onNotify?: (msg: string) => void;
 }
 
@@ -124,6 +145,7 @@ export function FollowUpRemindersPanel({
   onCreateReminder,
   onUpdateReminder,
   onDeleteReminder,
+  onCreateTaskFromCallTip,
   onNotify,
 }: FollowUpRemindersPanelProps) {
   const now = new Date();
@@ -138,6 +160,8 @@ export function FollowUpRemindersPanel({
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<FollowUpReminder | null>(null);
+  const [studyReminderId, setStudyReminderId] = useState<string | null>(null);
+  const [dialerOpen, setDialerOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [waTemplate, setWaTemplate] = useState<WhatsAppTemplateId>('post_call_recap');
   const [showLeaderboard, setShowLeaderboard] = useState(adminMode);
@@ -227,6 +251,11 @@ export function FollowUpRemindersPanel({
     [reminders, todayIso, nowTime],
   );
 
+  const studyReminder = useMemo(
+    () => (studyReminderId ? reminders.find((r) => r.id === studyReminderId) ?? null : null),
+    [reminders, studyReminderId],
+  );
+
   const escalatedById = useMemo(() => {
     const map = new Map<string, number>();
     if (automationConfig?.adminEscalationEnabled === false) return map;
@@ -281,6 +310,12 @@ export function FollowUpRemindersPanel({
         reminder.contactName.toLowerCase().includes(q) ||
         reminder.phone.toLowerCase().includes(q) ||
         reminder.clientRemarks.toLowerCase().includes(q) ||
+        (reminder.lastCallStudyBrief || '').toLowerCase().includes(q) ||
+        (reminder.callUpdates || []).some(
+          (cu) =>
+            cu.summaryText.toLowerCase().includes(q) ||
+            (cu.clientObjection || '').toLowerCase().includes(q),
+        ) ||
         reminder.assignedTo.toLowerCase().includes(q)
       );
     });
@@ -505,14 +540,24 @@ export function FollowUpRemindersPanel({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="studio-btn-primary px-4 py-2.5 text-xs shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          Schedule Follow-Up Reminder
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setDialerOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3.5 py-2.5 text-xs font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E] hover:brightness-95 transition"
+          >
+            <Zap className="w-4 h-4" />
+            Power Dialer
+          </button>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="studio-btn-primary px-4 py-2.5 text-xs shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            Schedule Follow-Up Reminder
+          </button>
+        </div>
       </div>
 
       {/* KPI Strip */}
@@ -780,12 +825,23 @@ export function FollowUpRemindersPanel({
             <button
               type="button"
               onClick={() => {
+                setStudyReminderId(lastCalledReminder.id);
+                setLastCalledReminder(null);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#14121E] px-3 py-1.5 text-xs font-extrabold text-[#D7FF40]"
+            >
+              <Mic className="w-3.5 h-3.5" />
+              Log Call Update (Voice)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 openEditModal(lastCalledReminder);
                 setLastCalledReminder(null);
               }}
-              className="rounded-xl border-2 border-[#14121E] bg-[#14121E] px-3 py-1.5 text-xs font-extrabold text-[#D7FF40]"
+              className="rounded-xl border-2 border-[#14121E] bg-white px-2.5 py-1.5 text-xs font-extrabold text-[#14121E]"
             >
-              Update Remarks &amp; Time
+              Edit Reminder
             </button>
             <button
               type="button"
@@ -849,6 +905,8 @@ export function FollowUpRemindersPanel({
             const emailTemplateUrl = showTemplates
               ? buildReminderEmailUrl(rem, agencyName, contactEmail)
               : null;
+            const callHistory = getEffectiveCallHistory(rem);
+            const callDigest = buildCallHistoryStudyDigest(rem);
 
             return (
               <div
@@ -1022,20 +1080,59 @@ export function FollowUpRemindersPanel({
                     </div>
                   )}
 
-                  {/* What the Client Said Box */}
-                  <div className="rounded-xl border-2 border-[#14121E]/20 bg-[#FFFDF7] p-3 space-y-1">
-                    <div className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[#6D28D9]">
-                      <MessageSquareQuote className="w-3.5 h-3.5" />
-                      What the Client Said
+                  {/* What the Client Said Box + Call History Study Preview */}
+                  <div className="rounded-xl border-2 border-[#14121E]/20 bg-[#FFFDF7] p-3 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[#6D28D9]">
+                        <MessageSquareQuote className="w-3.5 h-3.5" />
+                        What the Client Said
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setStudyReminderId(rem.id)}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#14121E]/30 bg-[#EDE9FE] px-2 py-0.5 text-[10px] font-extrabold text-[#6D28D9] hover:bg-[#D7FF40] hover:text-[#14121E] transition"
+                      >
+                        <Brain className="w-3 h-3" />
+                        {callHistory.length} Call{callHistory.length === 1 ? '' : 's'} · Study
+                      </button>
                     </div>
                     <p className="text-xs font-medium text-[#14121E] leading-relaxed whitespace-pre-wrap">
-                      {rem.clientRemarks || 'No client remarks logged yet.'}
+                      {callDigest.latestSummary || rem.clientRemarks || 'No client remarks logged yet.'}
                     </p>
+                    {rem.lastCallStudyBrief && (
+                      <div className="rounded-lg border border-[#7C3AED]/25 bg-[#FAF5FF] px-2 py-1 text-[11px] font-semibold text-[#4C1D95] leading-snug line-clamp-2">
+                        <span className="font-extrabold">Study Tip:</span> {rem.lastCallStudyBrief}
+                      </div>
+                    )}
                     {rem.nextAction && (
-                      <div className="text-[11px] font-bold text-[#0F766E] pt-1">
+                      <div className="text-[11px] font-bold text-[#0F766E] pt-0.5">
                         Next Step: {rem.nextAction}
                       </div>
                     )}
+                    {(() => {
+                      const bestWindow = detectBestCallWindow(rem);
+                      const tags = extractSmartCallTags(
+                        `${rem.clientRemarks} ${rem.lastCallStudyBrief || ''} ${rem.nextAction}`,
+                      );
+                      if (!bestWindow && tags.length === 0) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-1 pt-1">
+                          {bestWindow && (
+                            <span className="rounded bg-[#CCFBF1] px-1.5 py-0.5 text-[10px] font-bold text-[#0F766E]">
+                              Best: {bestWindow}
+                            </span>
+                          )}
+                          {tags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded bg-[#EDE9FE] px-1.5 py-0.5 text-[10px] font-bold text-[#6D28D9]"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Client Visit Status Section (Going to Visit / On Visit / Visited Client) */}
@@ -1123,6 +1220,15 @@ export function FollowUpRemindersPanel({
                         Call Now
                       </a>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => setStudyReminderId(rem.id)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#7C3AED] px-2.5 py-1.5 text-xs font-extrabold text-white shadow-[2px_2px_0_#14121E] hover:brightness-105 transition"
+                      title="Log a call update with Voice Input (Hinglish, Bengali, Hindi, English) and study all past calls"
+                    >
+                      <Mic className="w-3.5 h-3.5" />
+                      Call Notes &amp; Voice
+                    </button>
                     {waTemplateUrl && (
                       <a
                         href={waTemplateUrl}
@@ -1409,10 +1515,28 @@ export function FollowUpRemindersPanel({
                 className="studio-input text-xs"
               />
             </div>
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-bold text-[#14121E] mb-1">
+            <div className="sm:col-span-2 space-y-2">
+              <label className="block text-xs font-bold text-[#14121E]">
                 What the Client Said (Call Notes &amp; Remarks) *
               </label>
+              <VoiceCallNoteInput
+                businessName={businessName || 'Client'}
+                contactName={contactName}
+                currentText={clientRemarks}
+                compact
+                onNotify={onNotify}
+                onConverted={(res) => {
+                  setClientRemarks((prev) =>
+                    prev.trim() ? `${prev.trim()} ${res.summaryText}` : res.summaryText,
+                  );
+                  if (res.nextAction && (!nextAction.trim() || nextAction === 'Follow-up call')) {
+                    setNextAction(res.nextAction);
+                  }
+                  if (res.suggestedOutcome === 'objection' || res.suggestedOutcome === 'interested') {
+                    setPriority('urgent');
+                  }
+                }}
+              />
               <textarea
                 rows={3}
                 value={clientRemarks}
@@ -1448,6 +1572,30 @@ export function FollowUpRemindersPanel({
           </div>
         </form>
       </Modal>
+
+      {/* Full Call History Timeline, Voice Input & AI Study Modal */}
+      <CallHistoryStudyModal
+        reminder={studyReminder}
+        agencyName={agencyName}
+        currentUserName={currentUserName}
+        onClose={() => setStudyReminderId(null)}
+        onUpdateReminder={onUpdateReminder}
+        onCreateTaskFromCallTip={onCreateTaskFromCallTip}
+        onNotify={onNotify}
+      />
+
+      {/* Focused Power Dialer Queue Mode */}
+      <PowerDialerModal
+        open={dialerOpen}
+        reminders={reminders}
+        agencyName={agencyName}
+        currentUserName={currentUserName}
+        todayIso={todayIso}
+        onClose={() => setDialerOpen(false)}
+        onUpdateReminder={onUpdateReminder}
+        onLogCallClick={onLogCallClick}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

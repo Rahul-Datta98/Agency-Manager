@@ -22,7 +22,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { ConfirmDeleteButton } from './ConfirmDeleteButton';
+import { ConfirmDeleteButton, useCanDelete } from './ConfirmDeleteButton';
 import type {
   CalendarEvent,
   CalendarEventCategory,
@@ -164,6 +164,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onDeleteEvent,
   onNotify,
 }) => {
+  const canDelete = useCanDelete();
   const now = new Date();
   const todayIso = formatIsoDateLocal(now);
   const nowTime = formatNowTimeLocal(now);
@@ -1588,7 +1589,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#14121E]/15">
-                  {draft.id ? (
+                  {draft.id && canDelete ? (
                     <button
                       type="button"
                       onClick={() => {

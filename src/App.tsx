@@ -14,7 +14,10 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Maximize2,
   MessageSquare,
+  Minimize2,
+  Moon,
   PhoneCall,
   Plus,
   Receipt,
@@ -24,6 +27,7 @@ import {
   Shield,
   ShieldCheck,
   Sparkles,
+  Sun,
   Users,
   X,
 } from 'lucide-react';
@@ -95,6 +99,7 @@ import type {
   Client,
   ClientMessage,
   ClientVisitStatus,
+  CommsBroadcast,
   CreativeAsset,
   CreativeStatus,
   Deal,
@@ -107,16 +112,19 @@ import type {
   Invoice,
   KnowledgeDoc,
   LeadContact,
+  LeadRoutingRule,
   LeaveRequest,
   LeaveStatus,
   MediaPlanRow,
   NavSection,
+  NpsSurveyResponse,
   OwnerNote,
   OwnerPhoneTarget,
   OwnerPushDispatchLog,
   QuotaCounters,
   Quotation,
   QuotationStatus,
+  RecruitmentCandidate,
   RecurringExpense,
   SalesPerformanceRecord,
   StudioThemeId,
@@ -182,6 +190,7 @@ import { TimeCapacityView } from './components/TimeCapacityView';
 import { FinanceView } from './components/FinanceView';
 import type { AgencyBillingMeta } from './components/InvoicePdfModal';
 import { NotificationBell } from './components/NotificationBell';
+import { DeletePermissionProvider } from './components/ConfirmDeleteButton';
 import { HrTimeOffView } from './components/HrTimeOffView';
 import { HelpdeskView } from './components/HelpdeskView';
 import { KnowledgeWikiView } from './components/KnowledgeWikiView';
@@ -193,6 +202,24 @@ import {
   OfflineIndicator,
   PWAInstallButton,
 } from './components/PWAInstallButton';
+import { MobileQuickActionFab } from './components/MobileQuickActionFab';
+import { AutomationCommandBar } from './components/AutomationCommandBar';
+import {
+  coerceUiAccentPreset,
+  coerceUiDensity,
+  coerceUiThemeMode,
+  getRoleRibbonBorderClass,
+  resolveEffectiveTheme,
+  UI_ACCENT_STORAGE_KEY,
+  UI_DENSITY_STORAGE_KEY,
+  UI_THEME_STORAGE_KEY,
+  type UiAccentPreset,
+  type UiDensity,
+  type UiStudioTheme,
+  type UiThemeMode,
+} from './utils/studioPreferences';
+import { ThemeCustomizerPopover } from './components/ThemeCustomizerPopover';
+import { StudioCardGridSkeleton } from './components/StudioSkeleton';
 import { DESI_MUCHADS_LOGO, LoginView, type AdminSessionInfo } from './components/LoginView';
 import { AdminPanelView } from './components/AdminPanelView';
 import {
@@ -507,6 +534,94 @@ export default function App() {
   const [notifOpen, setNotifOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [themeMode, setThemeMode] = useState<UiThemeMode>(() => {
+    try {
+      return coerceUiThemeMode(window.localStorage.getItem(UI_THEME_STORAGE_KEY));
+    } catch {
+      return 'pop';
+    }
+  });
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
+    try {
+      return Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+    } catch {
+      return false;
+    }
+  });
+  const [accentPreset, setAccentPreset] = useState<UiAccentPreset>(() => {
+    try {
+      return coerceUiAccentPreset(window.localStorage.getItem(UI_ACCENT_STORAGE_KEY));
+    } catch {
+      return 'violet';
+    }
+  });
+  const uiTheme: UiStudioTheme = resolveEffectiveTheme(themeMode, systemPrefersDark);
+
+  const [uiDensity, setUiDensity] = useState<UiDensity>(() => {
+    try {
+      return coerceUiDensity(window.localStorage.getItem(UI_DENSITY_STORAGE_KEY));
+    } catch {
+      return 'comfortable';
+    }
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const handleChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    setSystemPrefersDark(mql.matches);
+    mql.addEventListener?.('change', handleChange);
+    return () => mql.removeEventListener?.('change', handleChange);
+  }, []);
+
+  const handleChangeThemeMode = useCallback((next: UiThemeMode) => {
+    setThemeMode(next);
+    try {
+      window.localStorage.setItem(UI_THEME_STORAGE_KEY, next);
+    } catch {
+      // ignore storage error
+    }
+  }, []);
+
+  const handleChangeAccentPreset = useCallback((next: UiAccentPreset) => {
+    setAccentPreset(next);
+    try {
+      window.localStorage.setItem(UI_ACCENT_STORAGE_KEY, next);
+    } catch {
+      // ignore storage error
+    }
+  }, []);
+
+  const handleChangeDensity = useCallback((next: UiDensity) => {
+    setUiDensity(next);
+    try {
+      window.localStorage.setItem(UI_DENSITY_STORAGE_KEY, next);
+    } catch {
+      // ignore storage error
+    }
+  }, []);
+
+  const handleToggleUiDensity = useCallback(() => {
+    setUiDensity((prev) => {
+      const next: UiDensity = prev === 'compact' ? 'comfortable' : 'compact';
+      try {
+        window.localStorage.setItem(UI_DENSITY_STORAGE_KEY, next);
+      } catch {
+        // ignore storage error
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.studioTheme = uiTheme;
+    document.documentElement.dataset.studioAccent = accentPreset;
+    document.documentElement.dataset.studioDensity = uiDensity;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', uiTheme === 'obsidian' ? '#0B0A12' : '#14121E');
+    }
+  }, [uiTheme, accentPreset, uiDensity]);
   const [mobileQuickAddOpen, setMobileQuickAddOpen] = useState(false);
   const [commandQuery, setCommandQuery] = useState('');
   const [commandActiveIndex, setCommandActiveIndex] = useState(0);
@@ -606,6 +721,7 @@ export default function App() {
   const isAccessPending = permissions.isAccessPending;
   const canManageTeam = permissions.canManageTeam;
   const canEditAccess = canManageTeam && activeRole === 'owner';
+  const canDeleteRecords = Boolean(canManageTeam && activeRole === 'owner');
   const canEditActiveWorkspace = permissions.canEditOperations;
 
   // Keep client API auth helper in sync with any active server-signed Admin Panel token
@@ -851,6 +967,24 @@ export default function App() {
       } else if (e.key === 'Escape') {
         setCommandOpen(false);
         setNotifOpen(false);
+      } else if (!isTyping && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'l') {
+          e.preventDefault();
+          openCrmTab('sheet');
+        } else if (key === 'f') {
+          e.preventDefault();
+          openCrmTab('reminders');
+        } else if (key === 't') {
+          e.preventDefault();
+          navigateTo('deliverables');
+        } else if (key === 'd') {
+          e.preventDefault();
+          navigateTo('discuss');
+        } else if (key === 'h') {
+          e.preventDefault();
+          navigateTo('home');
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -2006,6 +2140,10 @@ export default function App() {
   };
 
   const handleDeleteClient = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.clients.find((c) => c.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('clients', id, bumpQuota));
     if (!ok) return;
@@ -2157,6 +2295,10 @@ export default function App() {
   };
 
   const handleDeleteDeal = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.deals.find((d) => d.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('deals', id, bumpQuota));
     if (!ok) return;
@@ -2389,6 +2531,10 @@ export default function App() {
   };
 
   const handleDeleteLeadContact = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = (data.leadContacts ?? []).find((l) => l.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('leadContacts', id, bumpQuota));
     if (!ok) return;
@@ -2535,6 +2681,10 @@ export default function App() {
   };
 
   const handleDeleteEmployeeProfile = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = (data.employeeProfiles ?? []).find((e) => e.id === id);
     const ok = await persistCloud(async () => {
       await deleteFirestoreRecord('employeeProfiles', id, bumpQuota);
@@ -2631,6 +2781,10 @@ export default function App() {
   };
 
   const handleDeleteSalesPerformance = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = (data.salesPerformance ?? []).find((s) => s.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('salesPerformance', id, bumpQuota));
     if (!ok) return;
@@ -3019,6 +3173,13 @@ export default function App() {
   };
 
   const handleExportBackupNow = () => {
+    const iso = new Date().toISOString();
+    setLastBackupIso(iso);
+    try {
+      window.localStorage.setItem('desimuchads_last_backup_iso', iso);
+    } catch {
+      // ignore storage write error
+    }
     void handleExportFullBackupJson();
   };
 
@@ -3105,6 +3266,10 @@ export default function App() {
   };
 
   const handleDeleteFollowUpReminder = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = (data.followUpReminders ?? []).find((r) => r.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('followUpReminders', id, bumpQuota));
     if (!ok) return;
@@ -3278,6 +3443,10 @@ export default function App() {
   };
 
   const handleDeleteOwnerNote = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const ok = await persistCloud(() => deleteFirestoreRecord('ownerNotes', id, bumpQuota));
     if (!ok) return;
     ownerNoteSignaturesRef.current.delete(id);
@@ -3328,6 +3497,10 @@ export default function App() {
   };
 
   const handleDeleteOwnerPhoneTarget = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const ok = await persistCloud(() =>
       deleteFirestoreRecord('ownerPhoneTargets', id, bumpQuota),
     );
@@ -3491,6 +3664,10 @@ export default function App() {
   };
 
   const handleDeleteQuotation = (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.quotations.find((q) => q.id === id);
     void persistCloud(() => deleteFirestoreRecord('quotations', id, bumpQuota));
     setData((prev) => ({ ...prev, quotations: prev.quotations.filter((q) => q.id !== id) }));
@@ -3561,6 +3738,10 @@ export default function App() {
   };
 
   const handleDeleteChatterLog = (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     void persistCloud(() => deleteFirestoreRecord('chatterLogs', id, bumpQuota));
     setData((prev) => ({ ...prev, chatterLogs: prev.chatterLogs.filter((l) => l.id !== id) }));
   };
@@ -3612,6 +3793,10 @@ export default function App() {
   };
 
   const handleDeleteInvoice = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.invoices.find((i) => i.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('invoices', id, bumpQuota));
     if (!ok) return;
@@ -3666,6 +3851,10 @@ export default function App() {
   };
 
   const handleDeleteExpense = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.expenses.find((e) => e.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('expenses', id, bumpQuota));
     if (!ok) return;
@@ -3723,6 +3912,10 @@ export default function App() {
   };
 
   const handleDeleteRecurringExpense = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.recurringExpenses.find((r) => r.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('recurringExpenses', id, bumpQuota));
     if (!ok) return;
@@ -3898,6 +4091,10 @@ export default function App() {
   };
 
   const handleDeleteCampaign = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.campaigns.find((c) => c.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('campaigns', id, bumpQuota));
     if (!ok) return;
@@ -3950,6 +4147,10 @@ export default function App() {
   };
 
   const handleDeleteAutomation = (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.automations.find((a) => a.id === id);
     void persistCloud(() => deleteFirestoreRecord('automations', id, bumpQuota));
     setData((prev) => ({ ...prev, automations: prev.automations.filter((a) => a.id !== id) }));
@@ -3990,6 +4191,37 @@ export default function App() {
         void handleUpdateCalendarEvent(syncAction.id, syncAction.patch);
       }
     }
+  };
+
+  const handleCreateTaskFromCallTip = async (tip: {
+    clientId: string;
+    businessName: string;
+    title: string;
+    notes: string;
+    dueDate: string;
+  }) => {
+    const task: DeliverableTask = {
+      id: generateSafeId('tsk'),
+      ownerId,
+      clientId: tip.clientId || '',
+      clientName: sanitizeText(tip.businessName, 140) || 'Lead Follow-Up',
+      campaignId: '',
+      title: sanitizeText(tip.title, 160) || `Follow up: ${tip.businessName}`,
+      deliverableType: 'Strategy Deck',
+      status: 'briefing',
+      priority: 'high',
+      assignee: sanitizeText(currentOwnerDisplayName || 'Team', 100),
+      dueDate: tip.dueDate || getTodayIsoLocal(),
+      estimatedHours: 1,
+      assetUrl: '',
+      notes: sanitizeText(tip.notes, 1000),
+    };
+    await handleCreateTask(task);
+    showToast(
+      `Created task "${task.title}" from AI call tip.`,
+      'Open Tasks',
+      'deliverables',
+    );
   };
 
   const handleUpdateTask = async (id: string, patch: Partial<DeliverableTask>) => {
@@ -4064,6 +4296,10 @@ export default function App() {
   };
 
   const handleDeleteTask = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.tasks.find((t) => t.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('tasks', id, bumpQuota));
     if (!ok) return;
@@ -4119,6 +4355,10 @@ export default function App() {
   };
 
   const handleDeleteCalendarEvent = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.calendarEvents.find((e) => e.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('calendarEvents', id, bumpQuota));
     if (!ok) return;
@@ -4179,6 +4419,10 @@ export default function App() {
   };
 
   const handleDeleteMember = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.teamMembers.find((m) => m.id === id);
     await persistCloud(() => deleteFirestoreRecord('teamMembers', id, bumpQuota));
     setData((prev) => ({ ...prev, teamMembers: prev.teamMembers.filter((m) => m.id !== id) }));
@@ -4186,7 +4430,12 @@ export default function App() {
   };
 
   const handleAddLeaveRequest = (input: Omit<LeaveRequest, 'id' | 'ownerId'>) => {
-    const rec: LeaveRequest = { ...input, id: generateSafeId('lvr'), ownerId };
+    const rec: LeaveRequest = {
+      ...input,
+      status: canDeleteRecords ? input.status : 'pending',
+      id: generateSafeId('lvr'),
+      ownerId,
+    };
     void persistCloud(() => createFirestoreRecord('leaveRequests', rec, bumpQuota));
     setData((prev) => ({ ...prev, leaveRequests: [rec, ...prev.leaveRequests] }));
     emitLiveChange(
@@ -4198,6 +4447,10 @@ export default function App() {
   };
 
   const handleUpdateLeaveStatus = (id: string, status: LeaveStatus) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can approve or decline leave.');
+      return;
+    }
     const existing = data.leaveRequests.find((l) => l.id === id);
     void persistCloud(() => updateFirestoreRecord('leaveRequests', id, { status }, bumpQuota));
     setData((prev) => ({
@@ -4255,6 +4508,10 @@ export default function App() {
   };
 
   const handleDeleteLeaveRequest = (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.leaveRequests.find((l) => l.id === id);
     void persistCloud(() => deleteFirestoreRecord('leaveRequests', id, bumpQuota));
     setData((prev) => ({ ...prev, leaveRequests: prev.leaveRequests.filter((l) => l.id !== id) }));
@@ -4275,6 +4532,10 @@ export default function App() {
   };
 
   const handleDeleteTimeEntry = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.timeEntries.find((t) => t.id === id);
     await persistCloud(() => deleteFirestoreRecord('timeEntries', id, bumpQuota));
     setData((prev) => ({ ...prev, timeEntries: prev.timeEntries.filter((t) => t.id !== id) }));
@@ -4332,8 +4593,21 @@ export default function App() {
     showToast(`Timed Out at ${timeOut} (${totalHours}h logged).`);
   };
 
+  const handleQuickClockToggle = async () => {
+    const emailLower = normalizeEmail(user?.email || data.profile.email || '');
+    const openShift = getActiveShiftForUser(data.attendanceLogs ?? [], emailLower);
+    if (openShift) {
+      await handleClockOut(openShift.id, openShift.notes || '');
+    } else {
+      await handleClockIn('Quick mobile check-in');
+    }
+  };
+
   const handleDeleteAttendanceLog = async (logId: string) => {
-    if (!canManageTeam) return;
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     setData((prev) => ({
       ...prev,
       attendanceLogs: (prev.attendanceLogs ?? []).filter((l) => l.id !== logId),
@@ -4384,7 +4658,10 @@ export default function App() {
   };
 
   const handleDeleteClientMessage = async (msgId: string) => {
-    if (!canManageTeam) return;
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     setData((prev) => ({
       ...prev,
       clientMessages: (prev.clientMessages ?? []).filter((m) => m.id !== msgId),
@@ -4484,6 +4761,10 @@ export default function App() {
   };
 
   const handleDeleteTicket = (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.tickets.find((t) => t.id === id);
     void persistCloud(() => deleteFirestoreRecord('tickets', id, bumpQuota));
     setData((prev) => ({ ...prev, tickets: prev.tickets.filter((t) => t.id !== id) }));
@@ -4546,6 +4827,10 @@ export default function App() {
   };
 
   const handleDeleteKnowledgeDoc = (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = data.knowledgeDocs.find((d) => d.id === id);
     void persistCloud(() => deleteFirestoreRecord('knowledgeDocs', id, bumpQuota));
     setData((prev) => ({ ...prev, knowledgeDocs: prev.knowledgeDocs.filter((d) => d.id !== id) }));
@@ -4634,6 +4919,10 @@ export default function App() {
   };
 
   const handleDeleteWorkspaceRole = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existingRole = data.workspaceRoles.find((r) => r.id === id);
     if (existingRole) {
       const ok = await persistCloud(
@@ -4668,6 +4957,10 @@ export default function App() {
   };
 
   const handleDeleteUtmLink = (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     void persistCloud(() => deleteFirestoreRecord('utmLinks', id, bumpQuota));
     setData((prev) => ({ ...prev, utmLinks: prev.utmLinks.filter((u) => u.id !== id) }));
   };
@@ -4688,6 +4981,10 @@ export default function App() {
   };
 
   const handleDeleteCreativeAsset = (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     void persistCloud(() => deleteFirestoreRecord('creativeAssets', id, bumpQuota));
     setData((prev) => ({
       ...prev,
@@ -4703,6 +5000,10 @@ export default function App() {
   };
 
   const handleDeleteMediaPlan = (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     void persistCloud(() => deleteFirestoreRecord('mediaPlans', id, bumpQuota));
     setData((prev) => ({ ...prev, mediaPlans: prev.mediaPlans.filter((m) => m.id !== id) }));
   };
@@ -4725,6 +5026,10 @@ export default function App() {
   };
 
   const handleDeleteVaultFile = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
     const existing = (data.vaultFiles ?? []).find((f) => f.id === id);
     const ok = await persistCloud(() => deleteFirestoreRecord('vaultFiles', id, bumpQuota));
     if (!ok) return;
@@ -4738,6 +5043,155 @@ export default function App() {
       existing?.title ?? id,
       buildLiveChangeMessage('Deleted', 'Cloud Vault', existing?.title ?? id),
     );
+  };
+
+  // HR Recruitment Candidates (live Firestore sync)
+  const handleCreateRecruitmentCandidate = async (candidate: RecruitmentCandidate) => {
+    const ok = await persistCloud(() =>
+      createFirestoreRecord('recruitmentCandidates', candidate, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      recruitmentCandidates: [candidate, ...(prev.recruitmentCandidates ?? [])],
+    }));
+    showToast(`Added candidate "${candidate.fullName}" to cloud pipeline.`);
+  };
+
+  const handleUpdateRecruitmentCandidate = async (
+    id: string,
+    patch: Partial<RecruitmentCandidate>,
+  ) => {
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord('recruitmentCandidates', id, patch, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      recruitmentCandidates: (prev.recruitmentCandidates ?? []).map((c) =>
+        c.id === id ? { ...c, ...patch } : c,
+      ),
+    }));
+  };
+
+  const handleDeleteRecruitmentCandidate = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
+    const ok = await persistCloud(() =>
+      deleteFirestoreRecord('recruitmentCandidates', id, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      recruitmentCandidates: (prev.recruitmentCandidates ?? []).filter((c) => c.id !== id),
+    }));
+  };
+
+  // Marketing Comms Broadcasts & Delivery Log (live Firestore sync)
+  const handleCreateCommsBroadcast = async (item: CommsBroadcast) => {
+    const ok = await persistCloud(() =>
+      createFirestoreRecord('commsBroadcasts', item, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      commsBroadcasts: [item, ...(prev.commsBroadcasts ?? [])],
+    }));
+    showToast(`Saved ${item.channel} campaign "${item.subject}" to shared log.`);
+  };
+
+  const handleUpdateCommsBroadcast = async (id: string, patch: Partial<CommsBroadcast>) => {
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord('commsBroadcasts', id, patch, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      commsBroadcasts: (prev.commsBroadcasts ?? []).map((b) =>
+        b.id === id ? { ...b, ...patch } : b,
+      ),
+    }));
+  };
+
+  const handleDeleteCommsBroadcast = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
+    const ok = await persistCloud(() =>
+      deleteFirestoreRecord('commsBroadcasts', id, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      commsBroadcasts: (prev.commsBroadcasts ?? []).filter((b) => b.id !== id),
+    }));
+  };
+
+  // Client Pulse NPS Surveys (live Firestore sync)
+  const handleCreateNpsSurvey = async (item: NpsSurveyResponse) => {
+    const ok = await persistCloud(() => createFirestoreRecord('npsSurveys', item, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      npsSurveys: [item, ...(prev.npsSurveys ?? [])],
+    }));
+    showToast(`Logged NPS ${item.score}/10 for ${item.clientName}.`);
+  };
+
+  const handleDeleteNpsSurvey = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
+    const ok = await persistCloud(() => deleteFirestoreRecord('npsSurveys', id, bumpQuota));
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      npsSurveys: (prev.npsSurveys ?? []).filter((s) => s.id !== id),
+    }));
+  };
+
+  // Rule-Based Lead Routing Rules (live Firestore sync)
+  const handleCreateLeadRoutingRule = async (rule: LeadRoutingRule) => {
+    const ok = await persistCloud(() =>
+      createFirestoreRecord('leadRoutingRules', rule, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      leadRoutingRules: [...(prev.leadRoutingRules ?? []), rule],
+    }));
+  };
+
+  const handleUpdateLeadRoutingRule = async (id: string, patch: Partial<LeadRoutingRule>) => {
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord('leadRoutingRules', id, patch, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      leadRoutingRules: (prev.leadRoutingRules ?? []).map((r) =>
+        r.id === id ? { ...r, ...patch } : r,
+      ),
+    }));
+  };
+
+  const handleDeleteLeadRoutingRule = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete records.');
+      return;
+    }
+    const ok = await persistCloud(() =>
+      deleteFirestoreRecord('leadRoutingRules', id, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      leadRoutingRules: (prev.leadRoutingRules ?? []).filter((r) => r.id !== id),
+    }));
   };
 
   // Retainer Overburn -> 1-Click Change-Order Quote
@@ -5089,13 +5543,33 @@ export default function App() {
 
   const activateCommandItem = useCallback(
     (res: CommandPaletteItem) => {
+      if (res.actionId === 'theme-light') {
+        handleChangeThemeMode('pop');
+        setCommandOpen(false);
+        return;
+      }
+      if (res.actionId === 'theme-obsidian') {
+        handleChangeThemeMode('obsidian');
+        setCommandOpen(false);
+        return;
+      }
+      if (res.actionId === 'theme-auto') {
+        handleChangeThemeMode('auto');
+        setCommandOpen(false);
+        return;
+      }
+      if (res.actionId === 'toggle-density') {
+        handleToggleUiDensity();
+        setCommandOpen(false);
+        return;
+      }
       if (res.nav === 'crm' && res.crmTab) {
         openCrmTab(res.crmTab);
       } else {
         navigateTo(res.nav);
       }
     },
-    [navigateTo, openCrmTab],
+    [handleChangeThemeMode, handleToggleUiDensity, navigateTo, openCrmTab],
   );
 
   const currentMeta = APP_META[activeNav];
@@ -5104,13 +5578,18 @@ export default function App() {
   // Wait for Firebase auth restoration before showing login or workspace
   if (!authReady) {
     return (
-      <div className="min-h-screen studio-grid-bg flex flex-col items-center justify-center p-6 text-center">
-        <div className="h-16 w-16 rounded-2xl border-2 border-[#14121E] bg-[#14121E] p-2.5 shadow-[4px_4px_0_#D7FF40] flex items-center justify-center">
-          <img src={DESI_MUCHADS_LOGO} alt="Desi Muchads" className="w-full h-full object-contain" />
+      <div className="min-h-screen studio-grid-bg flex flex-col items-center justify-center p-6 text-center gap-6">
+        <div className="flex flex-col items-center">
+          <div className="h-14 w-14 rounded-2xl border-2 border-[#14121E] bg-[#14121E] p-2.5 shadow-[4px_4px_0_#D7FF40] flex items-center justify-center">
+            <img src={DESI_MUCHADS_LOGO} alt="Desi Muchads" className="w-full h-full object-contain" />
+          </div>
+          <p className="mt-3 font-display text-sm font-extrabold text-[#14121E]">
+            Loading Desi Muchads ERP...
+          </p>
         </div>
-        <p className="mt-4 font-display text-sm font-extrabold text-[#14121E]">
-          Loading Desi Muchads ERP...
-        </p>
+        <div className="w-full max-w-3xl">
+          <StudioCardGridSkeleton count={4} ariaLabel="Restoring workspace session" />
+        </div>
       </div>
     );
   }
@@ -5120,6 +5599,11 @@ export default function App() {
     return (
       <LoginView
         invitedWorkspaceId={initialUrl.invitedWorkspaceId}
+        themeMode={themeMode}
+        uiTheme={uiTheme}
+        accentPreset={accentPreset}
+        onChangeThemeMode={handleChangeThemeMode}
+        onChangeAccentPreset={handleChangeAccentPreset}
         onGoogleSignIn={handleSignIn}
         onEmailSignIn={handleEmailSignIn}
         onEmailRegister={handleEmailRegister}
@@ -5129,12 +5613,16 @@ export default function App() {
   }
 
   return (
+    <DeletePermissionProvider canDelete={canDeleteRecords}>
     <div
-      data-studio-theme={DEFAULT_STUDIO_THEME}
-      className="min-h-screen studio-grid-bg flex flex-col text-[#14121E] overflow-x-clip"
+      data-studio-theme={uiTheme}
+      data-studio-density={uiDensity}
+      className="min-h-screen studio-grid-bg flex flex-col text-[#14121E] overflow-x-clip transition-colors duration-200"
     >
-      {/* Neo-Pop Deep Studio Ink Top Application Ribbon (iOS Notch Safe-Area Aware) */}
-      <header className="bg-[var(--studio-ribbon)] text-white pt-[env(safe-area-inset-top)] sticky top-0 z-40 border-b-2 border-[#14121E] no-print">
+      {/* Executive Glass Top Application Ribbon (Role-Tinted Border + Safe-Area Aware) */}
+      <header
+        className={`bg-[var(--studio-ribbon)] studio-glass-bar text-white pt-[env(safe-area-inset-top)] sticky top-0 z-40 no-print ${getRoleRibbonBorderClass(activeRole)}`}
+      >
         <div className="h-[52px] sm:h-14 px-2.5 sm:px-5 flex items-center justify-between gap-2 sm:gap-3">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           {/* Desi Muchads Branded Logo Home Button */}
@@ -5230,6 +5718,48 @@ export default function App() {
               </select>
             </div>
           )}
+
+          {/* Subtle Live Sync Status Dot */}
+          <span
+            title={
+              syncState === 'offline_cached' || syncState === 'unverified_email'
+                ? 'Offline or sync paused — cached locally'
+                : syncState === 'connecting' || syncState === 'saving'
+                  ? 'Syncing updates...'
+                  : 'Live cloud sync active'
+            }
+            aria-label="Live sync status"
+            className={`hidden sm:inline-block studio-sync-dot ${
+              syncState === 'offline_cached' || syncState === 'unverified_email'
+                ? 'studio-sync-dot-offline'
+                : syncState === 'connecting' || syncState === 'saving'
+                  ? 'studio-sync-dot-busy'
+                  : ''
+            }`}
+          />
+
+          {/* Compact / Comfortable Density Toggle (Desktop Power Users) */}
+          <button
+            type="button"
+            onClick={handleToggleUiDensity}
+            aria-label={uiDensity === 'compact' ? 'Switch to comfortable spacing' : 'Switch to compact spacing'}
+            title={uiDensity === 'compact' ? 'Comfortable Density' : 'Compact Density (More Rows)'}
+            className="hidden sm:inline-flex h-9 w-9 items-center justify-center rounded-xl border border-white/20 bg-white/10 text-white hover:bg-white/20 transition"
+          >
+            {uiDensity === 'compact' ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
+          </button>
+
+          {/* Appearance Popover: Light / Auto / Obsidian + Accent Presets + Density */}
+          <ThemeCustomizerPopover
+            themeMode={themeMode}
+            effectiveTheme={uiTheme}
+            accentPreset={accentPreset}
+            density={uiDensity}
+            onChangeThemeMode={handleChangeThemeMode}
+            onChangeAccentPreset={handleChangeAccentPreset}
+            onChangeDensity={handleChangeDensity}
+            variant="ribbon"
+          />
 
           {/* Live Alerts Bell (Client Chats, Revisions, Follow-Ups, Due Invoices) */}
           <NotificationBell
@@ -5474,7 +6004,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleSignIn()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[var(--studio-accent)] px-2.5 sm:px-3 text-xs font-extrabold text-white hover:brightness-110 transition whitespace-nowrap"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[var(--studio-accent)] px-2.5 sm:px-3 text-xs font-extrabold text-[var(--studio-accent-fg)] hover:brightness-110 transition whitespace-nowrap"
               >
                 <LogIn className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden sm:inline">Sync Cloud</span>
@@ -5824,7 +6354,29 @@ export default function App() {
           </div>
         </main>
       ) : activeNav === 'home' ? (
-        <OdooHomeView
+        <div className="space-y-4">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-3">
+            <AutomationCommandBar
+              agencyName={normalizeAgencyBrandName(data.profile.agencyName)}
+              todayIso={getTodayIsoLocal()}
+              isOwner={Boolean(canManageTeam && activeRole === 'owner')}
+              clients={data.clients}
+              invoices={data.invoices}
+              expenses={data.expenses}
+              recurringExpenses={data.recurringExpenses}
+              timeEntries={data.timeEntries}
+              tasks={data.tasks}
+              reminders={data.followUpReminders ?? []}
+              attendanceLogs={data.attendanceLogs ?? []}
+              upiId={billingMeta?.upiId || ''}
+              lastBackupIso={lastBackupIso}
+              onExportBackup={handleExportBackupNow}
+              onOpenReminders={() => openCrmTab('reminders')}
+              onOpenFinance={() => navigateTo('finance')}
+              onNotify={(msg) => showToast(msg)}
+            />
+          </div>
+          <OdooHomeView
           agencyName={normalizeAgencyBrandName(data.profile.agencyName)}
           currency={data.profile.currency}
           summary={summary}
@@ -5856,6 +6408,8 @@ export default function App() {
           timeEntries={data.timeEntries}
           attendanceLogs={data.attendanceLogs ?? []}
           employeeProfiles={data.employeeProfiles ?? []}
+          leaveRequests={data.leaveRequests}
+          teamMembers={data.teamMembers}
           invoices={data.invoices}
           recurringExpenses={data.recurringExpenses}
           onUpdateLeadStatus={(id, status) => handleUpdateLeadContact(id, { status })}
@@ -5867,6 +6421,13 @@ export default function App() {
           onClockIn={handleClockIn}
           onClockOut={handleClockOut}
           onLogCallClick={handleLogCallClick}
+          onAddLeaveRequest={handleAddLeaveRequest}
+          onUpdateLeaveStatus={canDeleteRecords ? handleUpdateLeaveStatus : undefined}
+          onDeleteLeaveRequest={canDeleteRecords ? handleDeleteLeaveRequest : undefined}
+          onDeleteLeadContact={canDeleteRecords ? handleDeleteLeadContact : undefined}
+          onDeleteTask={canDeleteRecords ? handleDeleteTask : undefined}
+          onDeleteReminder={canDeleteRecords ? handleDeleteFollowUpReminder : undefined}
+          onDeleteAttendanceLog={canDeleteRecords ? handleDeleteAttendanceLog : undefined}
           syncState={syncState}
           mrrGoal={mrrGoal}
           onChangeMrrGoal={handleChangeMrrGoal}
@@ -5892,9 +6453,25 @@ export default function App() {
           onCreateOwnerPhoneTarget={handleCreateOwnerPhoneTarget}
           onUpdateOwnerPhoneTarget={handleUpdateOwnerPhoneTarget}
           onDeleteOwnerPhoneTarget={handleDeleteOwnerPhoneTarget}
+          tickets={data.tickets}
+          onPostEodToDiscuss={(message) => {
+            handleAddChatterLog({
+              channel: 'general',
+              recordType: 'workspace',
+              recordId: 'workspace_eod',
+              recordTitle: 'Daily Standup EOD',
+              author: actorLabel,
+              message,
+              logType: 'message',
+              activityDueDate: '',
+              done: false,
+            });
+            showToast('Posted EOD summary to Team Discussions!');
+          }}
           onEnableOwnerAppPush={handleEnableOwnerAppPush}
           onSendOwnerTestPush={handleSendOwnerTestPush}
         />
+        </div>
       ) : (
         <main className="flex-1 px-3 pt-4 pb-24 sm:p-6 lg:p-7 md:pb-10 max-w-[1440px] w-full mx-auto space-y-5">
           {/* Universal Sticky Back & Breadcrumb Bar across all panels & options */}
@@ -6100,6 +6677,9 @@ export default function App() {
                   deals={data.deals}
                   leadContacts={data.leadContacts ?? []}
                   followUpReminders={data.followUpReminders ?? []}
+                  salesPerformance={data.salesPerformance ?? []}
+                  teamMembers={data.teamMembers}
+                  leaveRequests={data.leaveRequests}
                   timeEntries={data.timeEntries}
                   quotations={data.quotations}
                   campaigns={data.campaigns}
@@ -6170,12 +6750,17 @@ export default function App() {
                   onUpdateLeadContact={handleUpdateLeadContact}
                   onBulkUpdateLeadContacts={handleBulkUpdateLeadContacts}
                   onDeleteLeadContact={handleDeleteLeadContact}
+                  leadRoutingRules={data.leadRoutingRules ?? []}
+                  onCreateLeadRoutingRule={handleCreateLeadRoutingRule}
+                  onUpdateLeadRoutingRule={handleUpdateLeadRoutingRule}
+                  onDeleteLeadRoutingRule={handleDeleteLeadRoutingRule}
                   onCreateFollowUpReminder={handleCreateFollowUpReminder}
                   onUpdateFollowUpReminder={handleUpdateFollowUpReminder}
                   onDeleteFollowUpReminder={handleDeleteFollowUpReminder}
                   onConvertDealToClient={handleConvertDealToClient}
                   onCreateQuotationFromDeal={handleCreateQuotationFromDeal}
                   onOpenChatter={setChatterCtx}
+                  onCreateTaskFromCallTip={handleCreateTaskFromCallTip}
                   hasMoreLeads={Boolean(collectionHasMore.leadContacts)}
                   onLoadMoreLeads={() => handleLoadMoreCollection('leadContacts')}
                   onNotify={(msg) => showToast(msg)}
@@ -6185,6 +6770,7 @@ export default function App() {
               {activeNav === 'sales' && (
                 <SalesQuotationsView
                   agencyName={data.profile.agencyName}
+                  upiId={billingMeta?.upiId || ''}
                   quotations={data.quotations}
                   clients={data.clients}
                   currency={data.profile.currency}
@@ -6203,6 +6789,7 @@ export default function App() {
                   ownerId={ownerId}
                   currency={data.profile.currency}
                   clients={data.clients}
+                  leadContacts={data.leadContacts ?? []}
                   campaigns={data.campaigns}
                   automations={data.automations}
                   utmLinks={data.utmLinks}
@@ -6222,6 +6809,16 @@ export default function App() {
                   onDeleteCreativeAsset={handleDeleteCreativeAsset}
                   onCreateMediaPlan={handleCreateMediaPlan}
                   onDeleteMediaPlan={handleDeleteMediaPlan}
+                  agencyName={data.profile.agencyName}
+                  currentUserName={actorLabel}
+                  canDeleteComms={canDeleteRecords}
+                  commsBroadcasts={data.commsBroadcasts ?? []}
+                  npsSurveys={data.npsSurveys ?? []}
+                  onCreateCommsBroadcast={handleCreateCommsBroadcast}
+                  onUpdateCommsBroadcast={handleUpdateCommsBroadcast}
+                  onDeleteCommsBroadcast={handleDeleteCommsBroadcast}
+                  onCreateNpsSurvey={handleCreateNpsSurvey}
+                  onDeleteNpsSurvey={handleDeleteNpsSurvey}
                 />
               )}
 
@@ -6276,6 +6873,7 @@ export default function App() {
                   expenses={data.expenses}
                   recurringExpenses={data.recurringExpenses}
                   timeEntries={data.timeEntries}
+                  employeeProfiles={data.employeeProfiles ?? []}
                   hideAgencyMargins={activeRole === 'creative_media'}
                   onCreateInvoice={handleCreateInvoice}
                   onUpdateInvoice={handleUpdateInvoice}
@@ -6330,9 +6928,14 @@ export default function App() {
                   onUpdateWorkspaceRole={handleUpdateWorkspaceRole}
                   onDeleteWorkspaceRole={handleDeleteWorkspaceRole}
                   timeEntries={data.timeEntries}
+                  attendanceLogs={data.attendanceLogs ?? []}
                   vaultFiles={data.vaultFiles ?? []}
                   onCreateVaultFile={handleCreateVaultFile}
                   onDeleteVaultFile={handleDeleteVaultFile}
+                  recruitmentCandidates={data.recruitmentCandidates ?? []}
+                  onCreateRecruitmentCandidate={handleCreateRecruitmentCandidate}
+                  onUpdateRecruitmentCandidate={handleUpdateRecruitmentCandidate}
+                  onDeleteRecruitmentCandidate={handleDeleteRecruitmentCandidate}
                 />
               )}
 
@@ -6380,7 +6983,7 @@ export default function App() {
                   clientMessages={data.clientMessages ?? []}
                   viewerName={currentOwnerDisplayName}
                   chatSenderRole={activeRole === 'client_viewer' ? 'client' : 'agency'}
-                  canDeleteClientMessages={canManageTeam}
+                  canDeleteClientMessages={canDeleteRecords}
                   onSendClientMessage={handleSendClientMessage}
                   onDeleteClientMessage={handleDeleteClientMessage}
                   initialClientId={portalClientId}
@@ -6697,13 +7300,14 @@ export default function App() {
                 key={item.id}
                 type="button"
                 disabled={!allowed}
+                aria-current={active ? 'page' : undefined}
                 onClick={() => navigateTo(item.id)}
                 className={`flex flex-col items-center justify-center min-h-[44px] rounded-xl px-1 py-1 text-[10px] font-extrabold transition ${
                   active
                     ? 'bg-[var(--studio-pop)] text-[#14121E]'
                     : allowed
                       ? 'text-white/85 hover:bg-white/10 hover:text-white'
-                      : 'text-white/30 cursor-not-allowed'
+                      : 'text-white/50 cursor-not-allowed'
                 }`}
               >
                 <Icon className="w-4 h-4 mb-0.5 stroke-[2.25]" />
@@ -6714,8 +7318,8 @@ export default function App() {
         </div>
       </nav>
 
-      {/* Mobile Floating Quick-Add (+) Button & Action Sheet */}
-      {activeRole !== 'client_viewer' && (
+      {/* Mobile Floating Quick-Add (+) Button & Action Sheet (only shown when MobileQuickActionFab is not mounted to avoid duplicate overlapping buttons) */}
+      {!user && activeRole !== 'client_viewer' && (
         <div className="md:hidden no-print">
           {mobileQuickAddOpen && (
             <>
@@ -6808,6 +7412,7 @@ export default function App() {
             type="button"
             aria-label={mobileQuickAddOpen ? 'Close quick add menu' : 'Open quick add menu'}
             aria-expanded={mobileQuickAddOpen}
+            aria-haspopup="dialog"
             onClick={() => setMobileQuickAddOpen((v) => !v)}
             className={`fixed bottom-[76px] right-3.5 z-40 h-12 w-12 rounded-2xl border-2 border-[#14121E] shadow-[3px_3px_0_#14121E] flex items-center justify-center transition ${
               mobileQuickAddOpen
@@ -6863,16 +7468,33 @@ export default function App() {
             type="button"
             onClick={() => setToast(null)}
             aria-label="Dismiss notification"
-            className="text-white/60 hover:text-white shrink-0"
+            className="text-white/80 hover:text-white shrink-0"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
+      {/* Mobile Quick-Add Floating Action Button (Voice Notes, Lead Sheet, Time In/Out) */}
+      {user && activeRole !== 'client_viewer' && (
+        <MobileQuickActionFab
+          isClockedIn={Boolean(
+            getActiveShiftForUser(
+              data.attendanceLogs ?? [],
+              normalizeEmail(user?.email || data.profile.email || ''),
+            ),
+          )}
+          onQuickClockToggle={handleQuickClockToggle}
+          onOpenVoiceNotes={() => openCrmTab('reminders')}
+          onOpenLeadSheet={() => openCrmTab('sheet')}
+          onOpenDiscuss={() => navigateTo('discuss')}
+        />
+      )}
+
       {/* Android 1-Tap Direct Install Banner & Offline Indicator */}
       <AndroidDirectInstallBanner />
       <OfflineIndicator />
     </div>
+    </DeletePermissionProvider>
   );
 }

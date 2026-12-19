@@ -35,6 +35,7 @@ import {
   type OwnerPhoneTarget,
   type OwnerPushDispatchLog,
 } from '../types/erp';
+import { VoiceCallNoteInput } from './VoiceCallNoteInput';
 import {
   collectOwnerNoteCategories,
   filterOwnerNotes,
@@ -1300,6 +1301,21 @@ export const OwnerUrgentNotesPanel: React.FC<OwnerUrgentNotesPanelProps> = ({
               >
                 Business Context &amp; Action Needed
               </label>
+              <div className="mb-2">
+                <VoiceCallNoteInput
+                  businessName={titleDraft || 'Owner Urgent Note'}
+                  currentText={detailsDraft}
+                  compact
+                  onConverted={(res) => {
+                    setDetailsDraft((prev) =>
+                      prev.trim() ? `${prev.trim()} ${res.summaryText}` : res.summaryText,
+                    );
+                    if (!titleDraft.trim() && res.nextAction) {
+                      setTitleDraft(res.nextAction);
+                    }
+                  }}
+                />
+              </div>
               <textarea
                 id="owner-note-details"
                 rows={2}

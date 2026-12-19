@@ -3,16 +3,20 @@ import {
   AlertTriangle,
   ArrowRightCircle,
   BellRing,
+  BookmarkPlus,
   Building2,
   CalendarClock,
   Check,
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
+  Columns3,
   Copy,
   Download,
   ExternalLink,
   FileSpreadsheet,
   Flame,
+  GitMerge,
   LayoutGrid,
   Lightbulb,
   Mail,
@@ -20,6 +24,7 @@ import {
   PhoneCall,
   Plus,
   RefreshCw,
+  Route,
   Search,
   Sparkles,
   Table2,
@@ -31,13 +36,41 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { ConfirmDeleteButton } from './ConfirmDeleteButton';
+import { ConfirmDeleteButton, useCanDelete } from './ConfirmDeleteButton';
+import { SmartPasteLeadModal } from './SmartPasteLeadModal';
+import { VoiceCallNoteInput } from './VoiceCallNoteInput';
+import {
+  DuplicateMergeModal,
+  EmailAliasGatewayModal,
+  LeadRoutingRulesModal,
+} from './LeadHygieneModals';
+import { expandSlashSnippet } from '../utils/smartAutomationSuite';
+import {
+  DEFAULT_ASSIGNMENT_RULES,
+  encodeUtmTagNote,
+  enrichLeadFromDomainOrEmail,
+  findLeadDuplicateClusters,
+  parseUtmFromUrlOrText,
+  type AssignmentRule,
+} from '../utils/crmEnterpriseSuite';
+import {
+  DEFAULT_LEAD_COLUMN_VISIBILITY,
+  LEAD_SHEET_COLUMN_META,
+  sanitizeLeadRoutingRule,
+  upsertSavedLeadFilter,
+  type LeadSheetColumnKey,
+  type LeadSheetColumnVisibility,
+  type SavedLeadFilterView,
+} from '../utils/dailyFocusAndViews';
 import type {
   CurrencyCode,
   Deal,
   LeadContact,
   LeadContactSource,
   LeadContactStatus,
+  LeadRoutingRule,
+  LeaveRequest,
+  TeamMember,
 } from '../types/erp';
 import {
   LEAD_CONTACT_SOURCES,
@@ -113,6 +146,12 @@ interface LeadContactSheetViewProps {
   existingDeals: Deal[];
   automationConfig?: AutomationConfig;
   repPool?: string[];
+  teamMembers?: TeamMember[];
+  leaveRequests?: LeaveRequest[];
+  leadRoutingRules?: LeadRoutingRule[];
+  onCreateLeadRoutingRule?: (rule: LeadRoutingRule) => Promise<void>;
+  onUpdateLeadRoutingRule?: (id: string, patch: Partial<LeadRoutingRule>) => Promise<void>;
+  onDeleteLeadRoutingRule?: (id: string) => Promise<void>;
   onLogCallClick?: (lead: LeadContact) => void;
   onCreateLeadContact: (lead: LeadContact) => Promise<void>;
   onBulkCreateLeadContacts: (leads: LeadContact[]) => Promise<void>;
@@ -322,6 +361,12 @@ export function LeadContactSheetView({
   existingDeals,
   automationConfig,
   repPool = [],
+  teamMembers = [],
+  leaveRequests = [],
+  leadRoutingRules = [],
+  onCreateLeadRoutingRule,
+  onUpdateLeadRoutingRule,
+  onDeleteLeadRoutingRule,
   onLogCallClick,
   onCreateLeadContact,
   onBulkCreateLeadContacts,
@@ -336,6 +381,7 @@ export function LeadContactSheetView({
   onLoadMore,
   onNotify,
 }: LeadContactSheetViewProps) {
+  const canDelete = useCanDelete();
   const todayIso = useMemo(() => formatIsoDateLocal(new Date()), []);
   const [viewMode, setViewMode] = useState<'sheet' | 'cards'>('sheet');
   const [rushHourOpen, setRushHourOpen] = useState(false);
@@ -345,11 +391,138 @@ export function LeadContactSheetView({
   const [sourceFilter, setSourceFilter] = useState<'all' | LeadContactSource>('all');
   const [generatorFilter, setGeneratorFilter] = useState<string>('all');
   const [dedupeOpen, setDedupeOpen] = useState(false);
+  const [sideBySideMergeOpen, setSideBySideMergeOpen] = useState(false);
+  const [emailGatewayOpen, setEmailGatewayOpen] = useState(false);
+  const [routingRulesOpen, setRoutingRulesOpen] = useState(false);
+  const isRoutingCloudSynced = Boolean(onCreateLeadRoutingRule);
+  const [localRoutingRules, setLocalRoutingRules] = useState<AssignmentRule[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(`dm_routing_rules_v1_${ownerId}`);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed as AssignmentRule[];
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return [];
+  });
+  const routingRules: AssignmentRule[] = useMemo(() => {
+    if (leadRoutingRules.length > 0) return leadRoutingRules;
+    if (isRoutingCloudSynced) return DEFAULT_ASSIGNMENT_RULES;
+    return localRoutingRules.length > 0 ? localRoutingRules : DEFAULT_ASSIGNMENT_RULES;
+  }, [leadRoutingRules, isRoutingCloudSynced, localRoutingRules]);
+
+  const handleSaveRoutingRules = (next: AssignmentRule[]) => {
+    setLocalRoutingRules(next);
+    try {
+      window.localStorage.setItem(`dm_routing_rules_v1_${ownerId}`, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const handleMigrateLegacyRoutingRules = async () => {
+    if (!onCreateLeadRoutingRule || localRoutingRules.length === 0) return;
+    for (const r of localRoutingRules) {
+      await onCreateLeadRoutingRule(
+        sanitizeLeadRoutingRule(
+          {
+            label: r.label,
+            matchField: r.matchField,
+            matchValue: r.matchValue,
+            assigneeName: r.assigneeName,
+            active: r.active,
+          },
+          ownerId,
+        ),
+      );
+    }
+    try {
+      window.localStorage.removeItem(`dm_routing_rules_v1_${ownerId}`);
+    } catch {
+      // ignore
+    }
+    setLocalRoutingRules([]);
+    onNotify?.('Synced local lead routing rules live to Firestore for all sales reps!');
+  };
+
+  // Saved Custom Filter Views & Column Visibility Controls (per workspace & user)
+  const savedFiltersKey = `dm_lead_saved_filters_v1_${ownerId}`;
+  const colVisKey = `dm_lead_col_vis_v1_${ownerId}`;
+  const [savedViews, setSavedViews] = useState<SavedLeadFilterView[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(savedFiltersKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [newViewName, setNewViewName] = useState('');
+  const [showSaveViewInput, setShowSaveViewInput] = useState(false);
+  const [colMenuOpen, setColMenuOpen] = useState(false);
+  const [colVis, setColVis] = useState<LeadSheetColumnVisibility>(() => {
+    try {
+      const raw = window.localStorage.getItem(colVisKey);
+      if (raw) {
+        return { ...DEFAULT_LEAD_COLUMN_VISIBILITY, ...JSON.parse(raw) };
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_LEAD_COLUMN_VISIBILITY;
+  });
+  const toggleCol = (key: LeadSheetColumnKey) => {
+    setColVis((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem(colVisKey, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+  const handleSaveCurrentFilterView = () => {
+    const clean = newViewName.trim();
+    if (!clean) return;
+    const next = upsertSavedLeadFilter(savedViews, {
+      name: clean,
+      search,
+      statusFilter,
+      sourceFilter,
+      generatorFilter,
+      sortByScore,
+    });
+    setSavedViews(next);
+    try {
+      window.localStorage.setItem(savedFiltersKey, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    setNewViewName('');
+    setShowSaveViewInput(false);
+    onNotify?.(`Saved filter view "${clean}".`);
+  };
+  const handleDeleteFilterView = (id: string) => {
+    const next = savedViews.filter((v) => v.id !== id);
+    setSavedViews(next);
+    try {
+      window.localStorage.setItem(savedFiltersKey, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
   const [mergingGroupKey, setMergingGroupKey] = useState<string | null>(null);
   const [loggingOutcomeId, setLoggingOutcomeId] = useState<string | null>(null);
 
   const duplicateGroups = useMemo(
     () => findDuplicateLeadGroups(leadContacts),
+    [leadContacts],
+  );
+  const enterpriseDupClusters = useMemo(
+    () => findLeadDuplicateClusters(leadContacts),
     [leadContacts],
   );
 
@@ -396,6 +569,7 @@ export function LeadContactSheetView({
   const [quickContact, setQuickContact] = useState('');
   const [quickPhone, setQuickPhone] = useState('');
   const [quickArea, setQuickArea] = useState('');
+  const [quickEmail, setQuickEmail] = useState('');
   const [quickGeneratedBy, setQuickGeneratedBy] = useState('');
   const [quickSource, setQuickSource] = useState<LeadContactSource>('Referral / Partner');
   const [quickValue, setQuickValue] = useState('');
@@ -403,8 +577,20 @@ export function LeadContactSheetView({
   const [quickError, setQuickError] = useState<string | null>(null);
   const [addingQuick, setAddingQuick] = useState(false);
 
+  const quickEnrichment = useMemo(() => {
+    const val = quickEmail.trim();
+    if (!val || (!val.includes('@') && !val.includes('.'))) return null;
+    return enrichLeadFromDomainOrEmail(val, quickName);
+  }, [quickEmail, quickName]);
+
+  const quickUtmPreview = useMemo(
+    () => parseUtmFromUrlOrText(`${quickEmail} ${quickNotes}`),
+    [quickEmail, quickNotes],
+  );
+
   // Unified universal document upload & paste modal state
   const [importOpen, setImportOpen] = useState(false);
+  const [smartPasteOpen, setSmartPasteOpen] = useState(false);
   const [importText, setImportText] = useState('');
   const [importDefaultGenerator, setImportDefaultGenerator] = useState('');
   const [importDefaultSource, setImportDefaultSource] =
@@ -749,17 +935,31 @@ export function LeadContactSheetView({
     setAddingQuick(true);
     setQuickError(null);
     try {
+      const detectedUtm = parseUtmFromUrlOrText(`${quickEmail} ${quickNotes}`);
+      let enrichedNotes = quickNotes.trim();
+      if (quickEnrichment?.isCorporate) {
+        enrichedNotes = [enrichedNotes, quickEnrichment.enrichmentSummary]
+          .filter(Boolean)
+          .join('\n');
+      }
+      if (detectedUtm) {
+        enrichedNotes = encodeUtmTagNote(enrichedNotes, detectedUtm);
+      }
       const record = sanitizeLeadContact(
         {
           businessName: quickName,
           contactPerson: quickContact,
           phone: quickPhone,
+          email: quickEmail.includes('@') ? quickEmail.trim() : '',
           area: quickArea,
+          category: quickEnrichment?.industryGuess || '',
+          website: quickEnrichment?.website || '',
+          companyAbout: quickEnrichment?.enrichmentSummary || '',
           source: quickSource,
           generatedBy: quickGeneratedBy.trim() || currentUserName,
           status: 'new',
           estimatedValue: parseEstimatedValue(quickValue),
-          notes: quickNotes,
+          notes: enrichedNotes,
         },
         ownerId,
       );
@@ -767,10 +967,13 @@ export function LeadContactSheetView({
       setQuickName('');
       setQuickContact('');
       setQuickPhone('');
+      setQuickEmail('');
       setQuickArea('');
       setQuickValue('');
       setQuickNotes('');
-      onNotify?.(`Added "${record.businessName}" to Lead Contact Sheet.`);
+      onNotify?.(
+        `Added "${record.businessName}"${quickEnrichment?.isCorporate ? ` · Enriched (${quickEnrichment.industryGuess})` : ''}${detectedUtm ? ` · UTM ${detectedUtm.source}` : ''}.`,
+      );
     } finally {
       setAddingQuick(false);
     }
@@ -1209,6 +1412,36 @@ export function LeadContactSheetView({
 
             <button
               type="button"
+              onClick={() => setRoutingRulesOpen(true)}
+              title="Configure rule-based lead assignment by territory, industry, source, or deal value"
+              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#EDE9FE] px-3 py-2 text-xs font-extrabold text-[#4C1D95] hover:brightness-95 transition"
+            >
+              <Route className="w-3.5 h-3.5" />
+              Routing Rules
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSideBySideMergeOpen(true)}
+              title="Smart Deduplication & Side-by-Side Lead Merge (zero data loss)"
+              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-3 py-2 text-xs font-extrabold text-[#9F1239] hover:brightness-95 transition"
+            >
+              <GitMerge className="w-3.5 h-3.5" />
+              Merge ({enterpriseDupClusters.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setEmailGatewayOpen(true)}
+              title="Convert raw inbound emails sent to sales@desimuchads.com directly into enriched leads"
+              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#CCFBF1] px-3 py-2 text-xs font-extrabold text-[#0F766E] hover:brightness-95 transition"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              Email Gateway
+            </button>
+
+            <button
+              type="button"
               disabled={filteredLeads.length === 0 || aiScoringLoading}
               onClick={() => void handleRunAiLeadScoring()}
               title="Use Gemini AI to score closing fit and generate pitch recommendations"
@@ -1308,6 +1541,114 @@ export function LeadContactSheetView({
                 </option>
               ))}
             </select>
+          </div>
+        </div>
+
+        {/* Saved Custom Filter Views & Column Visibility Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#14121E]/10">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {savedViews.map((sv) => (
+              <span
+                key={sv.id}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#14121E]/25 bg-[#F5F2EB] px-2 py-1 text-[11px] font-bold text-[#14121E]"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch(sv.search);
+                    setStatusFilter(sv.statusFilter);
+                    setSourceFilter(sv.sourceFilter);
+                    setGeneratorFilter(sv.generatorFilter);
+                    setSortByScore(sv.sortByScore);
+                  }}
+                  className="hover:text-[#6D28D9]"
+                >
+                  {sv.name}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Remove saved view ${sv.name}`}
+                  onClick={() => handleDeleteFilterView(sv.id)}
+                  className="text-[#5B586B] hover:text-[#9F1239]"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+
+            {showSaveViewInput ? (
+              <span className="inline-flex items-center gap-1">
+                <input
+                  type="text"
+                  value={newViewName}
+                  onChange={(e) => setNewViewName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleSaveCurrentFilterView();
+                  }}
+                  placeholder="View name..."
+                  className="studio-input py-1 px-2 text-[11px] w-32"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveCurrentFilterView}
+                  className="studio-btn-pop px-2 py-1 text-[11px]"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSaveViewInput(false)}
+                  className="text-xs text-[#5B586B] px-1"
+                >
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowSaveViewInput(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-dashed border-[#14121E]/35 px-2.5 py-1 text-[11px] font-bold text-[#5B586B] hover:text-[#14121E] hover:bg-[#FAF7F0]"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                Save Filter View
+              </button>
+            )}
+          </div>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setColMenuOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#14121E]/25 bg-white px-2.5 py-1 text-[11px] font-bold text-[#14121E] hover:bg-[#FAF7F0]"
+            >
+              <Columns3 className="w-3.5 h-3.5" />
+              Columns
+            </button>
+            {colMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-44 rounded-xl border-2 border-[#14121E] bg-white p-2 shadow-[4px_4px_0_#14121E] z-30 space-y-1">
+                {LEAD_SHEET_COLUMN_META.map((col) => (
+                  <label
+                    key={col.key}
+                    className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-[#F5F2EB] text-xs font-semibold text-[#14121E] cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={colVis[col.key]}
+                      onChange={() => toggleCol(col.key)}
+                      className="accent-[#7C3AED]"
+                    />
+                    {col.label}
+                  </label>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setColMenuOpen(false)}
+                  className="w-full mt-1 rounded-lg bg-[#F5F2EB] py-1 text-[11px] font-bold text-[#14121E]"
+                >
+                  Done
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -1745,19 +2086,27 @@ export function LeadContactSheetView({
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
           <input
             type="text"
-            value={quickValue}
-            onChange={(e) => setQuickValue(e.target.value)}
-            placeholder={`Est. Value (${currency}, e.g. 35000)`}
-            aria-label="New lead estimated value"
+            value={quickEmail}
+            onChange={(e) => setQuickEmail(e.target.value)}
+            placeholder="Email or domain (auto-enrich)"
+            aria-label="New lead email or website domain"
             className="studio-input sm:col-span-3 !py-1.5 text-xs font-mono"
           />
           <input
             type="text"
+            value={quickValue}
+            onChange={(e) => setQuickValue(e.target.value)}
+            placeholder={`Est. Value (${currency})`}
+            aria-label="New lead estimated value"
+            className="studio-input sm:col-span-2 !py-1.5 text-xs font-mono"
+          />
+          <input
+            type="text"
             value={quickNotes}
-            onChange={(e) => setQuickNotes(e.target.value)}
-            placeholder="Notes, requirements, or call context..."
+            onChange={(e) => setQuickNotes(expandSlashSnippet(e.target.value))}
+            placeholder="Notes, UTM link, or /rate /upi /gst /portfolio /followup"
             aria-label="New lead notes"
-            className="studio-input sm:col-span-7 !py-1.5 text-xs"
+            className="studio-input sm:col-span-5 !py-1.5 text-xs"
           />
           <button
             type="submit"
@@ -1768,6 +2117,57 @@ export function LeadContactSheetView({
             {addingQuick ? 'Adding...' : 'Add Row'}
           </button>
         </div>
+
+        {(quickEnrichment?.isCorporate || quickUtmPreview) && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            {quickEnrichment?.isCorporate && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-[#14121E]/25 bg-[#EDE9FE] px-2 py-0.5 font-bold text-[#6D28D9]">
+                <Sparkles className="w-3 h-3" />
+                Enriched: {quickEnrichment.industryGuess} · {quickEnrichment.companySizeGuess}
+              </span>
+            )}
+            {quickUtmPreview && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-[#14121E]/25 bg-[#CCFBF1] px-2 py-0.5 font-mono font-bold text-[#0F766E]">
+                UTM: {quickUtmPreview.source || '—'} / {quickUtmPreview.campaign || '—'}
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setSmartPasteOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1.5 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 transition"
+          >
+            <ClipboardPaste className="w-3.5 h-3.5" />
+            Smart Paste Lead (WhatsApp / Bio / Card)
+          </button>
+          <span className="text-[10px] font-bold text-[#5B586B]">
+            Slash snippets: /rate · /portfolio · /upi · /gst · /followup
+          </span>
+        </div>
+
+        <VoiceCallNoteInput
+          businessName="New Lead"
+          currentText={quickNotes}
+          compact
+          onConverted={(res) => {
+            setQuickNotes((prev) =>
+              prev.trim() ? `${prev.trim()} ${res.summaryText}` : res.summaryText,
+            );
+          }}
+        />
+
+        <SmartPasteLeadModal
+          open={smartPasteOpen}
+          ownerId={ownerId}
+          currentUserName={currentUserName || 'Team'}
+          todayIso={formatIsoDateLocal(new Date())}
+          onClose={() => setSmartPasteOpen(false)}
+          onCreateLead={onCreateLeadContact}
+          onNotify={onNotify}
+        />
 
         <datalist id="lead-generators-datalist">
           {stats.generators.map((g) => (
@@ -1857,30 +2257,46 @@ export function LeadContactSheetView({
                   <th className="py-2 px-2.5 border-r-2 border-[#14121E]/30 bg-[var(--studio-soft)] min-w-[235px] sticky left-10 z-20">
                     Business / Lead
                   </th>
-                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[130px]">
-                    Contact Person
-                  </th>
-                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[235px]">
-                    Phone &amp; 1-Click Call
-                  </th>
-                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[135px]">
-                    Generated By
-                  </th>
-                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[145px]">
-                    Source
-                  </th>
-                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[130px]">
-                    Status
-                  </th>
-                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[125px]">
-                    Area / City
-                  </th>
-                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[130px]">
-                    Follow-Up
-                  </th>
-                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[105px] text-right">
-                    Est. ({currency})
-                  </th>
+                  {colVis.contact && (
+                    <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[130px]">
+                      Contact Person
+                    </th>
+                  )}
+                  {colVis.phone && (
+                    <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[235px]">
+                      Phone &amp; 1-Click Call
+                    </th>
+                  )}
+                  {colVis.generatedBy && (
+                    <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[135px]">
+                      Generated By
+                    </th>
+                  )}
+                  {colVis.source && (
+                    <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[145px]">
+                      Source
+                    </th>
+                  )}
+                  {colVis.status && (
+                    <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[130px]">
+                      Status
+                    </th>
+                  )}
+                  {colVis.area && (
+                    <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[125px]">
+                      Area / City
+                    </th>
+                  )}
+                  {colVis.followUp && (
+                    <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[130px]">
+                      Follow-Up
+                    </th>
+                  )}
+                  {colVis.value && (
+                    <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[105px] text-right">
+                      Est. ({currency})
+                    </th>
+                  )}
                   <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[165px]">
                     Email
                   </th>
@@ -1893,9 +2309,11 @@ export function LeadContactSheetView({
                   <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[220px]">
                     What to Pitch
                   </th>
-                  <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[180px]">
-                    Notes
-                  </th>
+                  {colVis.notes && (
+                    <th className="py-2 px-2.5 border-r border-[#14121E]/20 min-w-[180px]">
+                      Notes
+                    </th>
+                  )}
                   <th className="py-2 px-2.5 text-center min-w-[110px]">
                     Pipeline
                   </th>
@@ -1955,6 +2373,7 @@ export function LeadContactSheetView({
                       </td>
 
                       {/* B: Contact Person */}
+                      {colVis.contact && (
                       <td className="border-r border-[#14121E]/15 p-0">
                         <SheetCellInput
                           value={lead.contactPerson}
@@ -1964,8 +2383,10 @@ export function LeadContactSheetView({
                           onCommit={(val) => commitField(lead, 'contactPerson', val)}
                         />
                       </td>
+                      )}
 
                       {/* C: Phone + Prominent 1-Click Call / WhatsApp / Copy */}
+                      {colVis.phone && (
                       <td className="border-r border-[#14121E]/15 p-0">
                         <div className="flex items-center gap-1 pr-1.5">
                           <SheetCellInput
@@ -2019,8 +2440,10 @@ export function LeadContactSheetView({
                           )}
                         </div>
                       </td>
+                      )}
 
                       {/* D: Generated By */}
+                      {colVis.generatedBy && (
                       <td className="border-r border-[#14121E]/15 p-0">
                         <SheetCellInput
                           value={lead.generatedBy}
@@ -2032,8 +2455,10 @@ export function LeadContactSheetView({
                           className="font-semibold text-[#6D28D9]"
                         />
                       </td>
+                      )}
 
                       {/* E: Source */}
+                      {colVis.source && (
                       <td className="border-r border-[#14121E]/15 px-1.5 py-1">
                         <select
                           aria-label={`Source for ${lead.businessName}`}
@@ -2053,8 +2478,10 @@ export function LeadContactSheetView({
                           ))}
                         </select>
                       </td>
+                      )}
 
                       {/* F: Status */}
+                      {colVis.status && (
                       <td className="border-r border-[#14121E]/15 px-1.5 py-1">
                         <select
                           aria-label={`Status for ${lead.businessName}`}
@@ -2074,8 +2501,10 @@ export function LeadContactSheetView({
                           ))}
                         </select>
                       </td>
+                      )}
 
                       {/* G: Area / City */}
+                      {colVis.area && (
                       <td className="border-r border-[#14121E]/15 p-0">
                         <SheetCellInput
                           value={lead.area}
@@ -2085,8 +2514,10 @@ export function LeadContactSheetView({
                           onCommit={(val) => commitField(lead, 'area', val)}
                         />
                       </td>
+                      )}
 
                       {/* H: Follow-Up Date */}
+                      {colVis.followUp && (
                       <td
                         className={`border-r border-[#14121E]/15 p-0 ${
                           isDue ? 'bg-[#FEF3C7]' : ''
@@ -2102,8 +2533,10 @@ export function LeadContactSheetView({
                           }`}
                         />
                       </td>
+                      )}
 
                       {/* I: Estimated Value */}
+                      {colVis.value && (
                       <td className="border-r border-[#14121E]/15 p-0">
                         <SheetCellInput
                           type="number"
@@ -2114,6 +2547,7 @@ export function LeadContactSheetView({
                           className="text-right font-mono font-bold tabular-nums"
                         />
                       </td>
+                      )}
 
                       {/* J: Email */}
                       <td className="border-r border-[#14121E]/15 p-0">
@@ -2188,6 +2622,7 @@ export function LeadContactSheetView({
                       </td>
 
                       {/* N: Notes */}
+                      {colVis.notes && (
                       <td className="border-r border-[#14121E]/15 p-0">
                         <SheetCellInput
                           value={lead.notes}
@@ -2197,6 +2632,7 @@ export function LeadContactSheetView({
                           onCommit={(val) => commitField(lead, 'notes', val)}
                         />
                       </td>
+                      )}
 
                       {/* Actions */}
                       <td className="px-2 py-1 text-center">
@@ -3081,16 +3517,22 @@ export function LeadContactSheetView({
                     <span className="rounded border border-[#14121E] bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-black uppercase text-[#92400E]">
                       {group.matchLabel}
                     </span>
-                    <button
-                      type="button"
-                      disabled={mergingGroupKey === group.key}
-                      onClick={() => void handleMergeDuplicateGroup(group)}
-                      className="rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#c8f229] disabled:opacity-50"
-                    >
-                      {mergingGroupKey === group.key
-                        ? 'Merging...'
-                        : `Merge ${group.leads.length} → 1`}
-                    </button>
+                    {canDelete ? (
+                      <button
+                        type="button"
+                        disabled={mergingGroupKey === group.key}
+                        onClick={() => void handleMergeDuplicateGroup(group)}
+                        className="rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#c8f229] disabled:opacity-50"
+                      >
+                        {mergingGroupKey === group.key
+                          ? 'Merging...'
+                          : `Merge ${group.leads.length} → 1`}
+                      </button>
+                    ) : (
+                      <span className="text-[10px] font-bold text-[#5B586B]">
+                        Owner/Admin merge only
+                      </span>
+                    )}
                   </div>
                   <div className="space-y-1.5">
                     {group.leads.map((l, idx) => (
@@ -3128,6 +3570,87 @@ export function LeadContactSheetView({
           </div>
         </div>
       </Modal>
+
+      {/* Enterprise CRM Hygiene Modals */}
+      <DuplicateMergeModal
+        open={sideBySideMergeOpen}
+        onClose={() => setSideBySideMergeOpen(false)}
+        leads={leadContacts}
+        onMerge={async (mergedPrimary, secondaryToArchive) => {
+          await onUpdateLeadContact(mergedPrimary.id, mergedPrimary);
+          await onUpdateLeadContact(secondaryToArchive.id, {
+            status: secondaryToArchive.status,
+            notes: secondaryToArchive.notes,
+          });
+          onNotify?.(
+            `Merged "${secondaryToArchive.businessName}" into "${mergedPrimary.businessName}" with full history preserved.`,
+          );
+        }}
+      />
+
+      <EmailAliasGatewayModal
+        open={emailGatewayOpen}
+        onClose={() => setEmailGatewayOpen(false)}
+        ownerId={ownerId}
+        generatedBy={currentUserName || 'Email Gateway'}
+        onCreateLead={async (leadDraft, chatterSummary) => {
+          const sanitized = sanitizeLeadContact(leadDraft, ownerId);
+          await onCreateLeadContact(sanitized);
+          onNotify?.(`Email converted to lead: "${sanitized.businessName}" · ${chatterSummary.slice(0, 70)}`);
+        }}
+      />
+
+      <LeadRoutingRulesModal
+        open={routingRulesOpen}
+        onClose={() => setRoutingRulesOpen(false)}
+        rules={routingRules}
+        onSaveRules={handleSaveRoutingRules}
+        isCloudSynced={isRoutingCloudSynced}
+        canDelete={canDelete}
+        legacyRulesCount={localRoutingRules.length}
+        onMigrateLegacyRules={handleMigrateLegacyRoutingRules}
+        onCreateRule={
+          onCreateLeadRoutingRule
+            ? async (rule) => {
+                await onCreateLeadRoutingRule(sanitizeLeadRoutingRule(rule, ownerId));
+                onNotify?.(`Added live routing rule "${rule.label}".`);
+              }
+            : undefined
+        }
+        onUpdateRule={
+          onUpdateLeadRoutingRule
+            ? async (id, patch) => {
+                await onUpdateLeadRoutingRule(id, patch);
+              }
+            : undefined
+        }
+        onDeleteRule={
+          onDeleteLeadRoutingRule
+            ? async (id) => {
+                await onDeleteLeadRoutingRule(id);
+                onNotify?.('Removed routing rule.');
+              }
+            : undefined
+        }
+        leads={leadContacts}
+        members={teamMembers}
+        leaveRequests={leaveRequests}
+        todayIso={todayIso}
+        onBulkAssign={async (updates) => {
+          const mapped = updates.map(({ lead, assignee }) => ({
+            id: lead.id,
+            patch: { generatedBy: assignee },
+          }));
+          if (onBulkUpdateLeadContacts) {
+            await onBulkUpdateLeadContacts(mapped);
+          } else {
+            for (const item of mapped) {
+              await onUpdateLeadContact(item.id, item.patch);
+            }
+          }
+          onNotify?.(`Rule-based routing assigned ${mapped.length} lead(s) (skipped reps on approved leave).`);
+        }}
+      />
     </div>
   );
 }

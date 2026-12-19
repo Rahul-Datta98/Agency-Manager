@@ -1,7 +1,22 @@
-import React, { useMemo, useState } from 'react';
-import { CalendarClock, CheckCircle2, MessageSquarePlus, Send, StickyNote, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AtSign,
+  CalendarClock,
+  CheckCircle2,
+  History,
+  Mail,
+  MessageSquarePlus,
+  PhoneCall,
+  Send,
+  StickyNote,
+  X,
+} from 'lucide-react';
 import type { ChatterLog, ChatterLogType } from '../types/erp';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
+import {
+  classifyChatterEntry,
+  type UnifiedChatterKind,
+} from '../utils/crmEnterpriseSuite';
 
 export interface ChatterRecordContext {
   recordType: string;
@@ -46,15 +61,30 @@ export const OdooChatterDrawer: React.FC<OdooChatterDrawerProps> = ({
   onDeleteLog,
 }) => {
   const [composerTab, setComposerTab] = useState<ChatterLogType>('note');
+  const [kindFilter, setKindFilter] = useState<'all' | UnifiedChatterKind>('all');
   const [message, setMessage] = useState('');
-  const [activityDueDate, setActivityDueDate] = useState('2026-12-18');
+  const [activityDueDate, setActivityDueDate] = useState(() => new Date().toISOString().slice(0, 10));
 
-  const recordLogs = useMemo(() => {
+  const allRecordLogs = useMemo(() => {
     if (!record) return [];
     return logs.filter(
       (l) => l.recordId === record.recordId && l.recordType === record.recordType,
     );
   }, [logs, record]);
+
+  const recordLogs = useMemo(() => {
+    if (kindFilter === 'all') return allRecordLogs;
+    return allRecordLogs.filter((l) => classifyChatterEntry(l) === kindFilter);
+  }, [allRecordLogs, kindFilter]);
+
+  useEffect(() => {
+    if (!record) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [record, onClose]);
 
   if (!record) return null;
 
@@ -78,6 +108,9 @@ export const OdooChatterDrawer: React.FC<OdooChatterDrawerProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${record.recordType}: ${record.title}`}
       className="fixed inset-0 z-50 flex justify-end bg-[#14121E]/55 backdrop-blur-[2px]"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -119,7 +152,7 @@ export const OdooChatterDrawer: React.FC<OdooChatterDrawerProps> = ({
                     disabled={!record.onChangeStage}
                     className={`whitespace-nowrap rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-xs font-bold transition ${
                       isActive
-                        ? 'bg-[var(--studio-accent)] text-white shadow-[2px_2px_0_#14121E]'
+                        ? 'bg-[var(--studio-accent)] text-[var(--studio-accent-fg)] shadow-[2px_2px_0_#14121E]'
                         : 'bg-white text-[#14121E] hover:bg-[var(--studio-soft)]'
                     }`}
                   >
@@ -174,7 +207,7 @@ export const OdooChatterDrawer: React.FC<OdooChatterDrawerProps> = ({
                 onClick={() => setComposerTab('note')}
                 className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border-2 border-[#14121E] px-2.5 py-1.5 text-xs font-bold transition ${
                   composerTab === 'note'
-                    ? 'bg-[var(--studio-accent)] text-white shadow-[2px_2px_0_#14121E]'
+                    ? 'bg-[var(--studio-accent)] text-[var(--studio-accent-fg)] shadow-[2px_2px_0_#14121E]'
                     : 'bg-white text-[#14121E] hover:bg-[var(--studio-soft)]'
                 }`}
               >
@@ -221,6 +254,24 @@ export const OdooChatterDrawer: React.FC<OdooChatterDrawerProps> = ({
                   />
                 </div>
               )}
+              <div className="flex flex-wrap gap-1">
+                {[
+                  { tag: '[VOIP] ', label: 'VoIP Call', icon: PhoneCall },
+                  { tag: '[EMAIL] ', label: 'Email', icon: Mail },
+                  { tag: '[SMS] ', label: 'SMS/WA', icon: MessageSquarePlus },
+                  { tag: '@team ', label: '@Mention', icon: AtSign },
+                ].map(({ tag, label, icon: Icon }) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setMessage((prev) => (prev.startsWith(tag) ? prev : `${tag}${prev}`))}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#14121E]/25 bg-white px-2 py-0.5 text-[10px] font-bold text-[#14121E] hover:bg-[#D7FF40]"
+                  >
+                    <Icon className="w-2.5 h-2.5" />
+                    {label}
+                  </button>
+                ))}
+              </div>
               <textarea
                 rows={3}
                 value={message}
@@ -230,7 +281,7 @@ export const OdooChatterDrawer: React.FC<OdooChatterDrawerProps> = ({
                     ? 'Schedule follow-up call, review, or client email...'
                     : composerTab === 'message'
                       ? 'Write a client-visible update...'
-                      : 'Log an internal team note...'
+                      : 'Log VoIP call, email, SMS, @mention, or internal note...'
                 }
                 className="studio-input"
               />
@@ -246,12 +297,40 @@ export const OdooChatterDrawer: React.FC<OdooChatterDrawerProps> = ({
 
             {/* Chatter Timeline */}
             <div className="mt-5 flex-1 space-y-3">
-              <div className="font-display text-xs font-extrabold uppercase tracking-wider text-[#58546B]">
-                Chatter History ({recordLogs.length})
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-display text-xs font-extrabold uppercase tracking-wider text-[#58546B] inline-flex items-center gap-1">
+                  <History className="w-3.5 h-3.5" />
+                  Unified Timeline ({recordLogs.length}/{allRecordLogs.length})
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'call', label: 'Calls/VoIP' },
+                    { id: 'email', label: 'Email' },
+                    { id: 'sms', label: 'SMS/WA' },
+                    { id: 'mention', label: '@Mentions' },
+                    { id: 'audit', label: 'Audit' },
+                  ] as const
+                ).map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setKindFilter(pill.id)}
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-bold transition ${
+                      kindFilter === pill.id
+                        ? 'bg-[#D7FF40] text-[#14121E] border-[#14121E]'
+                        : 'bg-white text-[#58546B] border-[#14121E]/20'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
               </div>
               {recordLogs.length === 0 ? (
                 <div className="rounded-xl border-2 border-dashed border-[#14121E]/35 bg-white p-4 text-center text-xs font-medium text-[#58546B]">
-                  No notes or activities logged for this record yet.
+                  No timeline entries match this filter yet.
                 </div>
               ) : (
                 recordLogs.map((item) => (

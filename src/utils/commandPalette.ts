@@ -5,6 +5,12 @@ import { getEffectiveUniqueCode } from './uniqueIdLookup';
 
 export type CrmSubTab = 'pipeline' | 'clients' | 'sheet' | 'reminders';
 
+export type CommandActionId =
+  | 'theme-light'
+  | 'theme-obsidian'
+  | 'theme-auto'
+  | 'toggle-density';
+
 export interface CommandPaletteItem {
   id: string;
   kind: string;
@@ -12,6 +18,7 @@ export interface CommandPaletteItem {
   sub: string;
   nav: NavSection;
   crmTab?: CrmSubTab;
+  actionId?: CommandActionId;
   keywords?: string;
 }
 
@@ -82,6 +89,42 @@ export function buildCommandPaletteItems(
       sub: 'Manage SaaS bills, software renewals & contractor retainers',
       nav: 'finance',
       keywords: 'saas subscription retainer contractor payout recurring schedule',
+    },
+    {
+      id: 'action-theme-obsidian',
+      kind: 'Action',
+      label: 'Switch to Obsidian Dark Mode',
+      sub: 'Deep high-contrast dark theme for extended desk sessions',
+      nav: 'home',
+      actionId: 'theme-obsidian',
+      keywords: 'dark mode black night obsidian theme switch appearance',
+    },
+    {
+      id: 'action-theme-light',
+      kind: 'Action',
+      label: 'Switch to Light Studio Theme',
+      sub: 'Crisp bright daylight canvas with high legibility',
+      nav: 'home',
+      actionId: 'theme-light',
+      keywords: 'light mode bright daylight pop theme switch appearance',
+    },
+    {
+      id: 'action-theme-auto',
+      kind: 'Action',
+      label: 'Theme: Auto (Follow Device)',
+      sub: 'Match your computer or phone system dark/light preference',
+      nav: 'home',
+      actionId: 'theme-auto',
+      keywords: 'auto system device theme os dark light switch appearance',
+    },
+    {
+      id: 'action-toggle-density',
+      kind: 'Action',
+      label: 'Toggle Table Density (Compact / Comfortable)',
+      sub: 'Show more rows per screen on desktop CRM and Finance tables',
+      nav: 'home',
+      actionId: 'toggle-density',
+      keywords: 'compact comfortable density rows spacing table layout',
     },
     ...(Object.keys(appLabels) as NavSection[])
       .filter((id) => id !== 'home')

@@ -18,7 +18,9 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { RecruitmentPipelinePanel } from './RecruitmentPipelinePanel';
 import type {
+  AttendanceLog,
   Client,
   CurrencyCode,
   Department,
@@ -28,6 +30,7 @@ import type {
   LeaveRequest,
   LeaveStatus,
   LeaveType,
+  RecruitmentCandidate,
   SalesPerformanceRecord,
   TeamMember,
   TeamMemberStatus,
@@ -50,6 +53,11 @@ import {
   computeLeaveQuotasForEmployee,
   computeMonthlyPayrollSummary,
 } from '../utils/hrPayroll';
+import {
+  calculateInclusiveLeaveDays,
+  filterLeaveRequestsForEmployee,
+  findEmployeeMatchingMember,
+} from '../utils/hrEmployeeUtils';
 import { Modal } from './Modal';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { EmployeeSelfPortalView } from './EmployeeSelfPortalView';
@@ -88,9 +96,14 @@ interface HrTimeOffViewProps {
   onUpdateWorkspaceRole: (id: string, patch: Partial<WorkspaceRole>) => void;
   onDeleteWorkspaceRole: (id: string) => void;
   timeEntries?: TimeEntry[];
+  attendanceLogs?: AttendanceLog[];
   vaultFiles?: VaultFile[];
   onCreateVaultFile?: (file: VaultFile) => Promise<void>;
   onDeleteVaultFile?: (id: string) => Promise<void>;
+  recruitmentCandidates?: RecruitmentCandidate[];
+  onCreateRecruitmentCandidate?: (candidate: RecruitmentCandidate) => Promise<void>;
+  onUpdateRecruitmentCandidate?: (id: string, patch: Partial<RecruitmentCandidate>) => Promise<void>;
+  onDeleteRecruitmentCandidate?: (id: string) => Promise<void>;
 }
 
 const LEAVE_BADGE: Record<LeaveStatus, string> = {
@@ -135,13 +148,18 @@ export function HrTimeOffView({
   onUpdateWorkspaceRole,
   onDeleteWorkspaceRole,
   timeEntries = [],
+  attendanceLogs = [],
   vaultFiles = [],
   onCreateVaultFile,
   onDeleteVaultFile,
+  recruitmentCandidates = [],
+  onCreateRecruitmentCandidate,
+  onUpdateRecruitmentCandidate,
+  onDeleteRecruitmentCandidate,
 }: HrTimeOffViewProps) {
   const isAdminViewer = Boolean(canManageTeam && activeRole === 'owner');
   const hideFinancials = activeRole === 'creative_media';
-  const [tab, setTab] = useState<'portal' | 'directory' | 'timeoff' | 'payroll' | 'vault' | 'rbac'>('portal');
+  const [tab, setTab] = useState<'portal' | 'directory' | 'timeoff' | 'recruitment' | 'payroll' | 'vault' | 'rbac'>('portal');
   const [deptFilter, setDeptFilter] = useState<string>('ALL');
   const [leaveStatusFilter, setLeaveStatusFilter] = useState<'ALL' | LeaveStatus>('ALL');
   const [payrollMonth, setPayrollMonth] = useState(() => new Date().toISOString().slice(0, 7));
@@ -235,13 +253,41 @@ export function HrTimeOffView({
     [teamMembers, deptFilter],
   );
 
-  const visibleLeaves = useMemo(
+  const matchedEmployee = useMemo(
     () =>
-      leaveStatusFilter === 'ALL'
-        ? leaveRequests
-        : leaveRequests.filter((l) => l.status === leaveStatusFilter),
-    [leaveRequests, leaveStatusFilter],
+      findEmployeeMatchingMember({
+        viewerEmail,
+        viewerName,
+        teamMembers,
+        employeeProfiles,
+      }),
+    [viewerEmail, viewerName, teamMembers, employeeProfiles],
   );
+
+  const leaveCandidates = useMemo(() => {
+    const out: { id: string; name: string; label: string }[] = [];
+    const seen = new Set<string>();
+    for (const tm of teamMembers) {
+      out.push({ id: tm.id, name: tm.name, label: `${tm.name} (${tm.department})` });
+      seen.add(tm.name.trim().toLowerCase());
+    }
+    for (const ep of employeeProfiles) {
+      if (ep.status === 'inactive') continue;
+      if (seen.has(ep.fullName.trim().toLowerCase())) continue;
+      out.push({ id: ep.id, name: ep.fullName, label: `${ep.fullName} (Staff DB)` });
+    }
+    return out;
+  }, [teamMembers, employeeProfiles]);
+
+  const visibleLeaves = useMemo(() => {
+    const base = isAdminViewer
+      ? leaveRequests
+      : filterLeaveRequestsForEmployee(leaveRequests, {
+          memberIds: [matchedEmployee.matchedProfile?.id, matchedEmployee.memberId],
+          memberNames: [matchedEmployee.matchedProfile?.fullName, matchedEmployee.memberName, viewerName],
+        });
+    return leaveStatusFilter === 'ALL' ? base : base.filter((l) => l.status === leaveStatusFilter);
+  }, [isAdminViewer, leaveRequests, leaveStatusFilter, matchedEmployee, viewerName]);
 
   const teamQuotaSummaries = useMemo(() => {
     const namesMap = new Map<string, { id?: string; name: string }>();
@@ -351,20 +397,29 @@ export function HrTimeOffView({
 
   const handleCreateLeave = (e: React.FormEvent) => {
     e.preventDefault();
-    const member = teamMembers.find((m) => m.id === lMemberId) ?? teamMembers[0];
-    if (!member) return;
+    const chosen = isAdminViewer
+      ? leaveCandidates.find((c) => c.id === lMemberId) ?? leaveCandidates[0]
+      : matchedEmployee.memberId
+        ? { id: matchedEmployee.memberId, name: matchedEmployee.memberName }
+        : null;
+    if (!chosen) {
+      onNotify?.('Ask Admin/Owner to add your record in Team Directory or Employee Database first.');
+      return;
+    }
+    const safeEnd = lEnd >= lStart ? lEnd : lStart;
     onAddLeaveRequest({
-      memberId: member.id,
-      memberName: member.name,
+      memberId: chosen.id,
+      memberName: chosen.name,
       leaveType: lType,
       startDate: lStart,
-      endDate: lEnd,
-      days: Math.max(0.5, Number(lDays) || 1),
+      endDate: safeEnd,
+      days: Math.max(0.5, Math.min(90, Number(lDays) || 1)),
       status: 'pending',
       notes: lNotes.trim(),
     });
     setLeaveModalOpen(false);
     setLNotes('');
+    onNotify?.('Leave request submitted for Owner / Admin review.');
   };
 
   return (
@@ -438,6 +493,20 @@ export function HrTimeOffView({
             >
               Time Off ({capacity.pendingLeaveCount} pending)
             </button>
+            {isAdminViewer && (
+              <button
+                type="button"
+                onClick={() => setTab('recruitment')}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                  tab === 'recruitment'
+                    ? 'bg-[#14121E] text-[#D7FF40]'
+                    : 'text-[#5B586B] hover:text-[#14121E]'
+                }`}
+              >
+                <Briefcase className="w-3.5 h-3.5" />
+                Recruitment
+              </button>
+            )}
             {isAdminViewer && !hideFinancials && (
               <button
                 type="button"
@@ -494,13 +563,17 @@ export function HrTimeOffView({
               <button
                 type="button"
                 onClick={() => {
-                  setLMemberId(teamMembers[0]?.id ?? '');
+                  setLMemberId(
+                    isAdminViewer
+                      ? (leaveCandidates[0]?.id ?? '')
+                      : matchedEmployee.memberId,
+                  );
                   setLeaveModalOpen(true);
                 }}
                 className="studio-btn-outline px-3.5 py-2 text-xs"
               >
                 <CalendarOff className="w-3.5 h-3.5" />
-                Request Leave
+                {isAdminViewer ? 'Add Leave Request' : 'Apply for Leave'}
               </button>
 
               {isAdminViewer && (
@@ -613,13 +686,18 @@ export function HrTimeOffView({
           viewerName={viewerName}
           isAdmin={isAdminViewer}
           employeeProfiles={employeeProfiles}
+          teamMembers={teamMembers}
           salesPerformance={salesPerformance}
           leadContacts={leadContacts}
           leaveRequests={leaveRequests}
+          attendanceLogs={attendanceLogs}
           vaultFiles={vaultFiles}
           onFetchEmployeePdf={
             onFetchEmployeePdf ?? (async () => null)
           }
+          onAddLeaveRequest={onAddLeaveRequest}
+          onUpdateLeaveStatus={isAdminViewer ? onUpdateLeaveStatus : undefined}
+          onDeleteLeaveRequest={isAdminViewer ? onDeleteLeaveRequest : undefined}
           onOpenAdminPanel={isAdminViewer ? onOpenAdminPanel : undefined}
           onBack={onBack}
           onNotify={onNotify}
@@ -906,6 +984,35 @@ export function HrTimeOffView({
             })}
           </div>
         </div>
+      ) : tab === 'recruitment' && isAdminViewer ? (
+        <RecruitmentPipelinePanel
+          ownerId={ownerId}
+          canManage={isAdminViewer}
+          canDelete={isAdminViewer}
+          candidates={recruitmentCandidates}
+          onCreateCandidate={async (cand) => {
+            if (onCreateRecruitmentCandidate) await onCreateRecruitmentCandidate(cand);
+          }}
+          onUpdateCandidate={async (id, patch) => {
+            if (onUpdateRecruitmentCandidate) await onUpdateRecruitmentCandidate(id, patch);
+          }}
+          onDeleteCandidate={async (id) => {
+            if (onDeleteRecruitmentCandidate) await onDeleteRecruitmentCandidate(id);
+          }}
+          onHireToTeam={async (member) => {
+            onAddTeamMember({
+              name: member.name,
+              role: member.role,
+              department: member.department,
+              weeklyCapacityHours: member.weeklyCapacityHours,
+              hourlyCostRate: member.hourlyCostRate,
+              billableRate: member.billableRate,
+              targetUtilization: member.targetUtilization,
+              status: member.status,
+            });
+            onNotify?.(`Hired ${member.name} into Team Roster!`);
+          }}
+        />
       ) : tab === 'rbac' ? (
         /* ROLES & ACCESS CONTROL TAB */
         <div className="space-y-4">
@@ -1161,7 +1268,7 @@ export function HrTimeOffView({
                       </td>
                       <td className="py-3.5 px-4 text-right">
                         <div className="inline-flex items-center gap-1.5">
-                          {lv.status === 'pending' && (
+                          {isAdminViewer && lv.status === 'pending' && (
                             <>
                               <button
                                 type="button"
@@ -1334,17 +1441,28 @@ export function HrTimeOffView({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label className="block text-xs font-bold text-[#14121E] mb-1">Employee</label>
-              <select
-                value={lMemberId}
-                onChange={(e) => setLMemberId(e.target.value)}
-                className="studio-input w-full px-3 py-2 text-sm"
-              >
-                {teamMembers.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
+              {isAdminViewer ? (
+                <select
+                  value={lMemberId}
+                  onChange={(e) => setLMemberId(e.target.value)}
+                  className="studio-input w-full px-3 py-2 text-sm"
+                >
+                  {leaveCandidates.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="studio-input w-full px-3 py-2 text-sm bg-[#F5F2EB] font-bold text-[#14121E]">
+                  {matchedEmployee.memberName}
+                  {matchedEmployee.source === 'none' && (
+                    <span className="block text-[10px] font-semibold text-[#9F1239] mt-0.5">
+                      Ask Admin/Owner to add your email in Employee Database first.
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
             <div>
               <label className="block text-xs font-bold text-[#14121E] mb-1">Leave Type</label>
@@ -1365,7 +1483,13 @@ export function HrTimeOffView({
               <input
                 type="date"
                 value={lStart}
-                onChange={(e) => setLStart(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setLStart(next);
+                  const nextEnd = lEnd < next ? next : lEnd;
+                  setLEnd(nextEnd);
+                  setLDays(calculateInclusiveLeaveDays(next, nextEnd));
+                }}
                 className="studio-input w-full px-3 py-2 text-sm"
               />
             </div>
@@ -1373,8 +1497,13 @@ export function HrTimeOffView({
               <label className="block text-xs font-bold text-[#14121E] mb-1">End Date</label>
               <input
                 type="date"
+                min={lStart}
                 value={lEnd}
-                onChange={(e) => setLEnd(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setLEnd(next);
+                  setLDays(calculateInclusiveLeaveDays(lStart, next));
+                }}
                 className="studio-input w-full px-3 py-2 text-sm"
               />
             </div>
@@ -1383,6 +1512,7 @@ export function HrTimeOffView({
               <input
                 type="number"
                 min="0.5"
+                max="90"
                 step="0.5"
                 value={lDays}
                 onChange={(e) => setLDays(Number(e.target.value))}

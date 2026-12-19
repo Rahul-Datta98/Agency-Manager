@@ -40,15 +40,19 @@ import type {
   DeliverableTask,
   EmployeeProfile,
   FollowUpReminder,
+  HelpdeskTicket,
   Invoice,
   LeadContact,
   LeadContactStatus,
+  LeaveRequest,
+  LeaveStatus,
   NavSection,
   OwnerNote,
   OwnerPhoneTarget,
   OwnerPushDispatchLog,
   RecurringExpense,
   TaskStatus,
+  TeamMember,
   TimeEntry,
   WorkspaceRoleType,
 } from '../types/erp';
@@ -72,6 +76,7 @@ import type {
 import { EmployeeWorkFieldsView } from './EmployeeWorkFieldsView';
 import { DESI_MUCHADS_LOGO } from './LoginView';
 import { OwnerDailyDigestCard } from './OwnerDailyDigestCard';
+import { MorningFocusEodPanel } from './MorningFocusEodPanel';
 import { OwnerUrgentNotesPanel } from './OwnerUrgentNotesPanel';
 
 export type StudioThemeId = 'pop' | 'acid' | 'sunset';
@@ -133,6 +138,8 @@ interface OdooHomeViewProps {
   calendarEvents?: CalendarEvent[];
   timeEntries?: TimeEntry[];
   attendanceLogs?: AttendanceLog[];
+  leaveRequests?: LeaveRequest[];
+  teamMembers?: TeamMember[];
   employeeProfiles?: EmployeeProfile[];
   invoices?: Invoice[];
   recurringExpenses?: RecurringExpense[];
@@ -145,6 +152,13 @@ interface OdooHomeViewProps {
   ) => Promise<void> | void;
   onClockIn?: (notes: string) => void | Promise<void>;
   onClockOut?: (logId: string, notes: string) => void | Promise<void>;
+  onAddLeaveRequest?: (input: Omit<LeaveRequest, 'id' | 'ownerId'>) => void;
+  onUpdateLeaveStatus?: (id: string, status: LeaveStatus) => void;
+  onDeleteLeaveRequest?: (id: string) => void;
+  onDeleteLeadContact?: (id: string) => Promise<void> | void;
+  onDeleteTask?: (id: string) => Promise<void> | void;
+  onDeleteReminder?: (id: string) => Promise<void> | void;
+  onDeleteAttendanceLog?: (id: string) => Promise<void> | void;
   onLogCallClick?: (targetName: string) => void;
   syncState?: CloudSyncState;
   mrrGoal: number;
@@ -163,6 +177,8 @@ interface OdooHomeViewProps {
   onCreateOwnerPhoneTarget?: (target: OwnerPhoneTarget) => Promise<void> | void;
   onUpdateOwnerPhoneTarget?: (id: string, patch: Partial<OwnerPhoneTarget>) => Promise<void> | void;
   onDeleteOwnerPhoneTarget?: (id: string) => Promise<void> | void;
+  tickets?: HelpdeskTicket[];
+  onPostEodToDiscuss?: (message: string) => void;
   onEnableOwnerAppPush?: () => Promise<void> | void;
   onSendOwnerTestPush?: () => Promise<void> | void;
 }
@@ -205,15 +221,26 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   calendarEvents = [],
   timeEntries = [],
   attendanceLogs = [],
+  leaveRequests = [],
+  teamMembers = [],
   employeeProfiles = [],
   invoices = [],
   recurringExpenses = [],
+  tickets = [],
+  onPostEodToDiscuss,
   onUpdateLeadStatus,
   onUpdateTaskStatus,
   onCompleteReminder,
   onUpdateReminderVisitStatus,
   onClockIn,
   onClockOut,
+  onAddLeaveRequest,
+  onUpdateLeaveStatus,
+  onDeleteLeaveRequest,
+  onDeleteLeadContact,
+  onDeleteTask,
+  onDeleteReminder,
+  onDeleteAttendanceLog,
   onLogCallClick,
   syncState = 'local_only',
   mrrGoal,
@@ -650,6 +677,8 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               calendarEvents={calendarEvents}
               timeEntries={timeEntries}
               attendanceLogs={attendanceLogs}
+              leaveRequests={leaveRequests}
+              teamMembers={teamMembers}
               employeeProfiles={employeeProfiles}
               allowedSections={allowedSections}
               onUpdateLeadStatus={onUpdateLeadStatus}
@@ -658,11 +687,36 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               onUpdateReminderVisitStatus={onUpdateReminderVisitStatus}
               onClockIn={onClockIn}
               onClockOut={onClockOut}
+              onAddLeaveRequest={onAddLeaveRequest}
+              onUpdateLeaveStatus={onUpdateLeaveStatus}
+              onDeleteLeaveRequest={onDeleteLeaveRequest}
+              onDeleteLeadContact={onDeleteLeadContact}
+              onDeleteTask={onDeleteTask}
+              onDeleteReminder={onDeleteReminder}
+              onDeleteAttendanceLog={onDeleteAttendanceLog}
               onLogCallClick={onLogCallClick}
               onOpenApp={onOpenApp}
               onOpenCrmTab={onOpenCrmTab}
             />
           )}
+
+        {/* Morning Focus Cockpit & One-Tap EOD Summary (visible to Owner & Employee tabs) */}
+        <MorningFocusEodPanel
+          agencyName={agencyName}
+          currency={currency}
+          currentUserName={currentOwnerName}
+          reminders={followUpReminders}
+          leadContacts={leadContacts}
+          tasks={tasks}
+          invoices={invoices}
+          tickets={tickets}
+          leaveRequests={leaveRequests}
+          attendanceLogs={attendanceLogs}
+          onPostEodToDiscuss={onPostEodToDiscuss}
+          onOpenCrmReminders={() => (onOpenCrmTab ? onOpenCrmTab('reminders') : onOpenApp('crm'))}
+          onOpenDeliverables={() => onOpenApp('deliverables')}
+          onOpenHelpdesk={() => onOpenApp('helpdesk')}
+        />
 
         {/* Owner Daily Summary Digest (Attendance, Calls, Visits, Cash Due) */}
         {effectiveDashboardTab === 'personal_owner' && (

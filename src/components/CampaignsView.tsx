@@ -18,12 +18,16 @@ import type {
   CampaignChannel,
   CampaignStatus,
   Client,
+  CommsBroadcast,
   CreativeAsset,
   CreativeStatus,
   CurrencyCode,
+  LeadContact,
   MediaPlanRow,
+  NpsSurveyResponse,
   UtmLink,
 } from '../types/erp';
+import { MarketingCommsHubPanel } from './MarketingCommsHubPanel';
 import { AUTOMATION_CHANNELS, BLUEPRINT_LIMITS, CAMPAIGN_CHANNELS } from '../types/erp';
 import {
   computeCampaignMetrics,
@@ -42,6 +46,7 @@ interface CampaignsViewProps {
   ownerId: string;
   currency: CurrencyCode;
   clients: Client[];
+  leadContacts?: LeadContact[];
   campaigns: Campaign[];
   automations: AutomationFlow[];
   utmLinks: UtmLink[];
@@ -61,6 +66,16 @@ interface CampaignsViewProps {
   onDeleteCreativeAsset: (id: string) => void;
   onCreateMediaPlan: (input: Omit<MediaPlanRow, 'id' | 'ownerId'>) => void;
   onDeleteMediaPlan: (id: string) => void;
+  agencyName?: string;
+  currentUserName?: string;
+  canDeleteComms?: boolean;
+  commsBroadcasts?: CommsBroadcast[];
+  npsSurveys?: NpsSurveyResponse[];
+  onCreateCommsBroadcast?: (item: CommsBroadcast) => Promise<void>;
+  onUpdateCommsBroadcast?: (id: string, patch: Partial<CommsBroadcast>) => Promise<void>;
+  onDeleteCommsBroadcast?: (id: string) => Promise<void>;
+  onCreateNpsSurvey?: (item: NpsSurveyResponse) => Promise<void>;
+  onDeleteNpsSurvey?: (id: string) => Promise<void>;
 }
 
 const STATUS_BADGE: Record<CampaignStatus, string> = {
@@ -74,6 +89,7 @@ export function CampaignsView({
   ownerId,
   currency,
   clients,
+  leadContacts = [],
   campaigns,
   automations,
   utmLinks,
@@ -93,8 +109,18 @@ export function CampaignsView({
   onDeleteCreativeAsset,
   onCreateMediaPlan,
   onDeleteMediaPlan,
+  agencyName = 'Desi Muchads',
+  currentUserName = 'Team',
+  canDeleteComms = false,
+  commsBroadcasts = [],
+  npsSurveys = [],
+  onCreateCommsBroadcast,
+  onUpdateCommsBroadcast,
+  onDeleteCommsBroadcast,
+  onCreateNpsSurvey,
+  onDeleteNpsSurvey,
 }: CampaignsViewProps) {
-  const [subTab, setSubTab] = useState<'media' | 'utm' | 'creatives' | 'mediaplan' | 'automations'>(
+  const [subTab, setSubTab] = useState<'media' | 'utm' | 'creatives' | 'mediaplan' | 'automations' | 'comms'>(
     'media',
   );
   const [channelFilter, setChannelFilter] = useState<string>('all');
@@ -296,6 +322,7 @@ export function CampaignsView({
                 { id: 'creatives', label: `Ad Library (${creativeAssets.length})` },
                 { id: 'mediaplan', label: `Media Plan (${mediaPlans.length})` },
                 { id: 'automations', label: `Automations (${automations.length})` },
+                { id: 'comms', label: 'Comms, Surveys & VoIP' },
               ] as const
             ).map((t) => (
               <button
@@ -379,6 +406,34 @@ export function CampaignsView({
           mediaPlans={mediaPlans}
           onCreateMediaPlan={onCreateMediaPlan}
           onDeleteMediaPlan={onDeleteMediaPlan}
+        />
+      )}
+
+      {subTab === 'comms' && (
+        <MarketingCommsHubPanel
+          ownerId={ownerId}
+          agencyName={agencyName}
+          currentUserName={currentUserName}
+          canDelete={canDeleteComms}
+          clients={clients}
+          leads={leadContacts}
+          broadcasts={commsBroadcasts}
+          surveys={npsSurveys}
+          onCreateBroadcast={async (item) => {
+            if (onCreateCommsBroadcast) await onCreateCommsBroadcast(item);
+          }}
+          onUpdateBroadcast={async (id, patch) => {
+            if (onUpdateCommsBroadcast) await onUpdateCommsBroadcast(id, patch);
+          }}
+          onDeleteBroadcast={async (id) => {
+            if (onDeleteCommsBroadcast) await onDeleteCommsBroadcast(id);
+          }}
+          onCreateSurvey={async (item) => {
+            if (onCreateNpsSurvey) await onCreateNpsSurvey(item);
+          }}
+          onDeleteSurvey={async (id) => {
+            if (onDeleteNpsSurvey) await onDeleteNpsSurvey(id);
+          }}
         />
       )}
 

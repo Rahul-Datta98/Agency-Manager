@@ -842,6 +842,29 @@ export type FollowUpPriority = 'low' | 'normal' | 'urgent';
 export type FollowUpStatus = 'upcoming' | 'completed' | 'snoozed';
 export type ClientVisitStatus = 'none' | 'going_to_visit' | 'on_visit' | 'visited_client';
 
+export type CallNoteOutcome =
+  | 'connected'
+  | 'interested'
+  | 'callback'
+  | 'proposal_sent'
+  | 'objection'
+  | 'no_answer'
+  | 'won'
+  | 'lost';
+
+export type VoiceInputLanguage = 'auto' | 'hinglish' | 'hindi' | 'bengali' | 'english';
+
+export interface CallNoteEntry {
+  id: string;
+  calledAt: string; // ISO timestamp
+  loggedBy: string;
+  outcome: CallNoteOutcome;
+  spokenLanguage: VoiceInputLanguage;
+  summaryText: string; // Plain-English chat-style text understandable by everyone
+  clientObjection?: string;
+  nextCallTalkTrack?: string;
+}
+
 export interface FollowUpReminder {
   id: string;
   ownerId: string;
@@ -852,7 +875,7 @@ export interface FollowUpReminder {
   phone: string;
   followUpDate: string; // YYYY-MM-DD
   followUpTime: string; // HH:MM (24h)
-  clientRemarks: string; // What the client said
+  clientRemarks: string; // What the client said (latest summary)
   nextAction: string;
   priority: FollowUpPriority;
   status: FollowUpStatus;
@@ -862,6 +885,8 @@ export interface FollowUpReminder {
   assignedTo: string;
   createdBy: string;
   notifyAdmin: boolean;
+  callUpdates?: CallNoteEntry[];
+  lastCallStudyBrief?: string;
 }
 
 export const CLIENT_VISIT_STATUSES: {
@@ -1112,5 +1137,65 @@ export interface ClientMessage {
   sentAtIso: string;
 }
 
+export type ApplicantStage =
+  | 'applied'
+  | 'screening'
+  | 'interview'
+  | 'offer'
+  | 'hired'
+  | 'rejected';
 
+export interface RecruitmentCandidate {
+  id: string;
+  ownerId: string;
+  fullName: string;
+  roleTitle: string;
+  department: Department;
+  email: string;
+  phone: string;
+  source: string;
+  expectedMonthlySalary: number;
+  resumeUrl: string;
+  stage: ApplicantStage;
+  interviewNotes: string;
+  createdAtIso: string;
+}
 
+export type CommsChannel = 'Email' | 'SMS' | 'WhatsApp';
+export type CommsAudience = 'All Leads' | 'Active Clients' | 'Follow-Up Due';
+export type CommsDeliveryStatus = 'draft' | 'queued' | 'sent';
+
+export interface CommsBroadcast {
+  id: string;
+  ownerId: string;
+  channel: CommsChannel;
+  audience: CommsAudience;
+  subject: string;
+  body: string;
+  recipientCount: number;
+  status: CommsDeliveryStatus;
+  sentBy: string;
+  sentAtIso: string;
+}
+
+export interface NpsSurveyResponse {
+  id: string;
+  ownerId: string;
+  clientName: string;
+  score: number;
+  feedback: string;
+  submittedBy: string;
+  submittedAtIso: string;
+}
+
+export type LeadRoutingMatchField = 'area' | 'category' | 'source' | 'minValue';
+
+export interface LeadRoutingRule {
+  id: string;
+  ownerId: string;
+  label: string;
+  matchField: LeadRoutingMatchField;
+  matchValue: string;
+  assigneeName: string;
+  active: boolean;
+}

@@ -16,8 +16,10 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ThemeCustomizerPopover } from './ThemeCustomizerPopover';
 import { isValidEmailAddress } from '../utils/erpCalculations';
 import { FIREBASE_PROJECT_ID } from '../lib/firebase';
+import type { UiAccentPreset, UiStudioTheme, UiThemeMode } from '../utils/studioPreferences';
 
 export const DESI_MUCHADS_LOGO = '/assets/aistudio/logo_no_bg_46299b13.png';
 
@@ -30,6 +32,11 @@ export interface AdminSessionInfo {
 
 interface LoginViewProps {
   invitedWorkspaceId?: string | null;
+  themeMode?: UiThemeMode;
+  uiTheme?: UiStudioTheme;
+  accentPreset?: UiAccentPreset;
+  onChangeThemeMode?: (mode: UiThemeMode) => void;
+  onChangeAccentPreset?: (accent: UiAccentPreset) => void;
   onGoogleSignIn: () => Promise<void>;
   onEmailSignIn: (email: string, password: string) => Promise<void>;
   onEmailRegister: (name: string, email: string, password: string) => Promise<void>;
@@ -38,6 +45,11 @@ interface LoginViewProps {
 
 export function LoginView({
   invitedWorkspaceId,
+  themeMode = 'pop',
+  uiTheme = 'pop',
+  accentPreset = 'violet',
+  onChangeThemeMode,
+  onChangeAccentPreset,
   onGoogleSignIn,
   onEmailSignIn,
   onEmailRegister,
@@ -143,7 +155,19 @@ export function LoginView({
           </div>
         </div>
 
-        <PWAInstallButton />
+        <div className="flex items-center gap-2 shrink-0">
+          {onChangeThemeMode && onChangeAccentPreset && (
+            <ThemeCustomizerPopover
+              themeMode={themeMode}
+              effectiveTheme={uiTheme}
+              accentPreset={accentPreset}
+              onChangeThemeMode={onChangeThemeMode}
+              onChangeAccentPreset={onChangeAccentPreset}
+              variant="light-header"
+            />
+          )}
+          <PWAInstallButton />
+        </div>
       </header>
 
       {/* Main Centered Login Grid */}

@@ -25,6 +25,7 @@ import type {
   ChatterLog,
   Client,
   ClientMessage,
+  CommsBroadcast,
   CreativeAsset,
   Deal,
   DeliverableTask,
@@ -36,12 +37,15 @@ import type {
   Invoice,
   KnowledgeDoc,
   LeadContact,
+  LeadRoutingRule,
   LeaveRequest,
   MediaPlanRow,
+  NpsSurveyResponse,
   OwnerNote,
   OwnerPhoneTarget,
   QuotaCounters,
   Quotation,
+  RecruitmentCandidate,
   RecurringExpense,
   SalesPerformanceRecord,
   StudioThemeId,
@@ -468,9 +472,13 @@ export async function loadWorkspaceFromFirestore(
         colName === 'employeeProfiles' ||
         colName === 'ownerNotes' ||
         colName === 'ownerPhoneTargets' ||
-        colName === 'attendanceLogs'
+        colName === 'attendanceLogs' ||
+        colName === 'recruitmentCandidates' ||
+        colName === 'commsBroadcasts' ||
+        colName === 'npsSurveys' ||
+        colName === 'leadRoutingRules'
       ) {
-        // Non-fatal fallback if caller is not an admin/owner
+        // Non-fatal fallback if caller is not an internal member/admin/owner
         return [];
       }
       handleFirestoreError(error, OperationType.LIST, colName);
@@ -507,6 +515,10 @@ export async function loadWorkspaceFromFirestore(
     vaultFiles,
     attendanceLogs,
     clientMessages,
+    recruitmentCandidates,
+    commsBroadcasts,
+    npsSurveys,
+    leadRoutingRules,
   ] = await Promise.all([
     fetchCollection<Client>('clients'),
     fetchCollection<Deal>('deals'),
@@ -537,6 +549,10 @@ export async function loadWorkspaceFromFirestore(
     fetchCollection<VaultFile>('vaultFiles'),
     fetchCollection<AttendanceLog>('attendanceLogs'),
     fetchCollection<ClientMessage>('clientMessages'),
+    fetchCollection<RecruitmentCandidate>('recruitmentCandidates'),
+    fetchCollection<CommsBroadcast>('commsBroadcasts'),
+    fetchCollection<NpsSurveyResponse>('npsSurveys'),
+    fetchCollection<LeadRoutingRule>('leadRoutingRules'),
   ]);
 
   return {
@@ -572,6 +588,10 @@ export async function loadWorkspaceFromFirestore(
       vaultFiles,
       attendanceLogs,
       clientMessages,
+      recruitmentCandidates,
+      commsBroadcasts,
+      npsSurveys,
+      leadRoutingRules,
     },
   };
 }
@@ -651,6 +671,10 @@ export async function exportAllWorkspaceCollectionsForBackup(
     vaultFiles,
     attendanceLogs,
     clientMessages,
+    recruitmentCandidates,
+    commsBroadcasts,
+    npsSurveys,
+    leadRoutingRules,
   ] = await Promise.all([
     fetchFullCollection<Client>('clients'),
     fetchFullCollection<Deal>('deals'),
@@ -681,6 +705,10 @@ export async function exportAllWorkspaceCollectionsForBackup(
     fetchFullCollection<VaultFile>('vaultFiles'),
     fetchFullCollection<AttendanceLog>('attendanceLogs'),
     fetchFullCollection<ClientMessage>('clientMessages'),
+    fetchFullCollection<RecruitmentCandidate>('recruitmentCandidates'),
+    fetchFullCollection<CommsBroadcast>('commsBroadcasts'),
+    fetchFullCollection<NpsSurveyResponse>('npsSurveys'),
+    fetchFullCollection<LeadRoutingRule>('leadRoutingRules'),
   ]);
 
   return {
@@ -714,6 +742,10 @@ export async function exportAllWorkspaceCollectionsForBackup(
     vaultFiles,
     attendanceLogs,
     clientMessages,
+    recruitmentCandidates,
+    commsBroadcasts,
+    npsSurveys,
+    leadRoutingRules,
   };
 }
 
@@ -771,6 +803,110 @@ export function createWorkspaceRealtimeController(
     .slice(0, 10);
   const activeListeners = new Map<CollectionKey, { queryKey: string; unsub: Unsubscribe }>();
   let destroyed = false;
+  let pausedForHiddenTab = false;
+  let pauseTimerId: number | null = null;
+  let resumeTimerId: number | null = null;
+  let lastDesiredCollections: CollectionKey[] = [];
+  let lastCollectionLimits: Partial<Record<CollectionKey, number>> = {};
+
+  const detachAllCollectionListeners = () => {
+    for (const entry of activeListeners.values()) {
+      try {
+        entry.unsub();
+      } catch {
+        // ignore unsubscribe cleanup error
+      }
+    }
+    activeListeners.clear();
+  };
+
+  const applySync = (
+    targetCollections: CollectionKey[],
+    collectionLimits: Partial<Record<CollectionKey, number>> = {},
+  ) => {
+    if (destroyed || pausedForHiddenTab) return;
+    const desired = new Set<CollectionKey>();
+    for (const colName of targetCollections) {
+      if (colName === 'ownerPhoneTargets' && !canReadAllEmp) continue;
+      if (colName === 'ownerNotes' && !canReadNotes) continue;
+      if (
+        isClientViewer &&
+        (colName === 'recruitmentCandidates' ||
+          colName === 'commsBroadcasts' ||
+          colName === 'npsSurveys' ||
+          colName === 'leadRoutingRules')
+      ) {
+        continue;
+      }
+      if (colName === 'employeeProfiles' && !canReadAllEmp && !isValidEmailAddress(callerEmailLower)) {
+        continue;
+      }
+      if (colName === 'clientMessages' && isClientViewer && assignedClientIds.length === 0) {
+        callbacks.onCollectionData('clientMessages', [], {
+          fromCache: false,
+          hasPendingWrites: false,
+          hasMore: false,
+        });
+        continue;
+      }
+      desired.add(colName);
+    }
+
+    for (const [colName, entry] of activeListeners.entries()) {
+      if (!desired.has(colName)) {
+        try {
+          entry.unsub();
+        } catch {
+          // ignore cleanup error
+        }
+        activeListeners.delete(colName);
+      }
+    }
+
+    for (const colName of desired) {
+      const colLimit = collectionLimits[colName] ?? MAX_DOCS_PER_COLLECTION;
+      attachCollectionListener(colName, colLimit, true);
+    }
+  };
+
+  const onVisibilityChange = () => {
+    if (destroyed || typeof document === 'undefined') return;
+    if (document.hidden) {
+      if (resumeTimerId !== null) {
+        window.clearTimeout(resumeTimerId);
+        resumeTimerId = null;
+      }
+      if (pauseTimerId === null && !pausedForHiddenTab) {
+        pauseTimerId = window.setTimeout(() => {
+          pauseTimerId = null;
+          if (!destroyed && document.hidden) {
+            pausedForHiddenTab = true;
+            detachAllCollectionListeners();
+          }
+        }, 45_000);
+      }
+    } else {
+      if (pauseTimerId !== null) {
+        window.clearTimeout(pauseTimerId);
+        pauseTimerId = null;
+      }
+      if (pausedForHiddenTab && resumeTimerId === null) {
+        // Bounded random jitter (150-650ms) prevents thundering-herd burst across 80 concurrent office tabs
+        const jitterMs = Math.round(150 + Math.random() * 500);
+        resumeTimerId = window.setTimeout(() => {
+          resumeTimerId = null;
+          if (!destroyed && !document.hidden) {
+            pausedForHiddenTab = false;
+            applySync(lastDesiredCollections, lastCollectionLimits);
+          }
+        }, jitterMs);
+      }
+    }
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
 
   const attachCollectionListener = (
     colName: CollectionKey,
@@ -988,50 +1124,24 @@ export function createWorkspaceRealtimeController(
   return {
     sync(targetCollections, collectionLimits = {}) {
       if (destroyed) return;
-      const desired = new Set<CollectionKey>();
-      for (const colName of targetCollections) {
-        if (colName === 'ownerPhoneTargets' && !canReadAllEmp) continue;
-        if (colName === 'ownerNotes' && !canReadNotes) continue;
-        if (colName === 'employeeProfiles' && !canReadAllEmp && !isValidEmailAddress(callerEmailLower)) {
-          continue;
-        }
-        if (colName === 'clientMessages' && isClientViewer && assignedClientIds.length === 0) {
-          callbacks.onCollectionData('clientMessages', [], {
-            fromCache: false,
-            hasPendingWrites: false,
-            hasMore: false,
-          });
-          continue;
-        }
-        desired.add(colName);
-      }
-
-      for (const [colName, entry] of activeListeners.entries()) {
-        if (!desired.has(colName)) {
-          try {
-            entry.unsub();
-          } catch {
-            // ignore cleanup error
-          }
-          activeListeners.delete(colName);
-        }
-      }
-
-      for (const colName of desired) {
-        const colLimit = collectionLimits[colName] ?? MAX_DOCS_PER_COLLECTION;
-        attachCollectionListener(colName, colLimit, true);
-      }
+      lastDesiredCollections = [...targetCollections];
+      lastCollectionLimits = { ...collectionLimits };
+      applySync(lastDesiredCollections, lastCollectionLimits);
     },
     destroy() {
       destroyed = true;
-      for (const entry of activeListeners.values()) {
-        try {
-          entry.unsub();
-        } catch {
-          // ignore
-        }
+      if (pauseTimerId !== null) {
+        window.clearTimeout(pauseTimerId);
+        pauseTimerId = null;
       }
-      activeListeners.clear();
+      if (resumeTimerId !== null) {
+        window.clearTimeout(resumeTimerId);
+        resumeTimerId = null;
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      detachAllCollectionListeners();
       try {
         unsubSettings();
       } catch {

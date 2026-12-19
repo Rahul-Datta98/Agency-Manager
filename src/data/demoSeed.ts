@@ -6,6 +6,7 @@ import type {
   ChatterLog,
   Client,
   ClientMessage,
+  CommsBroadcast,
   CreativeAsset,
   Deal,
   DeliverableTask,
@@ -16,11 +17,14 @@ import type {
   Invoice,
   KnowledgeDoc,
   LeadContact,
+  LeadRoutingRule,
   LeaveRequest,
   MediaPlanRow,
+  NpsSurveyResponse,
   OwnerNote,
   OwnerPhoneTarget,
   Quotation,
+  RecruitmentCandidate,
   RecurringExpense,
   SalesPerformanceRecord,
   TeamMember,
@@ -62,6 +66,10 @@ export interface ErpDataset {
   vaultFiles?: VaultFile[];
   attendanceLogs?: AttendanceLog[];
   clientMessages?: ClientMessage[];
+  recruitmentCandidates?: RecruitmentCandidate[];
+  commsBroadcasts?: CommsBroadcast[];
+  npsSurveys?: NpsSurveyResponse[];
+  leadRoutingRules?: LeadRoutingRule[];
 }
 
 export function createEmptyDataset(
@@ -109,5 +117,9 @@ export function createEmptyDataset(
     vaultFiles: [],
     attendanceLogs: [],
     clientMessages: [],
+    recruitmentCandidates: [],
+    commsBroadcasts: [],
+    npsSurveys: [],
+    leadRoutingRules: [],
   };
 }

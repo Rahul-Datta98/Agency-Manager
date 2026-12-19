@@ -4,6 +4,7 @@ import {
   Copy,
   Eye,
   FilePlus2,
+  FileSignature,
   GripVertical,
   Kanban,
   List,
@@ -18,6 +19,8 @@ import {
   Send,
 } from 'lucide-react';
 import { Modal } from './Modal';
+import { QuoteESignModal } from './QuoteESignModal';
+import { parseQuoteESignFromNote } from '../utils/crmEnterpriseSuite';
 import type { ChatterRecordContext } from './OdooChatterDrawer';
 import type {
   Client,
@@ -40,6 +43,7 @@ import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 
 interface SalesQuotationsViewProps {
   agencyName: string;
+  upiId?: string;
   quotations: Quotation[];
   clients: Client[];
   currency: CurrencyCode;
@@ -56,12 +60,13 @@ const STATUS_STYLE: Record<QuotationStatus, string> = {
   draft: 'bg-white text-[#14121E]',
   sent: 'bg-[#FDE047] text-[#14121E]',
   confirmed: 'bg-[var(--studio-pop)] text-[#14121E]',
-  invoiced: 'bg-[var(--studio-accent)] text-white',
+  invoiced: 'bg-[var(--studio-accent)] text-[var(--studio-accent-fg)]',
   cancelled: 'bg-rose-500 text-white',
 };
 
 export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
   agencyName,
+  upiId,
   quotations,
   clients,
   currency,
@@ -80,6 +85,7 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
   const [showModal, setShowModal] = useState(false);
   const [editingQuote, setEditingQuote] = useState<Quotation | null>(null);
   const [previewQuote, setPreviewQuote] = useState<Quotation | null>(null);
+  const [esignQuote, setEsignQuote] = useState<Quotation | null>(null);
   const [dragQuoteId, setDragQuoteId] = useState<string | null>(null);
   const [dragOverStatus, setDragOverStatus] = useState<QuotationStatus | null>(null);
 
@@ -587,14 +593,31 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
                         {formatCurrencyExact(q.totalAmount, currency)}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3.5">
-                        <span
-                          className={`inline-flex rounded-md border border-[#14121E] px-2 py-0.5 text-xs font-extrabold ${STATUS_STYLE[q.status]}`}
-                        >
-                          {statusObj?.label ?? q.status}
-                        </span>
+                        <div className="inline-flex flex-wrap items-center gap-1">
+                          <span
+                            className={`inline-flex rounded-md border border-[#14121E] px-2 py-0.5 text-xs font-extrabold ${STATUS_STYLE[q.status]}`}
+                          >
+                            {statusObj?.label ?? q.status}
+                          </span>
+                          {parseQuoteESignFromNote(q.notes) && (
+                            <span className="inline-flex items-center gap-0.5 rounded-md bg-[#CCFBF1] px-1.5 py-0.5 text-[10px] font-bold text-[#0F766E] border border-[#0F766E]/40">
+                              <FileSignature className="h-2.5 w-2.5" />
+                              Signed
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3.5 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEsignQuote(q)}
+                            title="Interactive Quote & E-Sign"
+                            aria-label={`E-Sign quote ${q.quoteNumber}`}
+                            className="rounded-lg border-2 border-[#14121E] bg-[#EDE9FE] p-1.5 text-[#6D28D9] hover:bg-[#D7FF40] hover:text-[#14121E] transition"
+                          >
+                            <FileSignature className="h-3.5 w-3.5" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => setPreviewQuote(q)}
@@ -1257,6 +1280,21 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
           );
         })()}
       </Modal>
+
+      <QuoteESignModal
+        quotation={esignQuote}
+        agencyName={agencyName}
+        upiId={upiId}
+        currency={currency}
+        onClose={() => setEsignQuote(null)}
+        onConfirmSigned={async (updated) => {
+          onUpdateQuotation(updated.id, {
+            status: updated.status,
+            notes: updated.notes,
+          });
+          setEsignQuote(updated);
+        }}
+      />
     </div>
   );
 };

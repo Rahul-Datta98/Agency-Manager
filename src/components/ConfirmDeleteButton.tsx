@@ -1,5 +1,25 @@
-import React, { useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
+
+const DeletePermissionContext = createContext<boolean>(true);
+
+export function DeletePermissionProvider({
+  canDelete,
+  children,
+}: {
+  canDelete: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <DeletePermissionContext.Provider value={canDelete}>
+      {children}
+    </DeletePermissionContext.Provider>
+  );
+}
+
+export function useCanDelete(): boolean {
+  return useContext(DeletePermissionContext);
+}
 
 interface ConfirmDeleteButtonProps {
   onConfirm: () => void | Promise<void>;
@@ -13,7 +33,8 @@ interface ConfirmDeleteButtonProps {
 
 /**
  * Safe 2-click inline delete button (never uses window.confirm).
- * First click arms a compact "Confirm?" control that auto-cancels after 4s.
+ * Strictly visible only to Admin & Owners via DeletePermissionProvider.
+ * First click arms a compact "Confirm?" control that auto-cancels after 4.5s.
  */
 export function ConfirmDeleteButton({
   onConfirm,
@@ -24,6 +45,7 @@ export function ConfirmDeleteButton({
   className = '',
   disabled = false,
 }: ConfirmDeleteButtonProps) {
+  const canDelete = useCanDelete();
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -32,6 +54,8 @@ export function ConfirmDeleteButton({
     const timer = window.setTimeout(() => setArmed(false), 4500);
     return () => window.clearTimeout(timer);
   }, [armed]);
+
+  if (!canDelete) return null;
 
   const iconSize = size === 'xs' ? 'w-3 h-3' : size === 'md' ? 'w-4 h-4' : 'w-3.5 h-3.5';
   const padClass =

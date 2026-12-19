@@ -12,6 +12,7 @@ import {
 import type { ChatterChannel, ChatterLog, ChatterLogType } from '../types/erp';
 import { CHATTER_CHANNELS } from '../types/erp';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
+import { VoiceCallNoteInput } from './VoiceCallNoteInput';
 
 interface DiscussChatterViewProps {
   logs: ChatterLog[];
@@ -355,6 +356,16 @@ export function DiscussChatterView({
                 />
               )}
             </div>
+            <VoiceCallNoteInput
+              businessName="Team Discussion"
+              currentText={composerText}
+              compact
+              onConverted={(res) => {
+                setComposerText((prev) =>
+                  prev.trim() ? `${prev.trim()} ${res.summaryText}` : res.summaryText,
+                );
+              }}
+            />
             <div className="flex items-center gap-2">
               <input
                 type="text"

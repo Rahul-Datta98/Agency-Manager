@@ -21,6 +21,10 @@ import {
 } from '../api/_lib/securityAuth.ts';
 import { handleLeadSearchRequest } from '../api/_lib/leadSearch.ts';
 import { handleLeadAnalyzeRequest } from '../api/_lib/leadAnalyzer.ts';
+import {
+  handleCallStudyRequest,
+  handleVoiceCallNoteRequest,
+} from '../api/_lib/voiceCallNotes.ts';
 import { getOwnerPushProviderStatus, handleOwnerPushRequest } from '../api/_lib/ownerPush.ts';
 import {
   getTeamInviteProviderStatus,
@@ -100,6 +104,17 @@ export function createApiApp(): express.Express {
     express.json({ limit: '12mb' }),
     async (req, res) => {
       const result = await handleLeadAnalyzeRequest(req.body, getClientIp(req));
+      res.status(result.status).json(result.body);
+    },
+  );
+
+  // Voice call note upload route (Hinglish/Hindi/Bengali/English audio -> plain English CRM note)
+  app.post(
+    '/api/ai/voice-call-note',
+    requireAuthenticatedCaller,
+    express.json({ limit: '6mb' }),
+    async (req, res) => {
+      const result = await handleVoiceCallNoteRequest(req.body, getClientIp(req));
       res.status(result.status).json(result.body);
     },
   );
@@ -201,6 +216,11 @@ export function createApiApp(): express.Express {
 
   app.post('/api/ai/call-script', requireAuthenticatedCaller, async (req, res) => {
     const result = await handleCallScriptRequest(req.body, getClientIp(req));
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/ai/call-study', requireAuthenticatedCaller, async (req, res) => {
+    const result = await handleCallStudyRequest(req.body, getClientIp(req));
     res.status(result.status).json(result.body);
   });
 

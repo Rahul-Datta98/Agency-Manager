@@ -31,7 +31,7 @@ import {
   normalizeVaultExternalUrl,
   validateVaultInlineFile,
 } from '../utils/vaultFiles';
-import { ConfirmDeleteButton } from './ConfirmDeleteButton';
+import { ConfirmDeleteButton, useCanDelete } from './ConfirmDeleteButton';
 import { Modal } from './Modal';
 
 interface FileVaultPanelProps {
@@ -93,6 +93,7 @@ export function FileVaultPanel({
   onDeleteFile,
   onNotify,
 }: FileVaultPanelProps) {
+  const canDelete = useCanDelete();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | VaultCategory>('ALL');
@@ -413,9 +414,7 @@ export function FileVaultPanel({
             const scopeInfo = SCOPE_BADGE[file.accessScope] ?? SCOPE_BADGE.team;
             const isSafeUrl = file.storageType === 'url' && isSafeHttpUrl(file.externalUrl);
             const isInlineReady = file.storageType === 'inline' && Boolean(file.fileDataUrl);
-            const canDeleteThis =
-              isAdminViewer ||
-              (canUpload && file.accessScope !== 'owner_admin' && file.category !== 'Employee KYC');
+            const canDeleteThis = isAdminViewer && canDelete;
 
             return (
               <article

@@ -39,6 +39,7 @@ import type {
   Client,
   CurrencyCode,
   Deal,
+  EmployeeProfile,
   Expense,
   ExpenseCategory,
   ExpenseStatus,
@@ -79,6 +80,10 @@ import {
   validateRecurringExpenseInput,
 } from '../utils/recurringExpenses';
 import {
+  buildClientProfitBreakdown,
+  buildMonthlyCashflowPulse,
+} from '../utils/financePulseUtils';
+import {
   buildRetainerInvoiceForClient,
   computeSubscriptionBillingQueue,
 } from '../utils/odooFeatures';
@@ -88,6 +93,10 @@ import {
   PAYMENT_METHODS,
   serializeInvoicePaymentLog,
 } from '../utils/invoiceUtils';
+import {
+  buildEscalatingPaymentReminder,
+  detectExpenseAnomalies,
+} from '../utils/smartAutomationSuite';
 import { InvoicePdfModal, type AgencyBillingMeta } from './InvoicePdfModal';
 import { Modal } from './Modal';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
@@ -102,6 +111,7 @@ interface FinanceViewProps {
   invoices: Invoice[];
   expenses: Expense[];
   recurringExpenses: RecurringExpense[];
+  employeeProfiles?: EmployeeProfile[];
   timeEntries: TimeEntry[];
   hideAgencyMargins?: boolean;
   onCreateInvoice: (inv: Invoice) => Promise<void>;
@@ -151,6 +161,7 @@ export function FinanceView({
   invoices,
   expenses,
   recurringExpenses,
+  employeeProfiles = [],
   timeEntries,
   hideAgencyMargins = false,
   onCreateInvoice,
@@ -402,6 +413,22 @@ export function FinanceView({
   const forecastPoints = useMemo(
     () => computeCashflowForecast(clients, deals, timeEntries, expenses, 6),
     [clients, deals, timeEntries, expenses],
+  );
+
+  const clientProfitRows = useMemo(
+    () => buildClientProfitBreakdown({ clients, invoices, expenses, timeEntries }),
+    [clients, invoices, expenses, timeEntries],
+  );
+
+  const cashflowPulse = useMemo(
+    () =>
+      buildMonthlyCashflowPulse({
+        clients,
+        invoices,
+        recurringExpenses,
+        employeeProfiles,
+      }),
+    [clients, invoices, recurringExpenses, employeeProfiles],
   );
 
   const timeToInvoiceDraft = useMemo(() => {
@@ -1210,6 +1237,42 @@ export function FinanceView({
                                     <AlertTriangle className="w-3.5 h-3.5" />
                                   </button>
                                 )}
+                                {(() => {
+                                  const cli = clients.find((c) => c.id === inv.clientId);
+                                  const plan = buildEscalatingPaymentReminder(
+                                    inv,
+                                    cli,
+                                    agencyName,
+                                    getTodayIsoLocal(),
+                                    billingMeta?.upiId || '',
+                                  );
+                                  if (!plan) return null;
+                                  return plan.whatsappUrl ? (
+                                    <a
+                                      href={plan.whatsappUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      title={`Send ${plan.tone} payment reminder (${plan.stageLabel})`}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-[#14121E] bg-[#CCFBF1] px-2 py-1 text-[10px] font-extrabold text-[#0F766E] whitespace-nowrap"
+                                    >
+                                      <Send className="w-3 h-3" />
+                                      Remind
+                                    </a>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      title={`Copy ${plan.tone} payment reminder (${plan.stageLabel})`}
+                                      onClick={() => {
+                                        void navigator.clipboard?.writeText(plan.message);
+                                        onNotify?.(`Copied ${plan.tone} reminder (${plan.stageLabel}) for ${inv.invoiceNumber}.`);
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-[#14121E]/40 bg-white px-2 py-1 text-[10px] font-extrabold text-[#14121E] whitespace-nowrap"
+                                    >
+                                      <Copy className="w-3 h-3" />
+                                      Remind
+                                    </button>
+                                  );
+                                })()}
                               </>
                             )}
                             {!isTerminal && (
@@ -1385,6 +1448,23 @@ export function FinanceView({
       {/* EXPENSES TAB */}
       {tab === 'expenses' && (
         <div className="space-y-4">
+          {(() => {
+            const anomalies = detectExpenseAnomalies(expenses, recurringExpenses);
+            if (anomalies.length === 0) return null;
+            return (
+              <div className="rounded-xl border-2 border-[#E11D48] bg-[#FFE4E6] p-3 space-y-1">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#9F1239]">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{anomalies.length} Possible Duplicate / Spike Alert{anomalies.length === 1 ? '' : 's'}</span>
+                </div>
+                {anomalies.slice(0, 3).map((a) => (
+                  <div key={a.id} className="text-[11px] font-semibold text-[#881337]">
+                    • {a.title}: {a.detail}
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
           {dueRecurringItems.length > 0 && (
             <div className="studio-card-sm p-3.5 bg-[#FEF3C7] flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs font-extrabold text-[#14121E]">
@@ -1831,7 +1911,81 @@ export function FinanceView({
             </p>
           </div>
         ) : (
-          <div className="studio-card overflow-hidden">
+          <div className="space-y-4">
+            {/* Profit-per-Client Breakdown Cards (Revenue vs Direct Costs vs Labor Hours) */}
+            {clientProfitRows.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {clientProfitRows.slice(0, 6).map((row) => (
+                  <div
+                    key={row.clientId}
+                    className="studio-card-sm p-4 bg-white space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-sm font-extrabold text-[#14121E] truncate">
+                        {row.clientName}
+                      </span>
+                      <span
+                        className={`rounded border px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                          row.health === 'healthy'
+                            ? 'bg-[#CCFBF1] text-[#0F766E] border-[#0F766E]'
+                            : row.health === 'watch'
+                              ? 'bg-[#FEF3C7] text-[#92400E] border-[#D97706]'
+                              : 'bg-[#FFE4E6] text-[#9F1239] border-[#E11D48]'
+                        }`}
+                      >
+                        {row.health === 'healthy'
+                          ? 'Healthy'
+                          : row.health === 'watch'
+                            ? 'Watch'
+                            : 'At Risk'}{' '}
+                        · {row.marginPct}%
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                      <div>
+                        <div className="text-[10px] font-sans font-bold uppercase text-[#5B586B]">
+                          Collected / Due
+                        </div>
+                        <div className="font-extrabold text-[#0F766E]">
+                          {formatCurrency(row.collectedRevenue, currency)}
+                        </div>
+                        {row.pendingInvoiceDue > 0 && (
+                          <div className="text-[10px] text-[#9F1239]">
+                            Due {formatCurrency(row.pendingInvoiceDue, currency)}
+                          </div>
+                        )}
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[10px] font-sans font-bold uppercase text-[#5B586B]">
+                          Net Profit
+                        </div>
+                        <div className="font-extrabold text-[#14121E]">
+                          {formatCurrency(row.netProfit, currency)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-sans font-bold uppercase text-[#5B586B]">
+                          Labor ({row.loggedHours}h)
+                        </div>
+                        <div className="font-bold text-[#14121E]">
+                          {formatCurrency(row.laborCost, currency)}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[10px] font-sans font-bold uppercase text-[#5B586B]">
+                          Direct Expenses
+                        </div>
+                        <div className="font-bold text-[#FF5C35]">
+                          {formatCurrency(row.directExpenses, currency)}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="studio-card overflow-hidden">
             <div className="p-4 border-b-2 border-[#14121E] bg-[#F5F2EB] flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <TrendingUp className="w-4 h-4 text-[#7C3AED]" />
@@ -1921,6 +2075,7 @@ export function FinanceView({
               </table>
             </div>
           </div>
+          </div>
         )
       )}
 
@@ -1976,6 +2131,54 @@ export function FinanceView({
             </div>
           </div>
 
+          {/* Real Payroll + Bills + Pending Invoice Dues Cashflow Pulse */}
+          {!hideAgencyMargins && (
+            <div className="studio-card p-4 space-y-3 bg-[#FFFDF8]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-extrabold text-[#14121E]">
+                  Next 3 Months Cashflow Pulse (Payroll, Bills &amp; Pending Dues)
+                </h3>
+                <span className="font-mono text-[11px] font-bold text-[#6D28D9]">
+                  Payroll {formatCurrency(cashflowPulse.monthlyPayroll, currency)}/mo · Bills{' '}
+                  {formatCurrency(cashflowPulse.monthlyRecurringBills, currency)}/mo
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {cashflowPulse.months.map((m, i) => (
+                  <div
+                    key={m.label}
+                    className={`rounded-xl border-2 border-[#14121E] p-3 space-y-1.5 ${
+                      i === 0 ? 'bg-[#D7FF40]/45' : 'bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-xs font-extrabold text-[#14121E]">
+                      <span>{m.label}</span>
+                      {i === 0 && cashflowPulse.pendingInvoiceDues > 0 && (
+                        <span className="rounded bg-[#FFE4E6] px-1.5 py-0.5 text-[9px] font-bold text-[#9F1239]">
+                          Includes Dues
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex justify-between text-[11px] font-mono">
+                      <span className="text-[#0F766E] font-bold">
+                        In: {formatCurrency(m.expectedInflow, currency)}
+                      </span>
+                      <span className="text-[#9F1239] font-bold">
+                        Out: {formatCurrency(m.expectedOutflow, currency)}
+                      </span>
+                    </div>
+                    <div className="pt-1 border-t border-[#14121E]/15 flex justify-between items-center text-xs font-mono font-extrabold text-[#14121E]">
+                      <span className="font-sans text-[10px] uppercase text-[#5B586B]">Net Cash</span>
+                      <span className={m.netCash >= 0 ? 'text-[#0F766E]' : 'text-[#9F1239]'}>
+                        {formatCurrency(m.netCash, currency)}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="studio-card p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -2005,15 +2208,15 @@ export function FinanceView({
             <div className="h-72 w-full min-w-0">
               <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={260}>
                 <ComposedChart data={forecastPoints} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#14121E20" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--studio-border-soft)" vertical={false} />
                   <XAxis
                     dataKey="monthLabel"
-                    tick={{ fontSize: 12, fill: '#14121E', fontWeight: 700 }}
+                    tick={{ fontSize: 12, fill: 'var(--studio-ink)', fontWeight: 700 }}
                     axisLine={false}
                     tickLine={false}
                   />
                   <YAxis
-                    tick={{ fontSize: 11, fill: '#5B586B', fontFamily: 'JetBrains Mono' }}
+                    tick={{ fontSize: 11, fill: 'var(--studio-muted)', fontFamily: 'JetBrains Mono' }}
                     axisLine={false}
                     tickLine={false}
                     tickFormatter={(v) => formatCurrencyCompact(Number(v), currency)}
@@ -2022,8 +2225,8 @@ export function FinanceView({
                     formatter={(val) => formatCurrency(Number(val), currency)}
                     contentStyle={{
                       borderRadius: '10px',
-                      border: '2px solid #14121E',
-                      boxShadow: '3px 3px 0 #14121E',
+                      border: '2px solid var(--studio-chart-stroke)',
+                      boxShadow: '3px 3px 0 rgba(20, 18, 30, 0.25)',
                       fontSize: '12px',
                       fontWeight: 600,
                     }}
@@ -2033,7 +2236,7 @@ export function FinanceView({
                     name="Retainer MRR"
                     stackId="rev"
                     fill="#7C3AED"
-                    stroke="#14121E"
+                    stroke="var(--studio-chart-stroke)"
                     strokeWidth={1.5}
                     maxBarSize={40}
                   />
@@ -2042,7 +2245,7 @@ export function FinanceView({
                     name="Weighted Pipeline"
                     stackId="rev"
                     fill="#D7FF40"
-                    stroke="#14121E"
+                    stroke="var(--studio-chart-stroke)"
                     strokeWidth={1.5}
                     radius={[6, 6, 0, 0]}
                     maxBarSize={40}
@@ -2052,9 +2255,9 @@ export function FinanceView({
                       type="monotone"
                       dataKey="netCashflow"
                       name="Net Cashflow"
-                      stroke="#0D9488"
+                      stroke="#14B8A6"
                       strokeWidth={3}
-                      dot={{ r: 4, fill: '#0D9488', stroke: '#14121E', strokeWidth: 1.5 }}
+                      dot={{ r: 4, fill: '#14B8A6', stroke: 'var(--studio-chart-stroke)', strokeWidth: 1.5 }}
                     />
                   )}
                 </ComposedChart>

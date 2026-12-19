@@ -4,9 +4,9 @@ import {
   Download,
   LogIn,
   LogOut,
-  Trash2,
   Users,
 } from 'lucide-react';
+import { ConfirmDeleteButton, useCanDelete } from './ConfirmDeleteButton';
 import type { AttendanceLog } from '../types/erp';
 import {
   formatHoursLabel,
@@ -37,6 +37,7 @@ export function AttendancePanel({
   onDeleteLog,
   compact = false,
 }: AttendancePanelProps) {
+  const canDelete = useCanDelete();
   const [noteText, setNoteText] = useState('');
   const [memberFilter, setMemberFilter] = useState('all');
   const [submitting, setSubmitting] = useState(false);
@@ -304,7 +305,7 @@ export function AttendancePanel({
                   <th className="px-3.5 py-2">Time Out</th>
                   <th className="px-3.5 py-2">Hours</th>
                   <th className="px-3.5 py-2">Notes</th>
-                  {isOwnerView && onDeleteLog && <th className="px-3.5 py-2 text-right">Action</th>}
+                  {isOwnerView && canDelete && onDeleteLog && <th className="px-3.5 py-2 text-right">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#14121E]/10">
@@ -335,16 +336,13 @@ export function AttendancePanel({
                     <td className="px-3.5 py-2.5 text-[#5B586B] max-w-[200px] truncate">
                       {log.notes || '—'}
                     </td>
-                    {isOwnerView && onDeleteLog && (
+                    {isOwnerView && canDelete && onDeleteLog && (
                       <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteLog(log.id)}
-                          aria-label={`Delete attendance log ${log.date}`}
-                          className="p-1.5 rounded-lg text-[#5B586B] hover:text-[#E11D48] hover:bg-[#FFE4E6] transition"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <ConfirmDeleteButton
+                          ariaLabel={`Delete attendance log ${log.date}`}
+                          onConfirm={() => onDeleteLog(log.id)}
+                          size="xs"
+                        />
                       </td>
                     )}
                   </tr>

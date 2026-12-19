@@ -681,10 +681,10 @@ export function OverviewView({
                   }))}
                   margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#14121E20" vertical={false} />
-                  <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#14121E', fontWeight: 600 }} axisLine={false} tickLine={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--studio-border-soft)" vertical={false} />
+                  <XAxis dataKey="name" tick={{ fontSize: 12, fill: 'var(--studio-ink)', fontWeight: 600 }} axisLine={false} tickLine={false} />
                   <YAxis
-                    tick={{ fontSize: 11, fill: '#58546B', fontFamily: 'JetBrains Mono' }}
+                    tick={{ fontSize: 11, fill: 'var(--studio-muted)', fontFamily: 'JetBrains Mono' }}
                     axisLine={false}
                     tickLine={false}
                     tickFormatter={(v) => formatCurrencyCompact(Number(v), currency)}
@@ -693,14 +693,14 @@ export function OverviewView({
                     formatter={(val) => formatCurrency(Number(val), currency)}
                     contentStyle={{
                       borderRadius: '10px',
-                      border: '2px solid #14121E',
-                      boxShadow: '3px 3px 0 #14121E',
+                      border: '2px solid var(--studio-chart-stroke)',
+                      boxShadow: '3px 3px 0 rgba(20, 18, 30, 0.25)',
                       fontSize: '12px',
                       fontWeight: 600,
                     }}
                   />
-                  <Bar dataKey="Retainer" fill="#7C3AED" stroke="#14121E" strokeWidth={1.5} radius={[6, 6, 0, 0]} maxBarSize={34} />
-                  <Bar dataKey="Cost" fill="#FF5C35" stroke="#14121E" strokeWidth={1.5} radius={[6, 6, 0, 0]} maxBarSize={34} />
+                  <Bar dataKey="Retainer" fill="#7C3AED" stroke="var(--studio-chart-stroke)" strokeWidth={1.5} radius={[6, 6, 0, 0]} maxBarSize={34} />
+                  <Bar dataKey="Cost" fill="#FF5C35" stroke="var(--studio-chart-stroke)" strokeWidth={1.5} radius={[6, 6, 0, 0]} maxBarSize={34} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -729,7 +729,7 @@ export function OverviewView({
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div className="flex items-center gap-5 text-xs font-bold text-[#14121E]">
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded-xs border border-[#14121E] bg-[#14121E] shrink-0" aria-hidden="true" />
+                <span className="w-3 h-3 rounded-xs border border-[var(--studio-chart-stroke)] bg-[var(--studio-ink)] shrink-0" aria-hidden="true" />
                 Media Spend
               </span>
               <span className="inline-flex items-center gap-1.5">
@@ -765,16 +765,16 @@ export function OverviewView({
                   data={channelChartData}
                   margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#14121E20" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--studio-border-soft)" vertical={false} />
                   <XAxis
                     dataKey="channel"
-                    tick={{ fontSize: 11, fill: '#14121E', fontWeight: 600 }}
+                    tick={{ fontSize: 11, fill: 'var(--studio-ink)', fontWeight: 600 }}
                     axisLine={false}
                     tickLine={false}
                     tickFormatter={(v: string) => v.replace(' Ads', '').replace(' & Content', '')}
                   />
                   <YAxis
-                    tick={{ fontSize: 11, fill: '#58546B', fontFamily: 'JetBrains Mono' }}
+                    tick={{ fontSize: 11, fill: 'var(--studio-muted)', fontFamily: 'JetBrains Mono' }}
                     axisLine={false}
                     tickLine={false}
                     tickFormatter={(v) => formatCurrencyCompact(Number(v), currency)}
@@ -783,14 +783,14 @@ export function OverviewView({
                     formatter={(val) => formatCurrency(Number(val), currency)}
                     contentStyle={{
                       borderRadius: '10px',
-                      border: '2px solid #14121E',
-                      boxShadow: '3px 3px 0 #14121E',
+                      border: '2px solid var(--studio-chart-stroke)',
+                      boxShadow: '3px 3px 0 rgba(20, 18, 30, 0.25)',
                       fontSize: '12px',
                       fontWeight: 600,
                     }}
                   />
-                  <Bar dataKey="spend" name="Media Spend" fill="#14121E" radius={[6, 6, 0, 0]} maxBarSize={28} />
-                  <Bar dataKey="revenue" name="Attributed Revenue" fill="#0D9488" stroke="#14121E" strokeWidth={1.5} radius={[6, 6, 0, 0]} maxBarSize={28} />
+                  <Bar dataKey="spend" name="Media Spend" fill="var(--studio-ink)" radius={[6, 6, 0, 0]} maxBarSize={28} />
+                  <Bar dataKey="revenue" name="Attributed Revenue" fill="#0D9488" stroke="var(--studio-chart-stroke)" strokeWidth={1.5} radius={[6, 6, 0, 0]} maxBarSize={28} />
                 </BarChart>
               </ResponsiveContainer>
             </div>

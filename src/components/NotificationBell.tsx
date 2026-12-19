@@ -48,10 +48,17 @@ export function NotificationBell({ items, onNavigate }: NotificationBellProps) {
         setOpen(false);
       }
     };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
     if (open) {
       document.addEventListener('mousedown', handleOutside);
+      document.addEventListener('keydown', handleKey);
     }
-    return () => document.removeEventListener('mousedown', handleOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
   }, [open]);
 
   const unreadCount = useMemo(
@@ -80,20 +87,26 @@ export function NotificationBell({ items, onNavigate }: NotificationBellProps) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        aria-haspopup="menu"
         aria-label={`Notifications (${unreadCount} unread)`}
         title="Live Alerts (Chats, Approvals, Follow-ups, Invoices)"
         className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl border border-white/25 bg-white/10 text-white hover:bg-white/20 transition"
       >
         <Bell className="w-4 h-4" />
         {unreadCount > 0 && (
-          <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF5C35] border border-[#14121E] text-[10px] font-black text-white flex items-center justify-center tabular-nums">
+          <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#C2410C] border border-[#14121E] text-[10px] font-black text-white flex items-center justify-center tabular-nums">
             {unreadCount > 9 ? '9+' : unreadCount}
           </span>
         )}
       </button>
 
       {open && (
-        <div className="fixed sm:absolute right-3 sm:right-0 top-16 sm:top-auto sm:mt-2 w-[calc(100vw-1.5rem)] max-w-sm sm:w-[360px] rounded-2xl border-2 border-[#14121E] bg-[#FFFDF8] text-[#14121E] shadow-[4px_4px_0_0_#14121E] z-50 overflow-hidden">
+        <div
+          role="menu"
+          aria-label="Live Alerts"
+          className="fixed sm:absolute right-3 sm:right-0 top-16 sm:top-auto sm:mt-2 w-[calc(100vw-1.5rem)] max-w-sm sm:w-[360px] rounded-2xl border-2 border-[#14121E] bg-[#FFFDF8] text-[#14121E] shadow-[4px_4px_0_0_#14121E] z-50 overflow-hidden"
+        >
           <div className="px-4 py-3 border-b-2 border-[#14121E] bg-[#14121E] text-white flex items-center justify-between gap-2">
             <div>
               <div className="font-display text-sm font-extrabold">Live Alerts</div>

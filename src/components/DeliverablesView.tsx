@@ -42,7 +42,12 @@ import {
   serializeChecklistLogs,
 } from '../utils/deliverableWorkflowUtils';
 import { formatIsoDateLocal } from '../utils/calendarUtils';
+import {
+  getDefaultChecklistForDeliverable,
+  rankTeammatesByLoad,
+} from '../utils/smartAutomationSuite';
 import { Modal } from './Modal';
+import { VoiceCallNoteInput } from './VoiceCallNoteInput';
 import type { ChatterRecordContext } from './OdooChatterDrawer';
 
 interface DeliverablesViewProps {
@@ -1068,6 +1073,35 @@ export function DeliverablesView({
                   <option value={form.assignee}>{form.assignee}</option>
                 )}
               </select>
+              {(() => {
+                const ranked = rankTeammatesByLoad({
+                  teamMembers,
+                  tasks,
+                  leaveRequests,
+                  todayIso: formatIsoDateLocal(new Date()),
+                });
+                const best = ranked[0];
+                const chosen = ranked.find((r) => r.name === form.assignee);
+                if (!best && !chosen) return null;
+                return (
+                  <div className="mt-1 space-y-0.5 text-[10px] font-bold">
+                    {chosen?.onLeaveToday && (
+                      <div className="text-[#E11D48]">
+                        ⚠ {chosen.name} is on approved leave today.
+                      </div>
+                    )}
+                    {best && !best.onLeaveToday && best.name !== form.assignee && (
+                      <button
+                        type="button"
+                        onClick={() => setForm({ ...form, assignee: best.name })}
+                        className="text-[#0F766E] hover:underline"
+                      >
+                        Smart pick: {best.name} ({best.openTasks} open task{best.openTasks === 1 ? '' : 's'})
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
             <div>
               <label className="block text-xs font-bold text-[#14121E] mb-1">Due Date</label>
@@ -1120,8 +1154,21 @@ export function DeliverablesView({
                 className="studio-input w-full px-3 py-2 text-sm"
               />
             </div>
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-bold text-[#14121E] mb-1">Creative Brief</label>
+            <div className="sm:col-span-2 space-y-1.5">
+              <label className="block text-xs font-bold text-[#14121E]">Creative Brief / Revision Notes</label>
+              <VoiceCallNoteInput
+                businessName={form.title || 'Deliverable Task'}
+                currentText={form.notes}
+                compact
+                onConverted={(res) => {
+                  setForm((prev) => ({
+                    ...prev,
+                    notes: prev.notes.trim()
+                      ? `${prev.notes.trim()} ${res.summaryText}`
+                      : res.summaryText,
+                  }));
+                }}
+              />
               <textarea
                 rows={2}
                 value={form.notes}
@@ -1131,9 +1178,29 @@ export function DeliverablesView({
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-xs font-bold text-[#14121E] mb-1">
-                Subtask Checklist (one per line · prefix <span className="font-mono">[x]</span> when done)
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <label className="block text-xs font-bold text-[#14121E]">
+                  Subtask Checklist (one per line · prefix <span className="font-mono">[x]</span> when done)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tpl = getDefaultChecklistForDeliverable(form.deliverableType).map((line) =>
+                      line.replace(/^0\|/, ''),
+                    );
+                    setForm((prev) => ({
+                      ...prev,
+                      checklistText: prev.checklistText.trim()
+                        ? `${prev.checklistText.trim()}\n${tpl.join('\n')}`
+                        : tpl.join('\n'),
+                    }));
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#14121E] bg-[#D7FF40] px-2 py-0.5 text-[10px] font-extrabold text-[#14121E] hover:brightness-95"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  Auto Checklist ({form.deliverableType})
+                </button>
+              </div>
               <textarea
                 rows={3}
                 value={form.checklistText}

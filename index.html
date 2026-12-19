@@ -41,6 +41,20 @@
         window.__deferredPWAInstallPrompt = null;
         window.dispatchEvent(new CustomEvent('pwa-app-installed'));
       });
+      try {
+        var savedMode = window.localStorage.getItem('desimuchads_ui_theme_v1');
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var bootTheme = savedMode === 'obsidian' ? 'obsidian' : (savedMode === 'auto' && prefersDark ? 'obsidian' : 'pop');
+        document.documentElement.dataset.studioTheme = bootTheme;
+        var savedAccent = window.localStorage.getItem('desimuchads_ui_accent_v1');
+        if (savedAccent === 'violet' || savedAccent === 'lime' || savedAccent === 'teal' || savedAccent === 'rose' || savedAccent === 'cobalt') {
+          document.documentElement.dataset.studioAccent = savedAccent;
+        } else {
+          document.documentElement.dataset.studioAccent = 'violet';
+        }
+        var metaColor = document.querySelector('meta[name="theme-color"]');
+        if (metaColor) metaColor.setAttribute('content', bootTheme === 'obsidian' ? '#0B0A12' : '#14121E');
+      } catch (e) {}
     </script>
   </head>
   <body class="antialiased selection:bg-[#C8FF2E] selection:text-[#14121E]">

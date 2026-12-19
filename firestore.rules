@@ -141,6 +141,13 @@ service cloud.firestore {
       );
     }
 
+    function hrMemberExistsForWorkspace(memberId, ownerId) {
+      return memberExistsForWorkspace(memberId, ownerId) || (
+        exists(/databases/$(database)/documents/employeeProfiles/$(memberId)) &&
+        get(/databases/$(database)/documents/employeeProfiles/$(memberId)).data.ownerId == ownerId
+      );
+    }
+
     // 1. Users (Strict PII Isolation — Owner & Admin Only)
     match /users/{userId} {
       function isValidUserProfile(data) {
@@ -361,7 +368,7 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isVerified() && isValidId(clientId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(clientId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 3. Deals
@@ -414,7 +421,7 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isVerified() && isValidId(dealId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(dealId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 4. Quotations (Sales Orders)
@@ -537,7 +544,7 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isVerified() && isValidId(campaignId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(campaignId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 6. Marketing Automations
@@ -584,7 +591,7 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isVerified() && isValidId(flowId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(flowId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 7. Deliverable Tasks
@@ -651,7 +658,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revisionNote', 'updatedAt'])
           )
         );
-      allow delete: if isVerified() && isValidId(taskId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(taskId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 8. Team Members
@@ -731,9 +738,10 @@ service cloud.firestore {
       allow create: if isVerified() && isValidId(leaveId) &&
         isValidLeaveRequest(incoming()) &&
         canEditOperations(incoming().ownerId) &&
+        (isWorkspaceOwner(incoming().ownerId) || incoming().status == 'pending') &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        memberExistsForWorkspace(incoming().memberId, incoming().ownerId);
+        hrMemberExistsForWorkspace(incoming().memberId, incoming().ownerId);
       allow update: if isVerified() && isValidId(leaveId) && isValidLeaveRequest(incoming()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().memberId == existing().memberId &&
@@ -744,7 +752,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
           )
         );
-      allow delete: if isVerified() && isValidId(leaveId) && canEditFinance(existing().ownerId);
+      allow delete: if isVerified() && isValidId(leaveId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 10. Time Entries
@@ -798,7 +806,7 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isVerified() && isValidId(entryId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(entryId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 11. Invoices (Terminal State Locking on paid/void)
@@ -976,7 +984,7 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isVerified() && isValidId(ticketId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(ticketId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 14. Knowledge Wiki Docs
@@ -1019,7 +1027,7 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isVerified() && isValidId(docId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(docId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 15. Discuss & Chatter Logs
@@ -1065,7 +1073,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['done', 'message', 'activityDueDate', 'updatedAt'])
           )
         );
-      allow delete: if isVerified() && isValidId(logId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(logId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 16. Workspace Roles & RBAC Invites (Workspace Owner Only for Writes)
@@ -1160,7 +1168,7 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isVerified() && isValidId(utmId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(utmId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 18. Creative Asset & Ad Library
@@ -1216,7 +1224,7 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isVerified() && isValidId(assetId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(assetId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 19. Quarterly Media Plan Grid
@@ -1268,7 +1276,7 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isVerified() && isValidId(planId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(planId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 20. Studio Calendar Events (Events, Social Posts & Work Details)
@@ -1326,7 +1334,7 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isVerified() && isValidId(eventId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(eventId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 21. Recurring Expenses (Scheduled SaaS Subscriptions & Contractor Retainers)
@@ -1458,7 +1466,7 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isVerified() && isValidId(leadId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(leadId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 23. Employee Profiles (Admin-Managed Personal DB with Strict Self-Only PII Isolation)
@@ -1653,6 +1661,7 @@ service cloud.firestore {
             'phone', 'followUpDate', 'followUpTime', 'clientRemarks',
             'nextAction', 'priority', 'status', 'assignedTo', 'createdBy',
             'notifyAdmin', 'visitStatus', 'visitUpdatedAt', 'visitUpdatedBy',
+            'callUpdates', 'lastCallStudyBrief',
             'createdAt', 'updatedAt'
           ]) &&
           isValidId(data.ownerId) &&
@@ -1673,6 +1682,8 @@ service cloud.firestore {
           (!('visitStatus' in data) || data.visitStatus in ['none', 'going_to_visit', 'on_visit', 'visited_client']) &&
           (!('visitUpdatedAt' in data) || isStringBounds(data.visitUpdatedAt, 0, 64)) &&
           (!('visitUpdatedBy' in data) || isStringBounds(data.visitUpdatedBy, 0, 100)) &&
+          (!('callUpdates' in data) || (data.callUpdates is list && data.callUpdates.size() <= 20)) &&
+          (!('lastCallStudyBrief' in data) || isStringBounds(data.lastCallStudyBrief, 0, 1000)) &&
           data.createdAt is timestamp &&
           data.updatedAt is timestamp;
       }
@@ -1698,15 +1709,20 @@ service cloud.firestore {
                 'followUpDate', 'followUpTime', 'status', 'updatedAt'
               ]) ||
               incoming().diff(existing()).affectedKeys().hasOnly([
+                'callUpdates', 'clientRemarks', 'nextAction', 'followUpDate',
+                'followUpTime', 'status', 'lastCallStudyBrief', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
                 'leadId', 'clientId', 'businessName', 'contactName', 'phone',
                 'followUpDate', 'followUpTime', 'clientRemarks', 'nextAction',
                 'priority', 'status', 'assignedTo', 'createdBy', 'notifyAdmin',
-                'visitStatus', 'visitUpdatedAt', 'visitUpdatedBy', 'updatedAt'
+                'visitStatus', 'visitUpdatedAt', 'visitUpdatedBy',
+                'callUpdates', 'lastCallStudyBrief', 'updatedAt'
               ])
             )
           )
         );
-      allow delete: if isVerified() && isValidId(remId) && canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(remId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 27. Owner Important Notes & Urgent Discussions (Strictly Restricted to All Workspace Owners)
@@ -1898,11 +1914,7 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isVerified() && isValidId(vaultId) && (
-        (existing().accessScope == 'owner_admin' || existing().category == 'Employee KYC')
-          ? isWorkspaceOwner(existing().ownerId)
-          : canEditOperations(existing().ownerId)
-      );
+      allow delete: if isVerified() && isValidId(vaultId) && isWorkspaceOwner(existing().ownerId);
     }
 
     // 28. Attendance Logs (Employee Time In / Time Out — Self-Punch + Full Owner Visibility)
@@ -2006,6 +2018,168 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
       allow update: if false;
       allow delete: if isVerified() && isValidId(msgId) && isWorkspaceOwner(existing().ownerId);
+    }
+
+    // 29. HR Recruitment Pipeline Candidates (Internal team read; Owner/Admin/Finance manage)
+    match /recruitmentCandidates/{candidateId} {
+      function isValidRecruitmentCandidate(data) {
+        return data.keys().hasAll([
+            'ownerId', 'fullName', 'roleTitle', 'department', 'email', 'phone',
+            'source', 'expectedMonthlySalary', 'resumeUrl', 'stage',
+            'interviewNotes', 'createdAtIso', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'fullName', 'roleTitle', 'department', 'email', 'phone',
+            'source', 'expectedMonthlySalary', 'resumeUrl', 'stage',
+            'interviewNotes', 'createdAtIso', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.fullName, 1, 120) &&
+          isStringBounds(data.roleTitle, 1, 120) &&
+          isStringBounds(data.department, 1, 40) &&
+          isStringBounds(data.email, 0, 160) &&
+          isStringBounds(data.phone, 0, 40) &&
+          isStringBounds(data.source, 0, 80) &&
+          isNonNegNumber(data.expectedMonthlySalary) && data.expectedMonthlySalary <= 10000000 &&
+          isStringBounds(data.resumeUrl, 0, 500) &&
+          data.stage in ['applied', 'screening', 'interview', 'offer', 'hired', 'rejected'] &&
+          isStringBounds(data.interviewNotes, 0, 1200) &&
+          isStringBounds(data.createdAtIso, 0, 40) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(candidateId) && canEditOperations(existing().ownerId);
+      allow list: if isVerified() && canEditOperations(resource.data.ownerId);
+      allow create: if isVerified() && isValidId(candidateId) &&
+        isValidRecruitmentCandidate(incoming()) &&
+        canEditFinance(incoming().ownerId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(candidateId) &&
+        isValidRecruitmentCandidate(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canEditFinance(existing().ownerId);
+      allow delete: if isVerified() && isValidId(candidateId) && isWorkspaceOwner(existing().ownerId);
+    }
+
+    // 30. Marketing Comms Broadcasts & Delivery Log (Internal team sync)
+    match /commsBroadcasts/{broadcastId} {
+      function isValidCommsBroadcast(data) {
+        return data.keys().hasAll([
+            'ownerId', 'channel', 'audience', 'subject', 'body',
+            'recipientCount', 'status', 'sentBy', 'sentAtIso',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'channel', 'audience', 'subject', 'body',
+            'recipientCount', 'status', 'sentBy', 'sentAtIso',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          data.channel in ['Email', 'SMS', 'WhatsApp'] &&
+          data.audience in ['All Leads', 'Active Clients', 'Follow-Up Due'] &&
+          isStringBounds(data.subject, 0, 160) &&
+          isStringBounds(data.body, 1, 2000) &&
+          isNonNegNumber(data.recipientCount) && data.recipientCount <= 100000 &&
+          data.status in ['draft', 'queued', 'sent'] &&
+          isStringBounds(data.sentBy, 0, 120) &&
+          isStringBounds(data.sentAtIso, 0, 40) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(broadcastId) && canEditOperations(existing().ownerId);
+      allow list: if isVerified() && canEditOperations(resource.data.ownerId);
+      allow create: if isVerified() && isValidId(broadcastId) &&
+        isValidCommsBroadcast(incoming()) &&
+        canEditOperations(incoming().ownerId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(broadcastId) &&
+        isValidCommsBroadcast(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canEditOperations(existing().ownerId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sentBy', 'sentAtIso', 'subject', 'body', 'recipientCount', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(broadcastId) && isWorkspaceOwner(existing().ownerId);
+    }
+
+    // 31. Client Pulse NPS Survey Responses (Internal team sync)
+    match /npsSurveys/{surveyId} {
+      function isValidNpsSurvey(data) {
+        return data.keys().hasAll([
+            'ownerId', 'clientName', 'score', 'feedback',
+            'submittedBy', 'submittedAtIso', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'clientName', 'score', 'feedback',
+            'submittedBy', 'submittedAtIso', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.clientName, 1, 120) &&
+          (data.score is int || data.score is float) && data.score >= 1 && data.score <= 10 &&
+          isStringBounds(data.feedback, 0, 1000) &&
+          isStringBounds(data.submittedBy, 0, 120) &&
+          isStringBounds(data.submittedAtIso, 0, 40) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(surveyId) && canEditOperations(existing().ownerId);
+      allow list: if isVerified() && canEditOperations(resource.data.ownerId);
+      allow create: if isVerified() && isValidId(surveyId) &&
+        isValidNpsSurvey(incoming()) &&
+        canEditOperations(incoming().ownerId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(surveyId) &&
+        isValidNpsSurvey(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isWorkspaceOwner(existing().ownerId);
+      allow delete: if isVerified() && isValidId(surveyId) && isWorkspaceOwner(existing().ownerId);
+    }
+
+    // 32. Rule-Based Lead Routing Rules (Shared across all sales reps)
+    match /leadRoutingRules/{ruleId} {
+      function isValidLeadRoutingRule(data) {
+        return data.keys().hasAll([
+            'ownerId', 'label', 'matchField', 'matchValue',
+            'assigneeName', 'active', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'label', 'matchField', 'matchValue',
+            'assigneeName', 'active', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.label, 1, 120) &&
+          data.matchField in ['area', 'category', 'source', 'minValue'] &&
+          isStringBounds(data.matchValue, 1, 240) &&
+          isStringBounds(data.assigneeName, 1, 120) &&
+          data.active is bool &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(ruleId) && canEditOperations(existing().ownerId);
+      allow list: if isVerified() && canEditOperations(resource.data.ownerId);
+      allow create: if isVerified() && isValidId(ruleId) &&
+        isValidLeadRoutingRule(incoming()) &&
+        canEditOperations(incoming().ownerId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(ruleId) &&
+        isValidLeadRoutingRule(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canEditOperations(existing().ownerId);
+      allow delete: if isVerified() && isValidId(ruleId) && isWorkspaceOwner(existing().ownerId);
     }
   }
 }

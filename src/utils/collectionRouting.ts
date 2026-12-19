@@ -29,7 +29,11 @@ export type CollectionKey =
   | 'ownerPhoneTargets'
   | 'vaultFiles'
   | 'attendanceLogs'
-  | 'clientMessages';
+  | 'clientMessages'
+  | 'recruitmentCandidates'
+  | 'commsBroadcasts'
+  | 'npsSurveys'
+  | 'leadRoutingRules';
 
 export const ALL_COLLECTIONS: CollectionKey[] = [
   'clients',
@@ -61,6 +65,10 @@ export const ALL_COLLECTIONS: CollectionKey[] = [
   'vaultFiles',
   'attendanceLogs',
   'clientMessages',
+  'recruitmentCandidates',
+  'commsBroadcasts',
+  'npsSurveys',
+  'leadRoutingRules',
 ];
 
 export const HIGH_GROWTH_COLLECTIONS: readonly CollectionKey[] = [
@@ -129,9 +137,20 @@ const NAV_COLLECTION_MAP: Record<NavSection, CollectionKey[]> = {
     'salesPerformance',
     'workspaceRoles',
     'vaultFiles',
+    'leadRoutingRules',
   ],
   sales: ['clients', 'deals', 'quotations', 'invoices', 'chatterLogs'],
-  campaigns: ['clients', 'campaigns', 'automations', 'utmLinks', 'creativeAssets', 'mediaPlans'],
+  campaigns: [
+    'clients',
+    'campaigns',
+    'automations',
+    'utmLinks',
+    'creativeAssets',
+    'mediaPlans',
+    'leadContacts',
+    'commsBroadcasts',
+    'npsSurveys',
+  ],
   deliverables: ['clients', 'campaigns', 'teamMembers', 'tasks', 'leaveRequests', 'chatterLogs', 'vaultFiles'],
   time: ['clients', 'teamMembers', 'timeEntries', 'attendanceLogs'],
   finance: [
@@ -154,6 +173,7 @@ const NAV_COLLECTION_MAP: Record<NavSection, CollectionKey[]> = {
     'timeEntries',
     'vaultFiles',
     'attendanceLogs',
+    'recruitmentCandidates',
   ],
   helpdesk: ['tickets', 'clients', 'teamMembers', 'chatterLogs'],
   knowledge: ['knowledgeDocs', 'vaultFiles'],
@@ -191,6 +211,10 @@ const NAV_COLLECTION_MAP: Record<NavSection, CollectionKey[]> = {
     'vaultFiles',
     'attendanceLogs',
     'clientMessages',
+    'recruitmentCandidates',
+    'commsBroadcasts',
+    'npsSurveys',
+    'leadRoutingRules',
   ],
   settings: [
     'clients',
