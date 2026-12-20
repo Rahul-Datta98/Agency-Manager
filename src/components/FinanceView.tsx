@@ -104,6 +104,8 @@ import {
   detectExpenseAnomalies,
 } from '../utils/smartAutomationSuite';
 import { InvoicePdfModal, type AgencyBillingMeta } from './InvoicePdfModal';
+import { VoiceFieldFillButton } from './VoiceFieldFillButton';
+import { parseVoiceExpenseTranscript } from '../utils/voiceQuickAdd';
 import { Modal } from './Modal';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { ExpenseClaimModal } from './ExpenseClaimModal';
@@ -2561,6 +2563,33 @@ export function FinanceView({
         title="Log Agency Expense"
       >
         <form onSubmit={handleCreateExpense} className="space-y-4">
+          <div className="rounded-xl border-2 border-dashed border-[#14121E]/20 bg-[#FAF8F2] p-2.5">
+            <VoiceFieldFillButton
+              label="Voice Fill Expense"
+              hint='Try: "Figma Pro SaaS 3500 today for Roast Club"'
+              compact
+              onTranscript={(txt) => {
+                const parsed = parseVoiceExpenseTranscript(
+                  txt,
+                  getTodayIsoLocal(),
+                  clients.map((c) => c.name),
+                );
+                const matchedClient = parsed.clientName
+                  ? clients.find((c) => c.name.toLowerCase() === parsed.clientName.toLowerCase())
+                  : undefined;
+                setExpForm((prev) => ({
+                  ...prev,
+                  vendor: parsed.vendor || prev.vendor,
+                  category: parsed.category || prev.category,
+                  amount: parsed.amount || prev.amount,
+                  date: parsed.date || prev.date,
+                  clientId: matchedClient ? matchedClient.id : prev.clientId,
+                  notes: prev.notes.trim() ? `${prev.notes.trim()} ${parsed.notes}` : parsed.notes,
+                }));
+                return parsed.filledFields;
+              }}
+            />
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label className="block text-xs font-bold text-[#14121E] mb-1">Vendor *</label>

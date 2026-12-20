@@ -636,9 +636,9 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
                             )}
                             target="_blank"
                             rel="noopener noreferrer"
-                            title="Share proposal on WhatsApp"
-                            aria-label={`Share proposal ${q.quoteNumber} on WhatsApp`}
-                            className="rounded-lg border-2 border-[#14121E] bg-[#25D366] p-1.5 text-[#14121E] hover:brightness-95 transition"
+                            title="Share proposal on WhatsApp (save PDF to attach)"
+                            aria-label={`Share proposal ${q.quoteNumber} on WhatsApp (save PDF to attach)`}
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border-2 border-[#14121E] bg-[#25D366] p-1.5 text-[#14121E] hover:brightness-95 transition"
                           >
                             <MessageCircle className="h-3.5 w-3.5" />
                           </a>
@@ -1245,11 +1245,18 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
                 )}
               </div>
 
+              <div className="no-print flex flex-wrap items-center gap-1.5 rounded-lg border border-[#0F766E]/30 bg-[#CCFBF1]/60 px-2.5 py-1.5 text-[11px] font-bold text-[#0F766E]">
+                <Printer className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Tip: Save/Print PDF first, then attach it in WhatsApp along with the proposal message.
+                </span>
+              </div>
+
               <div className="flex flex-wrap items-center justify-end gap-2 no-print">
                 <button
                   type="button"
                   onClick={() => setPreviewQuote(null)}
-                  className="studio-btn-outline px-4 py-2 text-xs"
+                  className="studio-btn-outline min-h-[40px] px-4 py-2 text-xs"
                 >
                   Close
                 </button>
@@ -1262,7 +1269,8 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
                   )}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#25D366] px-4 py-2 text-xs font-extrabold text-[#14121E]"
+                  title="Share proposal on WhatsApp (save PDF first to attach)"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#25D366] px-4 py-2 text-xs font-extrabold text-[#14121E] shadow-[2px_2px_0_#14121E] hover:brightness-95 transition"
                 >
                   <MessageCircle className="h-3.5 w-3.5" />
                   Share on WhatsApp
@@ -1270,7 +1278,7 @@ export const SalesQuotationsView: React.FC<SalesQuotationsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="studio-btn-pop px-4 py-2 text-xs"
+                  className="studio-btn-pop min-h-[40px] px-4 py-2 text-xs"
                 >
                   <Printer className="h-3.5 w-3.5" />
                   Print / Save PDF

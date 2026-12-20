@@ -56,6 +56,8 @@ import {
 } from '../utils/studioDrilldown';
 import { Modal } from './Modal';
 import { VoiceCallNoteInput } from './VoiceCallNoteInput';
+import { VoiceFieldFillButton } from './VoiceFieldFillButton';
+import { parseVoiceTaskTranscript } from '../utils/voiceQuickAdd';
 import type { ChatterRecordContext } from './OdooChatterDrawer';
 import { TaskTimelineView } from './TaskTimelineView';
 import { ProofingNotesPanel } from './ProofingNotesPanel';
@@ -1267,6 +1269,37 @@ export function DeliverablesView({
           {formError && (
             <div className="p-3 text-xs font-semibold text-[#9F1239] bg-[#FFE4E6] border-2 border-[#14121E] rounded-xl">
               {formError}
+            </div>
+          )}
+          {!editingTask && (
+            <div className="rounded-xl border-2 border-dashed border-[#14121E]/20 bg-[#FAF8F2] p-2.5">
+              <VoiceFieldFillButton
+                label="Voice Fill Task"
+                hint='Try: "Urgent Video Asset reels for Roast Club due tomorrow 4 hours"'
+                compact
+                onTranscript={(txt) => {
+                  const parsed = parseVoiceTaskTranscript(
+                    txt,
+                    new Date().toISOString().slice(0, 10),
+                    clients.map((c) => c.name),
+                  );
+                  const matchedClient = parsed.clientName
+                    ? clients.find((c) => c.name.toLowerCase() === parsed.clientName.toLowerCase())
+                    : undefined;
+                  setForm((prev) => ({
+                    ...prev,
+                    title: parsed.title || prev.title,
+                    clientId: matchedClient ? matchedClient.id : prev.clientId,
+                    campaignId: matchedClient && matchedClient.id !== prev.clientId ? '' : prev.campaignId,
+                    deliverableType: parsed.deliverableType || prev.deliverableType,
+                    priority: parsed.priority || prev.priority,
+                    dueDate: parsed.dueDate || prev.dueDate,
+                    estimatedHours: parsed.estimatedHours || prev.estimatedHours,
+                    notes: prev.notes.trim() ? `${prev.notes.trim()}\n${parsed.notes}` : parsed.notes,
+                  }));
+                  return parsed.filledFields;
+                }}
+              />
             </div>
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">

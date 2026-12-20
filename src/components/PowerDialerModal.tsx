@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronRight,
@@ -24,6 +24,7 @@ import {
   type ObjectionType,
 } from '../utils/smartAutomationSuite';
 import { Modal } from './Modal';
+import { VoiceFieldFillButton } from './VoiceFieldFillButton';
 
 interface PowerDialerModalProps {
   open: boolean;
@@ -60,11 +61,65 @@ export function PowerDialerModal({
   const [speaking, setSpeaking] = useState(false);
   const [showObjections, setShowObjections] = useState(false);
   const [objectionType, setObjectionType] = useState<ObjectionType>('price');
-
-  if (!open) return null;
+  const callLinkRef = useRef<HTMLAnchorElement | null>(null);
+  const waLinkRef = useRef<HTMLAnchorElement | null>(null);
+  const actionsRef = useRef<{
+    advanceNext: () => void;
+    logAndNext: (markDone?: boolean) => void;
+    saving: boolean;
+  }>({
+    advanceNext: () => {},
+    logAndNext: () => {},
+    saving: false,
+  });
 
   const safeIdx = queue.length > 0 ? cursor % queue.length : 0;
   const active = queue[safeIdx] ?? null;
+
+  useEffect(() => {
+    if (!open || !active) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        if (!actionsRef.current.saving) {
+          actionsRef.current.logAndNext(false);
+        }
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'c' && callLinkRef.current) {
+        e.preventDefault();
+        callLinkRef.current.click();
+      } else if (key === 'w' && waLinkRef.current) {
+        e.preventDefault();
+        waLinkRef.current.click();
+      } else if (key === 's') {
+        e.preventDefault();
+        actionsRef.current.advanceNext();
+      } else if (key === '1' || key === '2' || key === '3' || key === '4') {
+        const opt = CALL_OUTCOME_OPTIONS[Number(key) - 1];
+        if (opt) {
+          e.preventDefault();
+          setOutcome(opt.value);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, active]);
+
+  if (!open) return null;
 
   const stopSpeech = () => {
     try {
@@ -149,6 +204,14 @@ export function PowerDialerModal({
     }
   };
 
+  actionsRef.current = {
+    advanceNext,
+    logAndNext: (markDone = false) => {
+      void handleLogAndNext(markDone);
+    },
+    saving,
+  };
+
   const telHref = active ? buildSafeTelHref(active.phone) : null;
   const waDigits = active ? normalizeLeadWhatsappDigits(active.phone) : '';
   const bestWindow = active ? detectBestCallWindow(active) : null;
@@ -191,10 +254,13 @@ export function PowerDialerModal({
               <button
                 type="button"
                 onClick={advanceNext}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#14121E]/30 bg-[#FAF7F0] px-2.5 py-1 text-[11px] font-bold text-[#14121E] hover:bg-white"
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[#14121E]/30 bg-[#FAF7F0] px-2.5 py-1 text-[11px] font-bold text-[#14121E] hover:bg-white"
               >
                 <SkipForward className="w-3.5 h-3.5" />
                 Skip
+                <kbd className="hidden sm:inline rounded border border-[#14121E]/25 bg-white px-1 text-[9px] font-mono">
+                  S
+                </kbd>
               </button>
             </div>
           </div>
@@ -252,37 +318,45 @@ export function PowerDialerModal({
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
               {telHref ? (
                 <a
+                  ref={callLinkRef}
                   href={telHref}
                   onClick={() => onLogCallClick?.(active.businessName)}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#22C55E] px-3 py-2.5 text-xs font-extrabold text-white shadow-[2px_2px_0_#14121E]"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#22C55E] px-3 py-2.5 text-xs font-extrabold text-white shadow-[2px_2px_0_#14121E]"
                 >
                   <PhoneCall className="w-4 h-4" />
-                  Call Now
+                  <span>Call Now</span>
+                  <kbd className="hidden sm:inline rounded bg-black/20 px-1 text-[9px] font-mono">
+                    C
+                  </kbd>
                 </a>
               ) : (
-                <div className="rounded-xl border border-dashed border-[#14121E]/30 px-3 py-2.5 text-center text-[11px] text-[#5B586B]">
+                <div className="flex min-h-[44px] items-center justify-center rounded-xl border border-dashed border-[#14121E]/30 px-3 py-2.5 text-center text-[11px] text-[#5B586B]">
                   No Phone
                 </div>
               )}
 
               {waDigits && (
                 <a
+                  ref={waLinkRef}
                   href={`https://wa.me/${waDigits}?text=${encodeURIComponent(
                     `Hi ${active.contactName || active.businessName}, calling from ${agencyName} regarding our last chat!`,
                   )}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#CCFBF1] px-3 py-2.5 text-xs font-extrabold text-[#0F766E]"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#CCFBF1] px-3 py-2.5 text-xs font-extrabold text-[#0F766E]"
                 >
                   <MessageCircle className="w-4 h-4" />
-                  WhatsApp
+                  <span>WhatsApp</span>
+                  <kbd className="hidden sm:inline rounded border border-[#0F766E]/30 bg-white/80 px-1 text-[9px] font-mono">
+                    W
+                  </kbd>
                 </a>
               )}
 
               <button
                 type="button"
                 onClick={() => setShowObjections((v) => !v)}
-                className="col-span-2 sm:col-span-1 rounded-xl border-2 border-[#14121E] bg-[#EDE9FE] px-3 py-2.5 text-xs font-extrabold text-[#4C1D95] hover:bg-[#D7FF40]"
+                className="col-span-2 sm:col-span-1 min-h-[44px] rounded-xl border-2 border-[#14121E] bg-[#EDE9FE] px-3 py-2.5 text-xs font-extrabold text-[#4C1D95] hover:bg-[#D7FF40]"
               >
                 Objection Replies
               </button>
@@ -337,29 +411,52 @@ export function PowerDialerModal({
           {/* Fast Outcome Log & Advance */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap gap-1.5">
-              {CALL_OUTCOME_OPTIONS.map((opt) => (
+              {CALL_OUTCOME_OPTIONS.map((opt, idx) => (
                 <button
                   key={opt.value}
                   type="button"
                   onClick={() => setOutcome(opt.value)}
-                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-extrabold ${
+                  className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-extrabold ${
                     outcome === opt.value
                       ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40]'
                       : 'border-[#14121E]/25 bg-white text-[#14121E]'
                   }`}
                 >
-                  {opt.shortLabel}
+                  {idx < 4 && (
+                    <kbd className="hidden sm:inline rounded border border-current/30 px-1 text-[9px] font-mono opacity-80">
+                      {idx + 1}
+                    </kbd>
+                  )}
+                  <span>{opt.shortLabel}</span>
                 </button>
               ))}
             </div>
 
-            <input
-              type="text"
-              value={quickNote}
-              onChange={(e) => setQuickNote(e.target.value)}
-              placeholder="Quick outcome note (optional)..."
-              className="studio-input text-xs"
-            />
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <VoiceFieldFillButton
+                  label="Voice Note"
+                  hint="Speak the call outcome & next step..."
+                  compact
+                  onTranscript={(transcript) => {
+                    const clean = sanitizeText(transcript, 360);
+                    if (!clean) return [];
+                    setQuickNote((prev) => (prev ? `${prev} ${clean}` : clean).slice(0, 400));
+                    return ['Outcome Note'];
+                  }}
+                />
+                <span className="hidden sm:inline text-[10px] font-semibold text-[#5B586B]">
+                  Shortcuts: C Call · W WhatsApp · S Skip · 1–4 Outcome · Ctrl+Enter Log
+                </span>
+              </div>
+              <input
+                type="text"
+                value={quickNote}
+                onChange={(e) => setQuickNote(e.target.value)}
+                placeholder="Quick outcome note (or tap Voice Note above)..."
+                className="studio-input min-h-[40px] text-xs"
+              />
+            </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="flex items-center gap-1 text-[11px] font-bold text-[#5B586B]">
@@ -369,7 +466,7 @@ export function PowerDialerModal({
                     key={d}
                     type="button"
                     onClick={() => setNextDays(d)}
-                    className={`rounded-md border px-2 py-0.5 text-[11px] font-extrabold ${
+                    className={`min-h-[34px] rounded-md border px-2 py-0.5 text-[11px] font-extrabold ${
                       nextDays === d
                         ? 'border-[#14121E] bg-[#D7FF40] text-[#14121E]'
                         : 'border-[#14121E]/20 bg-white text-[#14121E]'
@@ -385,7 +482,7 @@ export function PowerDialerModal({
                   type="button"
                   disabled={saving}
                   onClick={() => void handleLogAndNext(true)}
-                  className="studio-btn-outline px-3 py-2 text-xs disabled:opacity-60"
+                  className="studio-btn-outline min-h-[44px] px-3 py-2 text-xs disabled:opacity-60"
                 >
                   Mark Done
                 </button>
@@ -393,7 +490,7 @@ export function PowerDialerModal({
                   type="button"
                   disabled={saving}
                   onClick={() => void handleLogAndNext(false)}
-                  className="studio-btn-primary px-4 py-2 text-xs disabled:opacity-60"
+                  className="studio-btn-primary min-h-[44px] px-4 py-2 text-xs disabled:opacity-60"
                 >
                   {saving ? 'Saving...' : 'Log & Next'}
                   <ChevronRight className="w-4 h-4" />

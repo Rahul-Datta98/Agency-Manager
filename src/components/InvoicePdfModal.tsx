@@ -132,7 +132,7 @@ export function InvoicePdfModal({
                     setMarkingPaid(false);
                   }
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1.5 text-xs font-extrabold text-[#14121E] shadow-[2px_2px_0_#14121E] disabled:opacity-60"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1.5 text-xs font-extrabold text-[#14121E] shadow-[2px_2px_0_#14121E] disabled:opacity-60"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 {markingPaid ? 'Updating...' : 'Mark Paid & Receipt'}
@@ -142,7 +142,7 @@ export function InvoicePdfModal({
               <button
                 type="button"
                 onClick={() => onRecordPaymentClick(invoice)}
-                className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#0D9488] px-3 py-1.5 text-xs font-extrabold text-white"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#0D9488] px-3 py-1.5 text-xs font-extrabold text-white"
               >
                 <Receipt className="w-3.5 h-3.5" />
                 Record Payment
@@ -152,7 +152,8 @@ export function InvoicePdfModal({
               href={waUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#25D366] px-3 py-1.5 text-xs font-extrabold text-[#14121E]"
+              title="Open WhatsApp reminder (save PDF first to attach)"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#25D366] px-3 py-1.5 text-xs font-extrabold text-[#14121E] shadow-[2px_2px_0_#14121E] hover:brightness-95 transition"
             >
               <MessageCircle className="w-3.5 h-3.5" />
               WhatsApp Reminder
@@ -160,12 +161,19 @@ export function InvoicePdfModal({
             <button
               type="button"
               onClick={() => window.print()}
-              className="studio-btn-primary px-3.5 py-1.5 text-xs"
+              className="studio-btn-primary min-h-[40px] px-3.5 py-1.5 text-xs"
             >
               <Printer className="w-3.5 h-3.5" />
               {docMode === 'receipt' ? 'Print Receipt PDF' : 'Print / Save GST PDF'}
             </button>
           </div>
+        </div>
+
+        <div className="no-print flex flex-wrap items-center gap-1.5 rounded-lg border border-[#0F766E]/30 bg-[#CCFBF1]/60 px-2.5 py-1.5 text-[11px] font-bold text-[#0F766E]">
+          <Printer className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            Tip: Save/Print PDF first, then attach it in WhatsApp along with the pre-filled message.
+          </span>
         </div>
 
         {/* Printable Tax Invoice / Payment Receipt Sheet */}

@@ -67,6 +67,8 @@ import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { Modal } from './Modal';
 import { PowerDialerModal } from './PowerDialerModal';
 import { VoiceCallNoteInput } from './VoiceCallNoteInput';
+import { VoiceFieldFillButton } from './VoiceFieldFillButton';
+import { parseVoiceFollowUpTranscript } from '../utils/voiceQuickAdd';
 
 export interface FollowUpReminderPrefill {
   leadId: string;
@@ -1397,6 +1399,27 @@ export function FollowUpRemindersPanel({
               </div>
             </div>
           )}
+
+          <div className="rounded-xl border-2 border-dashed border-[#14121E]/20 bg-[#FAF8F2] p-2.5">
+            <VoiceFieldFillButton
+              label="Voice Fill Follow-Up"
+              hint='Try: "Follow up Roast Club contact Riya phone 9876543210 tomorrow regarding Reels deck"'
+              compact
+              onTranscript={(txt) => {
+                const parsed = parseVoiceFollowUpTranscript(txt, todayIso);
+                if (parsed.businessName) setBusinessName(parsed.businessName);
+                if (parsed.contactName) setContactName(parsed.contactName);
+                if (parsed.phone) setPhone(parsed.phone);
+                if (parsed.followUpDate) setFollowUpDate(parsed.followUpDate);
+                if (parsed.clientRemarks) {
+                  setClientRemarks((prev) =>
+                    prev.trim() ? `${prev.trim()} ${parsed.clientRemarks}` : parsed.clientRemarks,
+                  );
+                }
+                return parsed.filledFields;
+              }}
+            />
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>

@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  Check,
   Clock,
+  Copy,
   Download,
   LogIn,
   LogOut,
@@ -65,6 +67,9 @@ export function AttendancePanel({
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
   const [checkingGps, setCheckingGps] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+
+  const SHIFT_NOTE_CHIPS = ['WFH', 'Studio Shoot', 'Client Visit', 'Sales Calls', 'Half Day'] as const;
 
   const todayIsoForQr = getLocalDateString(nowTick);
   const dailyToken = useMemo(
@@ -256,9 +261,41 @@ export function AttendancePanel({
               ? 'Optional wrap-up note before Time Out (e.g. Finished client calls)...'
               : 'Optional shift note before Time In (e.g. Morning lead follow-ups / WFH)...'
           }
-          className="studio-input text-xs"
+          className="studio-input min-h-[40px] text-xs"
           maxLength={250}
         />
+
+        {/* Quick one-tap shift note chips */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {SHIFT_NOTE_CHIPS.map((chip) => {
+            const activeChip = noteText.toLowerCase().includes(chip.toLowerCase());
+            return (
+              <button
+                key={chip}
+                type="button"
+                onClick={() =>
+                  setNoteText((prev) => {
+                    const trimmed = prev.trim();
+                    if (trimmed.toLowerCase().includes(chip.toLowerCase())) {
+                      return trimmed
+                        .replace(new RegExp(`(^|\\s*·\\s*)${chip}(?=\\s*·\\s*|$)`, 'i'), '')
+                        .replace(/^\s*·\s*|\s*·\s*$/g, '')
+                        .trim();
+                    }
+                    return (trimmed ? `${trimmed} · ${chip}` : chip).slice(0, 250);
+                  })
+                }
+                className={`min-h-[36px] rounded-lg border px-2.5 py-1 text-[11px] font-extrabold transition ${
+                  activeChip
+                    ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40]'
+                    : 'border-[#14121E]/25 bg-[#FAF7F0] text-[#14121E] hover:bg-[#D7FF40]'
+                }`}
+              >
+                {activeChip ? `✓ ${chip}` : `+ ${chip}`}
+              </button>
+            );
+          })}
+        </div>
 
         {/* Optional Zero-Cost GPS & Daily Rotating Office QR Controls */}
         <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -302,7 +339,7 @@ export function AttendancePanel({
                 { timeout: 8000, enableHighAccuracy: true },
               );
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#14121E] bg-[#F5F2EB] px-3 py-1.5 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition disabled:opacity-50"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#14121E] bg-[#F5F2EB] px-3 py-1.5 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition disabled:opacity-50"
           >
             <MapPin className="w-3.5 h-3.5" />
             {checkingGps ? 'Checking GPS...' : 'GPS Check-In'}
@@ -311,10 +348,42 @@ export function AttendancePanel({
           <button
             type="button"
             onClick={() => setShowQrPanel((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#14121E] bg-[#F5F2EB] px-3 py-1.5 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#14121E] bg-[#F5F2EB] px-3 py-1.5 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
           >
             <QrCode className="w-3.5 h-3.5" />
             {showQrPanel ? 'Hide Office QR' : 'Office QR Verify'}
+          </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              const statusLine = activeShift
+                ? `Clocked In since ${activeShift.timeIn} (${getActiveShiftElapsedLabel(activeShift, nowTick)})`
+                : `Clocked Out · Completed ${formatHoursLabel(todayHours)}`;
+              const shiftNote = (noteText.trim() || activeShift?.notes || '').trim();
+              const summary = [
+                `${viewerName} · ${todayStr}`,
+                `Status: ${statusLine}`,
+                shiftNote ? `Note: ${shiftNote}` : '',
+              ]
+                .filter(Boolean)
+                .join('\n');
+              try {
+                await navigator.clipboard.writeText(summary);
+                setCopiedSummary(true);
+                window.setTimeout(() => setCopiedSummary(false), 1800);
+              } catch {
+                setVerifyMsg('Could not copy summary — clipboard blocked.');
+              }
+            }}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#14121E] bg-white px-3 py-1.5 text-[11px] font-extrabold text-[#14121E] hover:bg-[#CCFBF1] transition"
+          >
+            {copiedSummary ? (
+              <Check className="w-3.5 h-3.5 text-[#0F766E]" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            {copiedSummary ? 'Copied!' : 'Copy Summary'}
           </button>
 
           {verifyMsg && (

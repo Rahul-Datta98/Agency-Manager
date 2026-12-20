@@ -35,7 +35,7 @@ export function MobileQuickActionFab({
   };
 
   return (
-    <div className="md:hidden fixed bottom-20 right-4 z-40 flex flex-col items-end gap-2">
+    <div className="md:hidden fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-4 z-40 flex flex-col items-end gap-2">
       {open && (
         <div
           role="menu"
@@ -47,7 +47,7 @@ export function MobileQuickActionFab({
             role="menuitem"
             disabled={clockBusy}
             onClick={() => runAction(() => void onQuickClockToggle())}
-            className={`inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] px-3.5 py-2 text-xs font-extrabold shadow-[3px_3px_0_#14121E] disabled:opacity-60 ${
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border-2 border-[#14121E] px-4 py-2 text-xs font-extrabold shadow-[3px_3px_0_#14121E] disabled:opacity-60 ${
               isClockedIn
                 ? 'bg-[#FFE4E6] text-[#9F1239]'
                 : 'bg-[#D7FF40] text-[#14121E]'
@@ -61,17 +61,17 @@ export function MobileQuickActionFab({
             type="button"
             role="menuitem"
             onClick={() => runAction(onOpenVoiceNotes)}
-            className="inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#7C3AED] px-3.5 py-2 text-xs font-extrabold text-white shadow-[3px_3px_0_#14121E]"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#7C3AED] px-4 py-2 text-xs font-extrabold text-white shadow-[3px_3px_0_#14121E]"
           >
             <Mic className="w-4 h-4" />
-            <span>Voice Note · Call</span>
+            <span>Voice Note · Follow-Up</span>
           </button>
 
           <button
             type="button"
             role="menuitem"
             onClick={() => runAction(onOpenLeadSheet)}
-            className="inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-white px-3.5 py-2 text-xs font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E]"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border-2 border-[#14121E] bg-white px-4 py-2 text-xs font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E]"
           >
             <PhoneCall className="w-4 h-4 text-[#0D9488]" />
             <span>Lead Sheet</span>
@@ -81,7 +81,7 @@ export function MobileQuickActionFab({
             type="button"
             role="menuitem"
             onClick={() => runAction(onOpenDiscuss)}
-            className="inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-white px-3.5 py-2 text-xs font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E]"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border-2 border-[#14121E] bg-white px-4 py-2 text-xs font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E]"
           >
             <MessageSquare className="w-4 h-4 text-[#FF5C35]" />
             <span>Team Discuss</span>
@@ -95,10 +95,16 @@ export function MobileQuickActionFab({
         aria-expanded={open}
         aria-haspopup="menu"
         onClick={() => setOpen((v) => !v)}
-        className={`h-13 w-13 rounded-2xl border-2 border-[#14121E] flex items-center justify-center shadow-[4px_4px_0_#14121E] active:translate-y-0.5 transition ${
+        className={`relative h-14 w-14 rounded-2xl border-2 border-[#14121E] flex items-center justify-center shadow-[4px_4px_0_#14121E] active:translate-y-0.5 transition ${
           open ? 'bg-[#14121E] text-[#D7FF40]' : 'bg-[#C2410C] text-white'
-        }`}
+        } ${isClockedIn && !open ? 'ring-2 ring-[#D7FF40] ring-offset-2 ring-offset-[#14121E]/20' : ''}`}
       >
+        {isClockedIn && !open && (
+          <span
+            aria-hidden="true"
+            className="absolute -top-1 -right-1 h-3.5 w-3.5 rounded-full border-2 border-[#14121E] bg-[#D7FF40]"
+          />
+        )}
         {open ? <X className="w-6 h-6" /> : <Plus className="w-6 h-6" />}
       </button>
     </div>
