@@ -4,8 +4,11 @@ import {
   Briefcase,
   Calculator,
   CalendarClock,
+  CalendarDays,
   CalendarOff,
   Check,
+  ClipboardList,
+  ContactRound,
   Download,
   FolderLock,
   Link2,
@@ -14,11 +17,16 @@ import {
   Plus,
   Shield,
   Trophy,
+  UserCheck,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { RecruitmentPipelinePanel } from './RecruitmentPipelinePanel';
+import { FreelancerDirectoryPanel } from './FreelancerDirectoryPanel';
+import { OnboardingChecklistsPanel } from './OnboardingChecklistsPanel';
+import { ShiftRosterPanel } from './ShiftRosterPanel';
+import { DigitalBusinessCardModal } from './DigitalBusinessCardModal';
 import type {
   AttendanceLog,
   Client,
@@ -159,7 +167,19 @@ export function HrTimeOffView({
 }: HrTimeOffViewProps) {
   const isAdminViewer = Boolean(canManageTeam && activeRole === 'owner');
   const hideFinancials = activeRole === 'creative_media';
-  const [tab, setTab] = useState<'portal' | 'directory' | 'timeoff' | 'recruitment' | 'payroll' | 'vault' | 'rbac'>('portal');
+  const [tab, setTab] = useState<
+    | 'portal'
+    | 'directory'
+    | 'timeoff'
+    | 'recruitment'
+    | 'freelancers'
+    | 'checklists'
+    | 'roster'
+    | 'payroll'
+    | 'vault'
+    | 'rbac'
+  >('portal');
+  const [cardModalOpen, setCardModalOpen] = useState(false);
   const [deptFilter, setDeptFilter] = useState<string>('ALL');
   const [leaveStatusFilter, setLeaveStatusFilter] = useState<'ALL' | LeaveStatus>('ALL');
   const [payrollMonth, setPayrollMonth] = useState(() => new Date().toISOString().slice(0, 7));
@@ -533,6 +553,52 @@ export function HrTimeOffView({
               <FolderLock className="w-3.5 h-3.5" />
               File Vault ({vaultFiles.length})
             </button>
+              <button
+                type="button"
+                onClick={() => setTab('freelancers')}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                  tab === 'freelancers'
+                    ? 'bg-[#14121E] text-[#D7FF40]'
+                    : 'text-[#5B586B] hover:text-[#14121E]'
+                }`}
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                Freelancers
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('roster')}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                  tab === 'roster'
+                    ? 'bg-[#14121E] text-[#D7FF40]'
+                    : 'text-[#5B586B] hover:text-[#14121E]'
+                }`}
+              >
+                <CalendarDays className="w-3.5 h-3.5" />
+                Shift Roster
+              </button>
+              {isAdminViewer && (
+                <button
+                  type="button"
+                  onClick={() => setTab('checklists')}
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                    tab === 'checklists'
+                      ? 'bg-[#14121E] text-[#D7FF40]'
+                      : 'text-[#5B586B] hover:text-[#14121E]'
+                  }`}
+                >
+                  <ClipboardList className="w-3.5 h-3.5" />
+                  Checklists
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCardModalOpen(true)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-extrabold rounded-lg border border-[#14121E] bg-[#D7FF40] text-[#14121E] whitespace-nowrap"
+              >
+                <ContactRound className="w-3.5 h-3.5" />
+                My ID Card
+              </button>
             {isAdminViewer && (
               <button
                 type="button"
@@ -1012,6 +1078,26 @@ export function HrTimeOffView({
             });
             onNotify?.(`Hired ${member.name} into Team Roster!`);
           }}
+        />
+      ) : tab === 'freelancers' ? (
+        <FreelancerDirectoryPanel
+          ownerId={ownerId}
+          agencyName={agencyName}
+          currency={currency}
+          isOwnerView={isAdminViewer}
+        />
+      ) : tab === 'checklists' && isAdminViewer ? (
+        <OnboardingChecklistsPanel
+          ownerId={ownerId}
+          teamMembers={teamMembers}
+          recruitmentCandidates={recruitmentCandidates}
+        />
+      ) : tab === 'roster' ? (
+        <ShiftRosterPanel
+          ownerId={ownerId}
+          teamMembers={teamMembers}
+          viewerName={viewerName || 'Team Member'}
+          isOwnerView={isAdminViewer}
         />
       ) : tab === 'rbac' ? (
         /* ROLES & ACCESS CONTROL TAB */
@@ -1669,6 +1755,16 @@ export function HrTimeOffView({
           </div>
         </form>
       </Modal>
+      <DigitalBusinessCardModal
+        open={cardModalOpen}
+        onClose={() => setCardModalOpen(false)}
+        defaultCard={{
+          fullName: viewerName || 'Team Member',
+          roleTitle: activeRole === 'owner' ? 'Founder / Director' : 'Agency Specialist',
+          agencyName,
+          email: viewerEmail || '',
+        }}
+      />
     </div>
   );
 }

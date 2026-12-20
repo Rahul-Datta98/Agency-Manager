@@ -7,8 +7,10 @@ import {
   Building2,
   CalendarClock,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ClipboardPaste,
   Columns3,
   Copy,
@@ -19,8 +21,10 @@ import {
   GitMerge,
   LayoutGrid,
   Lightbulb,
+  Lock,
   Mail,
   MessageCircle,
+  Mic,
   PhoneCall,
   Plus,
   RefreshCw,
@@ -36,9 +40,12 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { findDuplicateLeadMatch } from '../utils/dealClientSnapshot';
 import { ConfirmDeleteButton, useCanDelete } from './ConfirmDeleteButton';
 import { SmartPasteLeadModal } from './SmartPasteLeadModal';
 import { VoiceCallNoteInput } from './VoiceCallNoteInput';
+import { VoiceQuickLeadButton } from './VoiceQuickLeadButton';
+import type { ParsedVoiceLead } from '../utils/voiceLeadParser';
 import {
   DuplicateMergeModal,
   EmailAliasGatewayModal,
@@ -62,6 +69,12 @@ import {
   type LeadSheetColumnVisibility,
   type SavedLeadFilterView,
 } from '../utils/dailyFocusAndViews';
+import {
+  loadPersistedFilters,
+  pruneSelectedIds,
+  savePersistedFilters,
+  toggleAllVisibleIds,
+} from '../utils/studioDrilldown';
 import type {
   CurrencyCode,
   Deal,
@@ -386,10 +399,42 @@ export function LeadContactSheetView({
   const [viewMode, setViewMode] = useState<'sheet' | 'cards'>('sheet');
   const [rushHourOpen, setRushHourOpen] = useState(false);
   const [rushHourIndex, setRushHourIndex] = useState(0);
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | LeadContactStatus>('all');
-  const [sourceFilter, setSourceFilter] = useState<'all' | LeadContactSource>('all');
-  const [generatorFilter, setGeneratorFilter] = useState<string>('all');
+  const initialLeadFilters = useMemo(
+    () =>
+      loadPersistedFilters('lead_sheet', {
+        search: '',
+        statusFilter: 'all',
+        sourceFilter: 'all',
+        generatorFilter: 'all',
+        clientFilter: 'all',
+      }),
+    [],
+  );
+  const [search, setSearch] = useState(initialLeadFilters.search);
+  const [statusFilter, setStatusFilter] = useState<'all' | LeadContactStatus>(
+    initialLeadFilters.statusFilter as 'all' | LeadContactStatus,
+  );
+  const [sourceFilter, setSourceFilter] = useState<'all' | LeadContactSource>(
+    initialLeadFilters.sourceFilter as 'all' | LeadContactSource,
+  );
+  const [generatorFilter, setGeneratorFilter] = useState<string>(initialLeadFilters.generatorFilter);
+  const [clientFilter, setClientFilter] = useState<string>(initialLeadFilters.clientFilter);
+
+  useEffect(() => {
+    savePersistedFilters('lead_sheet', {
+      search,
+      statusFilter,
+      sourceFilter,
+      generatorFilter,
+      clientFilter,
+    });
+  }, [search, statusFilter, sourceFilter, generatorFilter, clientFilter]);
+  const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
+  const [bulkLeadStatus, setBulkLeadStatus] = useState<LeadContactStatus>('contacted');
+  const [bulkLeadOwner, setBulkLeadOwner] = useState<string>('');
+  const [bulkFollowUpDate, setBulkFollowUpDate] = useState<string>('');
+  const [bulkLeadWorking, setBulkLeadWorking] = useState(false);
+  const [confirmBulkLeadDelete, setConfirmBulkLeadDelete] = useState(false);
   const [dedupeOpen, setDedupeOpen] = useState(false);
   const [sideBySideMergeOpen, setSideBySideMergeOpen] = useState(false);
   const [emailGatewayOpen, setEmailGatewayOpen] = useState(false);
@@ -564,18 +609,30 @@ export function LeadContactSheetView({
     }
   };
 
-  // Quick-add row bar state
+  // Quick-add row bar state (rapid-fire studio entry)
   const [quickName, setQuickName] = useState('');
   const [quickContact, setQuickContact] = useState('');
   const [quickPhone, setQuickPhone] = useState('');
   const [quickArea, setQuickArea] = useState('');
+  const [quickCategory, setQuickCategory] = useState('');
   const [quickEmail, setQuickEmail] = useState('');
+  const [quickWebsite, setQuickWebsite] = useState('');
   const [quickGeneratedBy, setQuickGeneratedBy] = useState('');
   const [quickSource, setQuickSource] = useState<LeadContactSource>('Referral / Partner');
   const [quickValue, setQuickValue] = useState('');
+  const [quickFollowUpDate, setQuickFollowUpDate] = useState('');
+  const [quickPitchAngle, setQuickPitchAngle] = useState('');
   const [quickNotes, setQuickNotes] = useState('');
   const [quickError, setQuickError] = useState<string | null>(null);
   const [addingQuick, setAddingQuick] = useState(false);
+  const [pinBatchDefaults, setPinBatchDefaults] = useState(true);
+  const [showExtraQuickFields, setShowExtraQuickFields] = useState(false);
+  const [showQuickVoice, setShowQuickVoice] = useState(false);
+
+  const duplicateQuickLead = useMemo(
+    () => findDuplicateLeadMatch(leadContacts, quickName, quickPhone),
+    [leadContacts, quickName, quickPhone],
+  );
 
   const quickEnrichment = useMemo(() => {
     const val = quickEmail.trim();
@@ -837,12 +894,25 @@ export function LeadContactSheetView({
     void fetchCallScriptForLead(lead, scriptTone);
   };
 
+  const clientFilterOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const lead of leadContacts) {
+      const name = lead.businessName.trim();
+      if (!name) continue;
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [leadContacts]);
+
   const filteredLeads = useMemo(() => {
     const q = search.trim().toLowerCase();
     const digits = search.replace(/[^0-9]/g, '');
     const matched = leadContacts.filter((lead) => {
       if (statusFilter !== 'all' && lead.status !== statusFilter) return false;
       if (sourceFilter !== 'all' && lead.source !== sourceFilter) return false;
+      if (clientFilter !== 'all' && lead.businessName.trim() !== clientFilter) return false;
       if (generatorFilter === '__unassigned__') {
         if (lead.generatedBy.trim()) return false;
       } else if (generatorFilter !== 'all') {
@@ -872,7 +942,7 @@ export function LeadContactSheetView({
       );
     }
     return matched;
-  }, [leadContacts, search, statusFilter, sourceFilter, generatorFilter, scoringEnabled, sortByScore]);
+  }, [leadContacts, search, statusFilter, sourceFilter, clientFilter, generatorFilter, scoringEnabled, sortByScore]);
 
   useEffect(() => {
     if (filteredLeads.length === 0) {
@@ -883,6 +953,49 @@ export function LeadContactSheetView({
   }, [filteredLeads.length, rushHourIndex]);
 
   const rushLead = filteredLeads[rushHourIndex] ?? null;
+
+  const visibleLeadIds = useMemo(() => filteredLeads.map((l) => l.id), [filteredLeads]);
+  const activeSelectedLeadIds = useMemo(
+    () => pruneSelectedIds(visibleLeadIds, selectedLeadIds),
+    [visibleLeadIds, selectedLeadIds],
+  );
+  const allVisibleLeadsSelected =
+    visibleLeadIds.length > 0 && activeSelectedLeadIds.length === visibleLeadIds.length;
+
+  const toggleLeadSelection = (leadId: string) => {
+    setConfirmBulkLeadDelete(false);
+    setSelectedLeadIds((prev) =>
+      prev.includes(leadId) ? prev.filter((id) => id !== leadId) : [...prev, leadId],
+    );
+  };
+
+  const applyBulkLeadPatch = async (patch: Partial<LeadContact>) => {
+    if (activeSelectedLeadIds.length === 0) return;
+    setBulkLeadWorking(true);
+    try {
+      await Promise.all(activeSelectedLeadIds.map((id) => onUpdateLeadContact(id, patch)));
+      setSelectedLeadIds([]);
+      setConfirmBulkLeadDelete(false);
+    } finally {
+      setBulkLeadWorking(false);
+    }
+  };
+
+  const handleBulkDeleteLeads = async () => {
+    if (!confirmBulkLeadDelete) {
+      setConfirmBulkLeadDelete(true);
+      return;
+    }
+    if (activeSelectedLeadIds.length === 0) return;
+    setBulkLeadWorking(true);
+    try {
+      await Promise.all(activeSelectedLeadIds.map((id) => onDeleteLeadContact(id)));
+      setSelectedLeadIds([]);
+      setConfirmBulkLeadDelete(false);
+    } finally {
+      setBulkLeadWorking(false);
+    }
+  };
 
   const parsedImport = useMemo(() => {
     if (docImportState) {
@@ -925,8 +1038,7 @@ export function LeadContactSheetView({
     });
   }, [parsedImport, leadContacts, repPool, automationConfig]);
 
-  const handleQuickAdd = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const addQuickLeadRecord = async (sendToPipeline: boolean) => {
     if (!quickName.trim()) {
       setQuickError('Enter a business or lead name to add a row.');
       quickNameInputRef.current?.focus();
@@ -945,6 +1057,7 @@ export function LeadContactSheetView({
       if (detectedUtm) {
         enrichedNotes = encodeUtmTagNote(enrichedNotes, detectedUtm);
       }
+      const rawWebsiteInput = quickWebsite.trim() || quickEnrichment?.website || '';
       const record = sanitizeLeadContact(
         {
           businessName: quickName,
@@ -952,31 +1065,90 @@ export function LeadContactSheetView({
           phone: quickPhone,
           email: quickEmail.includes('@') ? quickEmail.trim() : '',
           area: quickArea,
-          category: quickEnrichment?.industryGuess || '',
-          website: quickEnrichment?.website || '',
+          category: quickCategory.trim() || quickEnrichment?.industryGuess || '',
+          website: rawWebsiteInput,
           companyAbout: quickEnrichment?.enrichmentSummary || '',
+          pitchAngle: quickPitchAngle.trim(),
           source: quickSource,
           generatedBy: quickGeneratedBy.trim() || currentUserName,
-          status: 'new',
+          status: sendToPipeline ? 'converted' : 'new',
+          followUpDate: quickFollowUpDate,
           estimatedValue: parseEstimatedValue(quickValue),
           notes: enrichedNotes,
         },
         ownerId,
       );
       await onCreateLeadContact(record);
+      if (sendToPipeline) {
+        const defaultRetainer = currency === 'INR' ? 25000 : 1500;
+        const deal = buildDealFromLeadContact(
+          record,
+          ownerId,
+          generateSafeId('deal'),
+          defaultRetainer,
+        );
+        await onCreateDeal(deal);
+      }
       setQuickName('');
       setQuickContact('');
       setQuickPhone('');
       setQuickEmail('');
-      setQuickArea('');
+      setQuickWebsite('');
+      setQuickPitchAngle('');
+      setQuickFollowUpDate('');
       setQuickValue('');
       setQuickNotes('');
+      if (!pinBatchDefaults) {
+        setQuickArea('');
+        setQuickCategory('');
+      }
       onNotify?.(
-        `Added "${record.businessName}"${quickEnrichment?.isCorporate ? ` · Enriched (${quickEnrichment.industryGuess})` : ''}${detectedUtm ? ` · UTM ${detectedUtm.source}` : ''}.`,
+        sendToPipeline
+          ? `Added "${record.businessName}" & sent directly to Sales Pipeline!`
+          : `Added "${record.businessName}"${quickEnrichment?.isCorporate ? ` · Enriched (${quickEnrichment.industryGuess})` : ''}${detectedUtm ? ` · UTM ${detectedUtm.source}` : ''}.`,
       );
+      window.setTimeout(() => quickNameInputRef.current?.focus(), 0);
     } finally {
       setAddingQuick(false);
     }
+  };
+
+  const handleQuickAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await addQuickLeadRecord(false);
+  };
+
+  const setQuickFollowUpOffset = (daysFromToday: number) => {
+    const dt = new Date();
+    dt.setDate(dt.getDate() + daysFromToday);
+    setQuickFollowUpDate(formatIsoDateLocal(dt));
+  };
+
+  const handleVoiceAutoFill = (parsed: ParsedVoiceLead) => {
+    if (parsed.businessName) setQuickName(parsed.businessName);
+    if (parsed.contactPerson) setQuickContact(parsed.contactPerson);
+    if (parsed.phone) setQuickPhone(parsed.phone);
+    if (parsed.email) setQuickEmail(parsed.email);
+    if (parsed.area) setQuickArea(parsed.area);
+    if (parsed.category) setQuickCategory(parsed.category);
+    if (parsed.website) setQuickWebsite(parsed.website);
+    if (parsed.source) setQuickSource(parsed.source);
+    if (parsed.estimatedValue) setQuickValue(parsed.estimatedValue);
+    if (parsed.followUpDate) setQuickFollowUpDate(parsed.followUpDate);
+    if (parsed.pitchAngle) setQuickPitchAngle(parsed.pitchAngle);
+    if (parsed.notes) setQuickNotes(parsed.notes);
+    setQuickError(null);
+
+    if (
+      parsed.email ||
+      parsed.category ||
+      parsed.website ||
+      parsed.followUpDate ||
+      parsed.pitchAngle
+    ) {
+      setShowExtraQuickFields(true);
+    }
+    window.setTimeout(() => quickNameInputRef.current?.focus(), 0);
   };
 
   const processUploadedDocument = async (file: File) => {
@@ -1480,7 +1652,7 @@ export function LeadContactSheetView({
 
         {/* Filter Row */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 pt-2 border-t-2 border-dashed border-[#14121E]/15">
-          <div className="relative lg:col-span-4">
+          <div className="relative lg:col-span-3">
             <Search className="w-3.5 h-3.5 text-[#58546B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
@@ -1494,12 +1666,28 @@ export function LeadContactSheetView({
 
           <div className="lg:col-span-3">
             <select
+              aria-label="Filter leads by client"
+              value={clientFilter}
+              onChange={(e) => setClientFilter(e.target.value)}
+              className="studio-input w-full !py-1.5 text-xs font-bold"
+            >
+              <option value="all">All Clients ({clientFilterOptions.length})</option>
+              {clientFilterOptions.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name} ({c.count})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="lg:col-span-2">
+            <select
               aria-label="Filter by Generated By"
               value={generatorFilter}
               onChange={(e) => setGeneratorFilter(e.target.value)}
               className="studio-input w-full !py-1.5 text-xs font-bold"
             >
-              <option value="all">Generated By: Everyone ({leadContacts.length})</option>
+              <option value="all">By: Everyone ({leadContacts.length})</option>
               {stats.generators.map((g) => (
                 <option key={g.name} value={g.name}>
                   By {g.name} ({g.count})
@@ -1511,7 +1699,7 @@ export function LeadContactSheetView({
             </select>
           </div>
 
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-2">
             <select
               aria-label="Filter by Lead Source"
               value={sourceFilter}
@@ -1559,6 +1747,7 @@ export function LeadContactSheetView({
                     setStatusFilter(sv.statusFilter);
                     setSourceFilter(sv.sourceFilter);
                     setGeneratorFilter(sv.generatorFilter);
+                    setClientFilter('all');
                     setSortByScore(sv.sortByScore);
                   }}
                   className="hover:text-[#6D28D9]"
@@ -2005,117 +2194,329 @@ export function LeadContactSheetView({
         </div>
       )}
 
-      {/* Quick-Add Row Bar (Google Sheets Fast Entry) */}
+      {/* Rapid-Fire Lead Datasheet Entry Bar */}
       <form
         onSubmit={handleQuickAdd}
-        className="studio-card-sm p-3.5 bg-[#FFFDF7] space-y-2.5"
+        className="studio-card-sm p-3.5 sm:p-4 bg-[#FFFDF7] space-y-3"
         noValidate
       >
-        <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]">
-            <UserPlus className="w-3.5 h-3.5 text-[#7C3AED]" />
-            Quick Add Row to Sheet
-          </span>
-          {quickError && (
-            <span role="alert" className="text-xs font-bold text-rose-600">
-              {quickError}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]">
+              <UserPlus className="w-3.5 h-3.5 text-[#7C3AED]" />
+              Rapid Lead Entry
             </span>
-          )}
+            <button
+              type="button"
+              onClick={() => setPinBatchDefaults((v) => !v)}
+              title="Keep Source, Generated By, Area, and Category locked for fast batch entry"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-extrabold transition ${
+                pinBatchDefaults
+                  ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40]'
+                  : 'border-[#14121E]/25 bg-white text-[#5B586B] hover:border-[#14121E]'
+              }`}
+            >
+              <Lock className="w-2.5 h-2.5" />
+              {pinBatchDefaults ? 'Batch Defaults Locked' : 'Clear After Add'}
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {quickError && (
+              <span role="alert" className="text-xs font-bold text-rose-600">
+                {quickError}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setSmartPasteOpen(true)}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 transition"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              Smart Paste
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowQuickVoice((v) => !v)}
+              className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-[11px] font-extrabold transition ${
+                showQuickVoice
+                  ? 'bg-[#7C3AED] text-white'
+                  : 'bg-[#EDE9FE] text-[#6D28D9] hover:bg-[#D7FF40] hover:text-[#14121E]'
+              }`}
+            >
+              <Mic className="w-3.5 h-3.5" />
+              Voice Note
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowExtraQuickFields((v) => !v)}
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border-2 border-[#14121E] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#F5F2EB] transition"
+            >
+              {showExtraQuickFields ? (
+                <>
+                  <ChevronUp className="w-3.5 h-3.5" /> Less
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="w-3.5 h-3.5" /> Full Details
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
+        {/* Instant Voice-to-Text Auto-Fill Bar */}
+        <VoiceQuickLeadButton
+          todayIso={todayIso}
+          onAutoFill={handleVoiceAutoFill}
+          onNotify={onNotify}
+        />
+
+        {/* Row 1: Core fast-entry cells with crisp micro-labels */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2">
-          <input
-            ref={quickNameInputRef}
-            type="text"
-            value={quickName}
-            onChange={(e) => {
-              setQuickName(e.target.value);
-              if (quickError) setQuickError(null);
-            }}
-            placeholder="Business / Lead Name *"
-            aria-label="New lead business name"
-            className="studio-input lg:col-span-2 !py-1.5 text-xs font-semibold"
-          />
-          <input
-            type="text"
-            value={quickContact}
-            onChange={(e) => setQuickContact(e.target.value)}
-            placeholder="Contact Person"
-            aria-label="New lead contact person"
-            className="studio-input lg:col-span-2 !py-1.5 text-xs"
-          />
-          <input
-            type="text"
-            value={quickPhone}
-            onChange={(e) => setQuickPhone(e.target.value)}
-            placeholder="Phone / WhatsApp"
-            aria-label="New lead phone"
-            className="studio-input lg:col-span-2 !py-1.5 text-xs font-mono"
-          />
-          <input
-            type="text"
-            value={quickGeneratedBy}
-            list="lead-generators-datalist"
-            onChange={(e) => setQuickGeneratedBy(e.target.value)}
-            placeholder="Generated By (Referrer / Rep)"
-            aria-label="New lead generated by"
-            className="studio-input lg:col-span-2 !py-1.5 text-xs"
-          />
-          <select
-            value={quickSource}
-            onChange={(e) => setQuickSource(e.target.value as LeadContactSource)}
-            aria-label="New lead source"
-            className="studio-input lg:col-span-2 !py-1.5 text-xs font-bold"
-          >
-            {ACTIVE_LEAD_SOURCES.map((src) => (
-              <option key={src} value={src}>
-                {src}
-              </option>
-            ))}
-          </select>
-          <input
-            type="text"
-            value={quickArea}
-            onChange={(e) => setQuickArea(e.target.value)}
-            placeholder="Area / City"
-            aria-label="New lead area"
-            className="studio-input lg:col-span-2 !py-1.5 text-xs"
-          />
+          <div className="lg:col-span-3">
+            <label htmlFor="quick-lead-name" className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-0.5">
+              Business / Lead Name *
+            </label>
+            <input
+              id="quick-lead-name"
+              ref={quickNameInputRef}
+              type="text"
+              value={quickName}
+              onChange={(e) => {
+                setQuickName(e.target.value);
+                if (quickError) setQuickError(null);
+              }}
+              placeholder="e.g., Roast Club Cafe"
+              className="studio-input !py-1.5 min-h-[38px] text-xs font-bold"
+            />
+          </div>
+          <div className="lg:col-span-2">
+            <label htmlFor="quick-lead-contact" className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-0.5">
+              Contact Person
+            </label>
+            <input
+              id="quick-lead-contact"
+              type="text"
+              value={quickContact}
+              onChange={(e) => setQuickContact(e.target.value)}
+              placeholder="Name"
+              className="studio-input !py-1.5 min-h-[38px] text-xs"
+            />
+          </div>
+          <div className="lg:col-span-2">
+            <label htmlFor="quick-lead-phone" className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-0.5">
+              Phone / WhatsApp
+            </label>
+            <input
+              id="quick-lead-phone"
+              type="tel"
+              value={quickPhone}
+              onChange={(e) => setQuickPhone(e.target.value)}
+              placeholder="+91 98..."
+              className="studio-input !py-1.5 min-h-[38px] text-xs font-mono"
+            />
+          </div>
+          <div className="lg:col-span-2">
+            <label htmlFor="quick-lead-area" className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-0.5">
+              Area / City {pinBatchDefaults && quickArea ? '· Locked' : ''}
+            </label>
+            <input
+              id="quick-lead-area"
+              type="text"
+              value={quickArea}
+              onChange={(e) => setQuickArea(e.target.value)}
+              placeholder="Bandra, Mumbai"
+              className="studio-input !py-1.5 min-h-[38px] text-xs"
+            />
+          </div>
+          <div className="lg:col-span-1">
+            <label htmlFor="quick-lead-val" className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-0.5">
+              Est. ({currency})
+            </label>
+            <input
+              id="quick-lead-val"
+              type="text"
+              inputMode="numeric"
+              value={quickValue}
+              onChange={(e) => setQuickValue(e.target.value)}
+              placeholder="35k"
+              className="studio-input !py-1.5 min-h-[38px] text-xs font-mono"
+            />
+          </div>
+          <div className="lg:col-span-2">
+            <label htmlFor="quick-lead-source" className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-0.5">
+              Source {pinBatchDefaults ? '· Locked' : ''}
+            </label>
+            <select
+              id="quick-lead-source"
+              value={quickSource}
+              onChange={(e) => setQuickSource(e.target.value as LeadContactSource)}
+              className="studio-input !py-1.5 min-h-[38px] text-xs font-bold"
+            >
+              {ACTIVE_LEAD_SOURCES.map((src) => (
+                <option key={src} value={src}>
+                  {src}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-          <input
-            type="text"
-            value={quickEmail}
-            onChange={(e) => setQuickEmail(e.target.value)}
-            placeholder="Email or domain (auto-enrich)"
-            aria-label="New lead email or website domain"
-            className="studio-input sm:col-span-3 !py-1.5 text-xs font-mono"
-          />
-          <input
-            type="text"
-            value={quickValue}
-            onChange={(e) => setQuickValue(e.target.value)}
-            placeholder={`Est. Value (${currency})`}
-            aria-label="New lead estimated value"
-            className="studio-input sm:col-span-2 !py-1.5 text-xs font-mono"
-          />
-          <input
-            type="text"
-            value={quickNotes}
-            onChange={(e) => setQuickNotes(expandSlashSnippet(e.target.value))}
-            placeholder="Notes, UTM link, or /rate /upi /gst /portfolio /followup"
-            aria-label="New lead notes"
-            className="studio-input sm:col-span-5 !py-1.5 text-xs"
-          />
-          <button
-            type="submit"
-            disabled={addingQuick}
-            className="studio-btn-primary sm:col-span-2 py-1.5 px-3 text-xs justify-center disabled:opacity-60"
+        {/* Live Duplicate Guard */}
+        {duplicateQuickLead && (
+          <div
+            role="status"
+            className="rounded-xl border-2 border-[#D97706] bg-[#FEF3C7] px-3 py-1.5 text-[11px] font-bold text-[#92400E] flex flex-wrap items-center justify-between gap-2"
           >
-            <Plus className="w-3.5 h-3.5" />
-            {addingQuick ? 'Adding...' : 'Add Row'}
-          </button>
+            <span className="inline-flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              Possible duplicate: <strong>{duplicateQuickLead.businessName}</strong>
+              {duplicateQuickLead.phone ? ` (${duplicateQuickLead.phone})` : ''} · {duplicateQuickLead.status}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSearch(duplicateQuickLead.businessName)}
+              className="rounded-lg border border-[#92400E] bg-white px-2 py-0.5 text-[10px] font-extrabold text-[#92400E] hover:bg-[#D7FF40] hover:text-[#14121E]"
+            >
+              Show Existing
+            </button>
+          </div>
+        )}
+
+        {/* Expandable Full Details Row (Email, Category, Website, Rep, Follow-Up, Pitch) */}
+        {showExtraQuickFields && (
+          <div className="rounded-xl border-2 border-dashed border-[#14121E]/20 bg-white/80 p-3 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2">
+              <div className="lg:col-span-3">
+                <label htmlFor="quick-lead-email" className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-0.5">
+                  Email / Domain (auto-enrich)
+                </label>
+                <input
+                  id="quick-lead-email"
+                  type="text"
+                  value={quickEmail}
+                  onChange={(e) => setQuickEmail(e.target.value)}
+                  placeholder="founder@brand.com"
+                  className="studio-input !py-1.5 min-h-[38px] text-xs font-mono"
+                />
+              </div>
+              <div className="lg:col-span-2">
+                <label htmlFor="quick-lead-category" className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-0.5">
+                  Category / Niche
+                </label>
+                <input
+                  id="quick-lead-category"
+                  type="text"
+                  value={quickCategory}
+                  onChange={(e) => setQuickCategory(e.target.value)}
+                  placeholder="Cafe, D2C, Salon"
+                  className="studio-input !py-1.5 min-h-[38px] text-xs"
+                />
+              </div>
+              <div className="lg:col-span-2">
+                <label htmlFor="quick-lead-website" className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-0.5">
+                  Website / Instagram
+                </label>
+                <input
+                  id="quick-lead-website"
+                  type="text"
+                  value={quickWebsite}
+                  onChange={(e) => setQuickWebsite(e.target.value)}
+                  placeholder="brand.in"
+                  className="studio-input !py-1.5 min-h-[38px] text-xs font-mono"
+                />
+              </div>
+              <div className="lg:col-span-2">
+                <label htmlFor="quick-lead-genby" className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-0.5">
+                  Generated By (Rep)
+                </label>
+                <input
+                  id="quick-lead-genby"
+                  type="text"
+                  value={quickGeneratedBy}
+                  list="lead-generators-datalist"
+                  onChange={(e) => setQuickGeneratedBy(e.target.value)}
+                  placeholder={currentUserName || 'Rep name'}
+                  className="studio-input !py-1.5 min-h-[38px] text-xs"
+                />
+              </div>
+              <div className="lg:col-span-3">
+                <label htmlFor="quick-lead-followup" className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-0.5">
+                  Next Follow-Up Date
+                </label>
+                <div className="flex items-center gap-1">
+                  <input
+                    id="quick-lead-followup"
+                    type="date"
+                    value={quickFollowUpDate}
+                    onChange={(e) => setQuickFollowUpDate(e.target.value)}
+                    className="studio-input !py-1.5 min-h-[38px] text-xs font-mono flex-1"
+                  />
+                  {[
+                    { label: '0d', days: 0 },
+                    { label: '+1d', days: 1 },
+                    { label: '+3d', days: 3 },
+                  ].map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => setQuickFollowUpOffset(p.days)}
+                      className="rounded-lg border border-[#14121E]/30 bg-[#F5F2EB] px-1.5 py-2 text-[10px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div>
+              <label htmlFor="quick-lead-pitch" className="block text-[10px] font-extrabold uppercase tracking-wider text-[#5B586B] mb-0.5">
+                Pitch Angle / Offer
+              </label>
+              <input
+                id="quick-lead-pitch"
+                type="text"
+                value={quickPitchAngle}
+                onChange={(e) => setQuickPitchAngle(e.target.value)}
+                placeholder="e.g., 12 Reels + Meta Ads management for festive launch"
+                className="studio-input !py-1.5 min-h-[38px] text-xs"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Row 2: Notes + Action Split */}
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+          <div className="sm:col-span-7">
+            <input
+              type="text"
+              value={quickNotes}
+              onChange={(e) => setQuickNotes(expandSlashSnippet(e.target.value))}
+              placeholder="Notes, UTM link, or /rate /upi /gst /portfolio /followup · Press Enter to save & keep typing"
+              aria-label="New lead notes"
+              className="studio-input !py-1.5 min-h-[40px] text-xs"
+            />
+          </div>
+          <div className="sm:col-span-5 flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <button
+              type="submit"
+              disabled={addingQuick}
+              className="flex-1 min-h-[40px] studio-btn-primary py-1.5 px-3 text-xs justify-center disabled:opacity-60 whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {addingQuick ? 'Saving...' : 'Add & Next'}
+            </button>
+            <button
+              type="button"
+              disabled={addingQuick}
+              onClick={() => void addQuickLeadRecord(true)}
+              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1.5 text-xs font-extrabold text-[#14121E] shadow-[2px_2px_0_#14121E] hover:brightness-95 disabled:opacity-60 whitespace-nowrap"
+              title="Save lead and immediately create a Sales Pipeline opportunity with all client details"
+            >
+              <ArrowRightCircle className="w-3.5 h-3.5" />
+              Add → Pipeline
+            </button>
+          </div>
         </div>
 
         {(quickEnrichment?.isCorporate || quickUtmPreview) && (
@@ -2134,30 +2535,23 @@ export function LeadContactSheetView({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => setSmartPasteOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1.5 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 transition"
-          >
-            <ClipboardPaste className="w-3.5 h-3.5" />
-            Smart Paste Lead (WhatsApp / Bio / Card)
-          </button>
-          <span className="text-[10px] font-bold text-[#5B586B]">
-            Slash snippets: /rate · /portfolio · /upi · /gst · /followup
-          </span>
-        </div>
-
-        <VoiceCallNoteInput
-          businessName="New Lead"
-          currentText={quickNotes}
-          compact
-          onConverted={(res) => {
-            setQuickNotes((prev) =>
-              prev.trim() ? `${prev.trim()} ${res.summaryText}` : res.summaryText,
-            );
-          }}
-        />
+        {showQuickVoice && (
+          <VoiceCallNoteInput
+            businessName={quickName.trim() || 'New Lead'}
+            contactName={quickContact.trim()}
+            currentText={quickNotes}
+            compact
+            onConverted={(res) => {
+              setQuickNotes((prev) =>
+                prev.trim() ? `${prev.trim()} ${res.summaryText}` : res.summaryText,
+              );
+              if (res.nextAction && !quickPitchAngle) {
+                setQuickPitchAngle(res.nextAction);
+              }
+            }}
+            onNotify={onNotify}
+          />
+        )}
 
         <SmartPasteLeadModal
           open={smartPasteOpen}
@@ -2213,6 +2607,7 @@ export function LeadContactSheetView({
                   setStatusFilter('all');
                   setSourceFilter('all');
                   setGeneratorFilter('all');
+                  setClientFilter('all');
                 }}
                 className="studio-btn-outline px-4 py-2 text-xs"
               >
@@ -2222,16 +2617,113 @@ export function LeadContactSheetView({
           </div>
         </div>
       ) : viewMode === 'sheet' ? (
+        <div className="space-y-2.5">
+        {activeSelectedLeadIds.length > 0 && (
+          <div
+            role="region"
+            aria-label="Bulk lead actions"
+            className="rounded-2xl border-2 border-[#14121E] bg-[#14121E] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 shadow-[4px_4px_0_var(--studio-accent)]"
+          >
+            <div className="flex items-center gap-2">
+              <span className="rounded-md bg-[#D7FF40] px-2 py-0.5 font-mono text-xs font-extrabold text-[#14121E] tabular-nums">
+                {activeSelectedLeadIds.length} selected
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedLeadIds([]);
+                  setConfirmBulkLeadDelete(false);
+                }}
+                className="text-xs font-bold text-white/80 hover:text-white underline"
+              >
+                Clear
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1">
+                <select
+                  aria-label="Bulk lead status"
+                  value={bulkLeadStatus}
+                  onChange={(e) => setBulkLeadStatus(e.target.value as LeadContactStatus)}
+                  className="rounded-lg border border-white/25 bg-[#221E33] px-2 py-1 text-xs font-bold text-white outline-none"
+                >
+                  {LEAD_CONTACT_STATUSES.map((st) => (
+                    <option key={st.value} value={st.value}>
+                      {st.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={bulkLeadWorking}
+                  onClick={() => void applyBulkLeadPatch({ status: bulkLeadStatus })}
+                  className="rounded-lg border border-[#D7FF40] bg-[#D7FF40] px-2.5 py-1 text-xs font-extrabold text-[#14121E] hover:brightness-95 disabled:opacity-50"
+                >
+                  Status
+                </button>
+              </div>
+
+              <div className="inline-flex items-center gap-1">
+                <input
+                  type="text"
+                  list="lead-generators-datalist"
+                  value={bulkLeadOwner}
+                  onChange={(e) => setBulkLeadOwner(e.target.value)}
+                  placeholder="Rep / Owner..."
+                  aria-label="Bulk assign lead owner"
+                  className="rounded-lg border border-white/25 bg-[#221E33] px-2 py-1 text-xs font-bold text-white placeholder:text-white/50 outline-none w-28"
+                />
+                <button
+                  type="button"
+                  disabled={bulkLeadWorking || !bulkLeadOwner.trim()}
+                  onClick={() => void applyBulkLeadPatch({ generatedBy: bulkLeadOwner.trim() })}
+                  className="rounded-lg border border-white/30 bg-white/10 px-2.5 py-1 text-xs font-extrabold text-white hover:bg-white/20 disabled:opacity-50"
+                >
+                  Assign
+                </button>
+              </div>
+
+              <div className="inline-flex items-center gap-1">
+                <input
+                  type="date"
+                  value={bulkFollowUpDate}
+                  onChange={(e) => setBulkFollowUpDate(e.target.value)}
+                  aria-label="Bulk follow-up date"
+                  className="rounded-lg border border-white/25 bg-[#221E33] px-2 py-1 text-xs font-bold text-white outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={bulkLeadWorking || !bulkFollowUpDate}
+                  onClick={() => void applyBulkLeadPatch({ followUpDate: bulkFollowUpDate })}
+                  className="rounded-lg border border-white/30 bg-white/10 px-2.5 py-1 text-xs font-extrabold text-white hover:bg-white/20 disabled:opacity-50"
+                >
+                  Follow-Up
+                </button>
+              </div>
+
+              {canDelete && (
+                <button
+                  type="button"
+                  disabled={bulkLeadWorking}
+                  onClick={() => void handleBulkDeleteLeads()}
+                  className="rounded-lg border border-[#FDA4AF]/60 bg-[#BE123C] px-2.5 py-1 text-xs font-extrabold text-white hover:bg-[#9F1239] disabled:opacity-50"
+                >
+                  {confirmBulkLeadDelete ? 'Confirm Delete?' : 'Delete'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         <div className="studio-card overflow-hidden">
           <div className="overflow-x-auto max-w-full">
             <table className="w-full min-w-[1780px] border-collapse text-left">
               <thead>
                 {/* Spreadsheet Column Letter Row */}
                 <tr className="bg-[#F5F2EB] border-b border-[#14121E]/20 text-[10px] font-mono font-bold text-[#58546B] text-center select-none">
-                  <th className="w-10 min-w-[40px] max-w-[40px] py-1 border-r border-[#14121E]/20 bg-[#ECE7DC] sticky left-0 z-20">
+                  <th className="w-12 min-w-[48px] max-w-[48px] py-1 border-r border-[#14121E]/20 bg-[#ECE7DC] sticky left-0 z-20">
                     #
                   </th>
-                  <th className="py-1 border-r-2 border-[#14121E]/30 bg-[#F5F2EB] sticky left-10 z-20">
+                  <th className="py-1 border-r-2 border-[#14121E]/30 bg-[#F5F2EB] sticky left-12 z-20">
                     A
                   </th>
                   <th className="py-1 border-r border-[#14121E]/15">B</th>
@@ -2251,10 +2743,19 @@ export function LeadContactSheetView({
                 </tr>
                 {/* Column Header Titles */}
                 <tr className="border-b-2 border-[#14121E] bg-[var(--studio-soft)] text-[11px] font-extrabold uppercase tracking-wider text-[#14121E]">
-                  <th className="w-10 min-w-[40px] max-w-[40px] py-2 px-1 text-center border-r border-[#14121E]/25 bg-[#E6E0F8] sticky left-0 z-20">
-                    Row
+                  <th className="w-12 min-w-[48px] max-w-[48px] py-2 px-1 text-center border-r border-[#14121E]/25 bg-[#E6E0F8] sticky left-0 z-20">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleLeadsSelected}
+                      onChange={() => {
+                        setConfirmBulkLeadDelete(false);
+                        setSelectedLeadIds((prev) => toggleAllVisibleIds(visibleLeadIds, prev));
+                      }}
+                      aria-label="Select all visible leads"
+                      className="h-3.5 w-3.5 rounded border-[#14121E] accent-[#7C3AED] cursor-pointer"
+                    />
                   </th>
-                  <th className="py-2 px-2.5 border-r-2 border-[#14121E]/30 bg-[var(--studio-soft)] min-w-[235px] sticky left-10 z-20">
+                  <th className="py-2 px-2.5 border-r-2 border-[#14121E]/30 bg-[var(--studio-soft)] min-w-[235px] sticky left-12 z-20">
                     Business / Lead
                   </th>
                   {colVis.contact && (
@@ -2337,15 +2838,28 @@ export function LeadContactSheetView({
                   return (
                     <tr
                       key={lead.id}
-                      className="group hover:bg-[#FAF8F2] transition-colors"
+                      className={`group transition-colors ${
+                        activeSelectedLeadIds.includes(lead.id)
+                          ? 'bg-[#EDE9FE]/55'
+                          : 'hover:bg-[#FAF8F2]'
+                      }`}
                     >
-                      {/* Row # */}
-                      <td className="w-10 min-w-[40px] max-w-[40px] border-r border-[#14121E]/20 bg-[#F5F2EB] text-center font-mono text-[11px] font-bold text-[#58546B] sticky left-0 z-10">
-                        {idx + 1}
+                      {/* Row # + Select */}
+                      <td className="w-12 min-w-[48px] max-w-[48px] border-r border-[#14121E]/20 bg-[#F5F2EB] text-center font-mono text-[10px] font-bold text-[#58546B] sticky left-0 z-10 py-1">
+                        <div className="flex flex-col items-center justify-center gap-0.5">
+                          <input
+                            type="checkbox"
+                            checked={activeSelectedLeadIds.includes(lead.id)}
+                            onChange={() => toggleLeadSelection(lead.id)}
+                            aria-label={`Select lead ${lead.businessName}`}
+                            className="h-3.5 w-3.5 rounded border-[#14121E] accent-[#7C3AED] cursor-pointer"
+                          />
+                          <span>{idx + 1}</span>
+                        </div>
                       </td>
 
                       {/* A: Business Name (Frozen Column) + Smart Score Badge */}
-                      <td className="border-r-2 border-[#14121E]/30 bg-white group-hover:bg-[#FAF8F2] p-0 sticky left-10 z-10">
+                      <td className="border-r-2 border-[#14121E]/30 bg-white group-hover:bg-[#FAF8F2] p-0 sticky left-12 z-10">
                         <div className="flex items-center gap-1 pr-1.5">
                           <SheetCellInput
                             value={lead.businessName}
@@ -2746,6 +3260,7 @@ export function LeadContactSheetView({
               )}
             </span>
           </div>
+        </div>
         </div>
       ) : (
         /* Mobile-First Cards View */

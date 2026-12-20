@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   Clock,
   Download,
   LogIn,
   LogOut,
+  MapPin,
+  QrCode,
+  ShieldCheck,
   Users,
 } from 'lucide-react';
 import { ConfirmDeleteButton, useCanDelete } from './ConfirmDeleteButton';
@@ -15,6 +19,15 @@ import {
   getLocalDateString,
   summarizeAttendanceByMember,
 } from '../utils/attendanceUtils';
+import {
+  checkOfficeGeofence,
+  computeDailyOfficeQrToken,
+  DEFAULT_OFFICE_GEOFENCE,
+  loadOpsStore,
+  saveOpsStore,
+  verifyDailyOfficeQrToken,
+  type OfficeGeofenceConfig,
+} from '../utils/agencyOpsSuite';
 
 interface AttendancePanelProps {
   logs: AttendanceLog[];
@@ -25,6 +38,7 @@ interface AttendancePanelProps {
   onClockOut: (logId: string, notes: string) => void | Promise<void>;
   onDeleteLog?: (logId: string) => void | Promise<void>;
   compact?: boolean;
+  ownerId?: string;
 }
 
 export function AttendancePanel({
@@ -36,12 +50,46 @@ export function AttendancePanel({
   onClockOut,
   onDeleteLog,
   compact = false,
+  ownerId = 'desi_muchads_hq',
 }: AttendancePanelProps) {
   const canDelete = useCanDelete();
   const [noteText, setNoteText] = useState('');
   const [memberFilter, setMemberFilter] = useState('all');
   const [submitting, setSubmitting] = useState(false);
   const [nowTick, setNowTick] = useState(() => new Date());
+  const [officeCfg, setOfficeCfg] = useState<OfficeGeofenceConfig>(() =>
+    loadOpsStore<OfficeGeofenceConfig>('office_geo', ownerId, DEFAULT_OFFICE_GEOFENCE),
+  );
+  const [showQrPanel, setShowQrPanel] = useState(false);
+  const [qrInput, setQrInput] = useState('');
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
+  const [checkingGps, setCheckingGps] = useState(false);
+
+  const todayIsoForQr = getLocalDateString(nowTick);
+  const dailyToken = useMemo(
+    () => computeDailyOfficeQrToken(ownerId, todayIsoForQr, officeCfg.qrSecret),
+    [ownerId, todayIsoForQr, officeCfg.qrSecret],
+  );
+
+  useEffect(() => {
+    saveOpsStore('office_geo', ownerId, officeCfg);
+  }, [ownerId, officeCfg]);
+
+  useEffect(() => {
+    if (!showQrPanel) return;
+    let active = true;
+    QRCode.toDataURL(dailyToken, { width: 180, margin: 1, color: { dark: '#14121E', light: '#FFFFFF' } })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [showQrPanel, dailyToken]);
 
   const activeShift = useMemo(
     () => getActiveShiftForUser(logs, viewerEmail),
@@ -211,6 +259,141 @@ export function AttendancePanel({
           className="studio-input text-xs"
           maxLength={250}
         />
+
+        {/* Optional Zero-Cost GPS & Daily Rotating Office QR Controls */}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            disabled={checkingGps || submitting || Boolean(activeShift)}
+            onClick={() => {
+              if (!navigator.geolocation) {
+                setVerifyMsg('GPS not available on this browser.');
+                return;
+              }
+              setCheckingGps(true);
+              setVerifyMsg(null);
+              navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                  const res = checkOfficeGeofence(
+                    { lat: pos.coords.latitude, lng: pos.coords.longitude },
+                    officeCfg,
+                  );
+                  if (res.configured && res.distanceMeters !== null) {
+                    const tag = res.withinRadius
+                      ? `[GPS Verified · ${res.distanceMeters}m]`
+                      : `[GPS Outside · ${res.distanceMeters}m]`;
+                    setNoteText((prev) => `${tag} ${prev}`.trim().slice(0, 240));
+                    setVerifyMsg(
+                      res.withinRadius
+                        ? `Within office radius (${res.distanceMeters}m away). Ready to Time In.`
+                        : `Outside office radius (${res.distanceMeters}m > ${officeCfg.radiusMeters}m).`,
+                    );
+                  } else {
+                    const tag = `[GPS ${pos.coords.latitude.toFixed(4)},${pos.coords.longitude.toFixed(4)}]`;
+                    setNoteText((prev) => `${tag} ${prev}`.trim().slice(0, 240));
+                    setVerifyMsg('Location attached to shift note. Owners can pin HQ coordinates below.');
+                  }
+                  setCheckingGps(false);
+                },
+                () => {
+                  setVerifyMsg('Location permission denied — you can still Time In normally.');
+                  setCheckingGps(false);
+                },
+                { timeout: 8000, enableHighAccuracy: true },
+              );
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#14121E] bg-[#F5F2EB] px-3 py-1.5 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition disabled:opacity-50"
+          >
+            <MapPin className="w-3.5 h-3.5" />
+            {checkingGps ? 'Checking GPS...' : 'GPS Check-In'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowQrPanel((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#14121E] bg-[#F5F2EB] px-3 py-1.5 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            {showQrPanel ? 'Hide Office QR' : 'Office QR Verify'}
+          </button>
+
+          {verifyMsg && (
+            <span className="text-[11px] font-bold text-[#0F766E] inline-flex items-center gap-1">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              {verifyMsg}
+            </span>
+          )}
+        </div>
+
+        {showQrPanel && (
+          <div className="rounded-xl border-2 border-[#14121E] bg-[#FFFBF4] p-3.5 grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-4 items-center">
+            {isOwnerView && qrDataUrl && (
+              <div className="rounded-xl border-2 border-[#14121E] bg-white p-2 text-center">
+                <img src={qrDataUrl} alt="Daily Office Check-In QR" className="w-28 h-28 mx-auto" />
+                <div className="mt-1 font-mono text-[10px] font-black text-[#14121E]">
+                  {dailyToken}
+                </div>
+              </div>
+            )}
+            <div className="space-y-2 text-xs">
+              <div className="font-extrabold text-[#14121E]">
+                {isOwnerView
+                  ? `Daily Rotating Office QR (${todayIsoForQr})`
+                  : 'Enter or scan today’s office QR code'}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={qrInput}
+                  onChange={(e) => setQrInput(e.target.value)}
+                  placeholder="DM-QR-YYYYMMDD-XXXXXX"
+                  className="studio-input text-xs font-mono flex-1 min-w-[180px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ok = verifyDailyOfficeQrToken(
+                      qrInput,
+                      ownerId,
+                      todayIsoForQr,
+                      officeCfg.qrSecret,
+                    );
+                    if (ok) {
+                      setNoteText((prev) => `[Office QR · ${todayIsoForQr}] ${prev}`.trim().slice(0, 240));
+                      setVerifyMsg('Daily Office QR verified! Tap Time In Now.');
+                    } else {
+                      setVerifyMsg('QR token did not match today’s studio code.');
+                    }
+                  }}
+                  className="rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1.5 text-xs font-extrabold text-[#14121E]"
+                >
+                  Verify Code
+                </button>
+              </div>
+              {isOwnerView && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!navigator.geolocation) return;
+                      navigator.geolocation.getCurrentPosition((pos) => {
+                        setOfficeCfg((prev) => ({
+                          ...prev,
+                          lat: pos.coords.latitude,
+                          lng: pos.coords.longitude,
+                        }));
+                        setVerifyMsg(`HQ pinned at ${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)} (${officeCfg.radiusMeters}m radius).`);
+                      });
+                    }}
+                    className="text-[11px] font-extrabold text-[#6D28D9] underline"
+                  >
+                    Pin Current Location as Office HQ ({officeCfg.radiusMeters}m)
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Owner Team Summary Cards */}

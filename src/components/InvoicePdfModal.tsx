@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { MessageCircle, Printer, QrCode, Receipt } from 'lucide-react';
+import { CheckCircle2, MessageCircle, Printer, QrCode, Receipt } from 'lucide-react';
 import type { Client, CurrencyCode, Invoice } from '../types/erp';
 import { formatCurrencyExact } from '../utils/erpCalculations';
 import {
@@ -28,6 +28,7 @@ interface InvoicePdfModalProps {
   currency: CurrencyCode;
   onClose: () => void;
   onRecordPaymentClick?: (invoice: Invoice) => void;
+  onMarkPaidAndReceipt?: (invoice: Invoice) => Promise<void> | void;
 }
 
 export function InvoicePdfModal({
@@ -38,8 +39,11 @@ export function InvoicePdfModal({
   currency,
   onClose,
   onRecordPaymentClick,
+  onMarkPaidAndReceipt,
 }: InvoicePdfModalProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [docMode, setDocMode] = useState<'invoice' | 'receipt'>('invoice');
+  const [markingPaid, setMarkingPaid] = useState(false);
 
   const balance = invoice ? computeInvoiceBalance(invoice) : null;
   const gst = invoice ? computeGstBreakdown(invoice) : null;
@@ -85,46 +89,95 @@ export function InvoicePdfModal({
     <Modal
       open={Boolean(invoice)}
       onClose={onClose}
-      title={`Tax Invoice — ${invoice.invoiceNumber}`}
+      title={`${docMode === 'receipt' ? 'Payment Receipt' : 'Tax Invoice'} — ${invoice.invoiceNumber}`}
       maxWidthClass="max-w-3xl"
     >
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-end gap-2 no-print">
-          {onRecordPaymentClick && invoice.status !== 'paid' && invoice.status !== 'void' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 no-print">
+          <div className="inline-flex rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-0.5">
             <button
               type="button"
-              onClick={() => onRecordPaymentClick(invoice)}
-              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#0D9488] px-3 py-1.5 text-xs font-extrabold text-white"
+              onClick={() => setDocMode('invoice')}
+              className={`rounded-lg px-3 py-1 text-xs font-extrabold transition ${
+                docMode === 'invoice'
+                  ? 'bg-[#D7FF40] text-[#14121E]'
+                  : 'text-[#5B586B] hover:text-[#14121E]'
+              }`}
             >
-              <Receipt className="w-3.5 h-3.5" />
-              Record Payment
+              Tax Invoice
             </button>
-          )}
-          <a
-            href={waUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#25D366] px-3 py-1.5 text-xs font-extrabold text-[#14121E]"
-          >
-            <MessageCircle className="w-3.5 h-3.5" />
-            WhatsApp Reminder
-          </a>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="studio-btn-primary px-3.5 py-1.5 text-xs"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Print / Save GST PDF
-          </button>
+            <button
+              type="button"
+              onClick={() => setDocMode('receipt')}
+              className={`rounded-lg px-3 py-1 text-xs font-extrabold transition ${
+                docMode === 'receipt'
+                  ? 'bg-[#CCFBF1] text-[#0F766E]'
+                  : 'text-[#5B586B] hover:text-[#14121E]'
+              }`}
+            >
+              Payment Receipt
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {onMarkPaidAndReceipt && !balance.isFullySettled && invoice.status !== 'void' && (
+              <button
+                type="button"
+                disabled={markingPaid}
+                onClick={async () => {
+                  setMarkingPaid(true);
+                  try {
+                    await onMarkPaidAndReceipt(invoice);
+                    setDocMode('receipt');
+                  } finally {
+                    setMarkingPaid(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1.5 text-xs font-extrabold text-[#14121E] shadow-[2px_2px_0_#14121E] disabled:opacity-60"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {markingPaid ? 'Updating...' : 'Mark Paid & Receipt'}
+              </button>
+            )}
+            {onRecordPaymentClick && invoice.status !== 'paid' && invoice.status !== 'void' && (
+              <button
+                type="button"
+                onClick={() => onRecordPaymentClick(invoice)}
+                className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#0D9488] px-3 py-1.5 text-xs font-extrabold text-white"
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                Record Payment
+              </button>
+            )}
+            <a
+              href={waUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#25D366] px-3 py-1.5 text-xs font-extrabold text-[#14121E]"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              WhatsApp Reminder
+            </a>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="studio-btn-primary px-3.5 py-1.5 text-xs"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              {docMode === 'receipt' ? 'Print Receipt PDF' : 'Print / Save GST PDF'}
+            </button>
+          </div>
         </div>
 
-        {/* Printable Tax Invoice Sheet */}
+        {/* Printable Tax Invoice / Payment Receipt Sheet */}
         <div className="rounded-2xl border-2 border-[#14121E] bg-white p-6 space-y-5 text-[#14121E]">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-[#14121E] pb-4">
             <div>
-              <div className="text-[10px] font-black uppercase tracking-widest text-[#6D3BFF]">
-                TAX INVOICE
+              <div
+                className={`text-[10px] font-black uppercase tracking-widest ${
+                  docMode === 'receipt' ? 'text-[#0F766E]' : 'text-[#6D3BFF]'
+                }`}
+              >
+                {docMode === 'receipt' ? 'OFFICIAL PAYMENT RECEIPT' : 'TAX INVOICE'}
               </div>
               <h2 className="font-display text-2xl font-black text-[#14121E]">{agencyName}</h2>
               {billingMeta.agencyAddress && (

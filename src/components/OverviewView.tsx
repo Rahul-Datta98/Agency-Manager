@@ -11,9 +11,12 @@ import {
 import {
   Activity,
   ArrowRight,
+  ArrowUpRight,
   CheckCircle2,
+  Copy,
   Filter,
   Flame,
+  MessageCircle,
   PhoneCall,
   Radio,
   Table2,
@@ -48,6 +51,14 @@ import {
   formatCurrency,
   formatCurrencyCompact,
 } from '../utils/erpCalculations';
+import {
+  computeReceivablesAgingBuckets,
+  loadPersistedFilters,
+  resolveOverviewKpiAction,
+  savePersistedFilters,
+  type OverviewKpiId,
+} from '../utils/studioDrilldown';
+import { buildEscalatingPaymentReminder } from '../utils/smartAutomationSuite';
 import {
   filterActivityLogsByScope,
   formatRelativeActivityTime,
@@ -148,8 +159,31 @@ export function OverviewView({
   onEnableOwnerAppPush,
   onSendOwnerTestPush,
 }: OverviewViewProps) {
-  const [clientScope, setClientScope] = useState<string>('all');
-  const [activityScope, setActivityScope] = useState<ActivityScopeFilter>('all');
+  const initialFilters = useMemo(
+    () =>
+      loadPersistedFilters('overview', {
+        clientScope: 'all',
+        invoiceClientFilter: 'all',
+        activityScope: 'all',
+      }),
+    [],
+  );
+  const [clientScope, setClientScope] = useState<string>(initialFilters.clientScope);
+  const [invoiceClientFilter, setInvoiceClientFilter] = useState<string>(
+    initialFilters.invoiceClientFilter,
+  );
+  const [activityScope, setActivityScope] = useState<ActivityScopeFilter>(
+    initialFilters.activityScope as ActivityScopeFilter,
+  );
+  const [copiedReminderId, setCopiedReminderId] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    savePersistedFilters('overview', {
+      clientScope,
+      invoiceClientFilter,
+      activityScope,
+    });
+  }, [clientScope, invoiceClientFilter, activityScope]);
   const hideMargins = activeRole === 'creative_media';
   const showImportantNotes = canViewImportantNotes ?? activeRole !== 'client_viewer';
   const allowManageNotes = canManageImportantNotes ?? isOwnerView;
@@ -246,13 +280,41 @@ export function OverviewView({
     [scopedTasks],
   );
 
+  const invoiceClientOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of scopedClients) {
+      map.set(c.id, c.name);
+    }
+    for (const inv of scopedInvoices) {
+      if ((inv.status === 'overdue' || inv.status === 'sent') && !map.has(inv.clientId)) {
+        map.set(inv.clientId || inv.clientName, inv.clientName);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [scopedClients, scopedInvoices]);
+
+  const effectiveInvoiceClientFilter =
+    invoiceClientFilter === 'all' ||
+    invoiceClientOptions.some((o) => o.id === invoiceClientFilter)
+      ? invoiceClientFilter
+      : 'all';
+
   const unpaidInvoices = useMemo(
     () =>
       scopedInvoices
-        .filter((inv) => inv.status === 'overdue' || inv.status === 'sent')
+        .filter((inv) => {
+          if (inv.status !== 'overdue' && inv.status !== 'sent') return false;
+          if (effectiveInvoiceClientFilter === 'all') return true;
+          return (
+            inv.clientId === effectiveInvoiceClientFilter ||
+            inv.clientName === effectiveInvoiceClientFilter
+          );
+        })
         .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
         .slice(0, 5),
-    [scopedInvoices],
+    [scopedInvoices, effectiveInvoiceClientFilter],
   );
 
   const funnelStats = useMemo(() => {
@@ -267,8 +329,40 @@ export function OverviewView({
     };
   }, [leadContacts, scopedDeals, summary.activeClientCount]);
 
-  const kpis = [
+  const todayIso = useMemo(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }, []);
+
+  const agingSummary = useMemo(
+    () => computeReceivablesAgingBuckets(scopedInvoices, todayIso),
+    [scopedInvoices, todayIso],
+  );
+
+  const handleKpiDrilldown = (id: OverviewKpiId) => {
+    if (id === 'margin' && hideMargins) return;
+    const target = resolveOverviewKpiAction(id);
+    if (target.nav === 'crm' && target.crmSubTab && onOpenCrmTab) {
+      onOpenCrmTab(target.crmSubTab);
+      return;
+    }
+    onNavigate(target.nav);
+  };
+
+  const kpis: {
+    id: OverviewKpiId;
+    label: string;
+    value: string;
+    detail: string;
+    accentText: string;
+    tag: string;
+    disabled?: boolean;
+  }[] = [
     {
+      id: 'mrr',
       label: 'Monthly Retainer MRR',
       value: formatCurrency(summary.activeRetainerMRR, currency),
       detail: `${summary.activeClientCount} active & onboarding accounts`,
@@ -276,6 +370,7 @@ export function OverviewView({
       tag: 'Recurring',
     },
     {
+      id: 'pipeline',
       label: 'Weighted Sales Pipeline',
       value: formatCurrency(summary.weightedPipelineValue, currency),
       detail: `${formatCurrency(summary.totalPipelineValue, currency)} total open value`,
@@ -283,6 +378,7 @@ export function OverviewView({
       tag: 'Forecast',
     },
     {
+      id: 'roas',
       label: 'Blended Media ROAS',
       value: `${summary.blendedROAS.toFixed(2)}x`,
       detail: `${formatCurrency(summary.totalMediaSpend, currency)} spent of ${formatCurrency(summary.totalMediaBudget, currency)}`,
@@ -290,6 +386,7 @@ export function OverviewView({
       tag: 'Performance',
     },
     {
+      id: 'receivables',
       label: 'Outstanding Receivables',
       value: formatCurrency(summary.outstandingReceivables, currency),
       detail: `${formatCurrency(summary.collectedAgencyRevenue, currency)} collected fees`,
@@ -297,6 +394,7 @@ export function OverviewView({
       tag: 'Cashflow',
     },
     {
+      id: 'margin',
       label: 'Agency Gross Margin',
       value: hideMargins ? 'Restricted' : `${summary.agencyGrossMarginPct.toFixed(1)}%`,
       detail: hideMargins
@@ -304,8 +402,10 @@ export function OverviewView({
         : `Delivery cost ${formatCurrency(summary.totalLaborCost + summary.totalAgencyExpenses, currency)}`,
       accentText: 'text-[#14121E]',
       tag: 'Profitability',
+      disabled: hideMargins,
     },
     {
+      id: 'utilization',
       label: 'Team Billable Utilization',
       value: `${summary.avgTeamUtilizationPct.toFixed(1)}%`,
       detail: `${teamMembers.length} staff & contractors tracked`,
@@ -400,29 +500,101 @@ export function OverviewView({
         </button>
       )}
 
-      {/* KPI Strip */}
-      <section aria-label="Agency key performance indicators">
+      {/* KPI Strip with 1-Click Drill-Downs */}
+      <section aria-label="Agency key performance indicators" className="space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {kpis.map((kpi) => (
-            <div
-              key={kpi.label}
-              className="studio-card-sm p-5 flex flex-col justify-between"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-[#58546B]">
-                  {kpi.label}
+          {kpis.map((kpi) => {
+            const target = resolveOverviewKpiAction(kpi.id);
+            return (
+              <button
+                key={`${clientScope}-${kpi.label}`}
+                type="button"
+                disabled={kpi.disabled}
+                onClick={() => handleKpiDrilldown(kpi.id)}
+                className={`group studio-card-sm studio-kpi-card p-5 flex flex-col justify-between text-left w-full ${
+                  kpi.disabled ? 'cursor-default opacity-90' : 'cursor-pointer'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 w-full">
+                  <span className="text-xs font-bold uppercase tracking-wider text-[#58546B]">
+                    {kpi.label}
+                  </span>
+                  <span className={`inline-flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-wider ${kpi.accentText}`}>
+                    {kpi.tag}
+                    {!kpi.disabled && (
+                      <ArrowUpRight className="h-3.5 w-3.5 opacity-0 -translate-x-0.5 group-hover:opacity-100 group-hover:translate-x-0 transition-all" />
+                    )}
+                  </span>
+                </div>
+                <span className="font-mono text-2xl sm:text-3xl font-bold text-[#14121E] tabular-nums mt-2.5 tracking-tight">
+                  {kpi.value}
                 </span>
-                <span className={`text-[11px] font-extrabold uppercase tracking-wider ${kpi.accentText}`}>
-                  {kpi.tag}
-                </span>
-              </div>
-              <span className="font-mono text-2xl sm:text-3xl font-bold text-[#14121E] tabular-nums mt-2.5 tracking-tight">
-                {kpi.value}
-              </span>
-              <span className="text-xs font-medium text-[#58546B] mt-1.5">{kpi.detail}</span>
-            </div>
-          ))}
+                <div className="flex items-center justify-between gap-2 w-full mt-1.5">
+                  <span className="text-xs font-medium text-[#58546B] truncate">{kpi.detail}</span>
+                  {!kpi.disabled && (
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--studio-accent)] opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                      {target.actionLabel}
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
         </div>
+
+        {/* Owner Receivables Aging & Cashflow Risk Strip */}
+        {!hideMargins && (agingSummary.totalUnpaid > 0 || scopedInvoices.length > 0) && (
+          <div
+            aria-label="Receivables aging summary"
+            className="studio-card-sm p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+          >
+            <div className="min-w-0">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#58546B]">
+                Receivables Aging · Cashflow Risk
+              </div>
+              <div className="text-xs font-medium text-[#14121E] mt-0.5">
+                {agingSummary.overdueCount > 0 ? (
+                  <>
+                    <span className="font-mono font-extrabold text-[#9F1239]">
+                      {formatCurrency(agingSummary.overdueAmount, currency)}
+                    </span>{' '}
+                    overdue across {agingSummary.overdueCount} invoice
+                    {agingSummary.overdueCount === 1 ? '' : 's'} · Click any bucket to collect
+                  </>
+                ) : (
+                  'All unpaid invoices are currently within due date.'
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
+              {agingSummary.buckets.map((bucket) => {
+                const toneClasses =
+                  bucket.tone === 'rose'
+                    ? 'bg-[#FFE4E6] text-[#9F1239] border-[#14121E]'
+                    : bucket.tone === 'orange'
+                      ? 'bg-[#FFEDD5] text-[#9A3412] border-[#14121E]'
+                      : bucket.tone === 'amber'
+                        ? 'bg-[#FEF3C7] text-[#92400E] border-[#14121E]'
+                        : 'bg-[#ECFDF5] text-[#065F46] border-[#14121E]/25';
+                return (
+                  <button
+                    key={bucket.id}
+                    type="button"
+                    onClick={() => onNavigate('finance')}
+                    className={`rounded-lg border px-2.5 py-1.5 text-left transition hover:-translate-y-0.5 min-w-[106px] ${toneClasses}`}
+                  >
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider opacity-85">
+                      {bucket.label} ({bucket.count})
+                    </div>
+                    <div className="font-mono text-xs font-extrabold tabular-nums mt-0.5">
+                      {formatCurrencyCompact(bucket.amount, currency)}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Lead-to-Retainer Funnel Snapshot */}
@@ -699,8 +871,26 @@ export function OverviewView({
                       fontWeight: 600,
                     }}
                   />
-                  <Bar dataKey="Retainer" fill="#7C3AED" stroke="var(--studio-chart-stroke)" strokeWidth={1.5} radius={[6, 6, 0, 0]} maxBarSize={34} />
-                  <Bar dataKey="Cost" fill="#FF5C35" stroke="var(--studio-chart-stroke)" strokeWidth={1.5} radius={[6, 6, 0, 0]} maxBarSize={34} />
+                  <Bar
+                    dataKey="Retainer"
+                    fill="#7C3AED"
+                    stroke="var(--studio-chart-stroke)"
+                    strokeWidth={1.5}
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={34}
+                    cursor="pointer"
+                    onClick={() => onNavigate('finance')}
+                  />
+                  <Bar
+                    dataKey="Cost"
+                    fill="#FF5C35"
+                    stroke="var(--studio-chart-stroke)"
+                    strokeWidth={1.5}
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={34}
+                    cursor="pointer"
+                    onClick={() => onNavigate('finance')}
+                  />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -789,8 +979,26 @@ export function OverviewView({
                       fontWeight: 600,
                     }}
                   />
-                  <Bar dataKey="spend" name="Media Spend" fill="var(--studio-ink)" radius={[6, 6, 0, 0]} maxBarSize={28} />
-                  <Bar dataKey="revenue" name="Attributed Revenue" fill="#0D9488" stroke="var(--studio-chart-stroke)" strokeWidth={1.5} radius={[6, 6, 0, 0]} maxBarSize={28} />
+                  <Bar
+                    dataKey="spend"
+                    name="Media Spend"
+                    fill="var(--studio-ink)"
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={28}
+                    cursor="pointer"
+                    onClick={() => onNavigate('campaigns')}
+                  />
+                  <Bar
+                    dataKey="revenue"
+                    name="Attributed Revenue"
+                    fill="#0D9488"
+                    stroke="var(--studio-chart-stroke)"
+                    strokeWidth={1.5}
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={28}
+                    cursor="pointer"
+                    onClick={() => onNavigate('campaigns')}
+                  />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -824,7 +1032,12 @@ export function OverviewView({
                 .map((row) => {
                   const isHigh = row.retainerBurnPct >= 85;
                   return (
-                    <div key={row.clientId} className="py-3 first:pt-0 last:pb-0">
+                    <button
+                      key={row.clientId}
+                      type="button"
+                      onClick={() => (onOpenCrmTab ? onOpenCrmTab('clients') : onNavigate('crm'))}
+                      className="w-full text-left py-3 first:pt-0 last:pb-0 hover:bg-[var(--studio-soft)]/50 -mx-2 px-2 rounded-lg transition"
+                    >
                       <div className="flex items-center justify-between gap-2 text-sm">
                         <span className="font-bold text-[#14121E] truncate">{row.clientName}</span>
                         <span
@@ -857,7 +1070,7 @@ export function OverviewView({
                           {formatCurrency(row.retainerRevenue, currency)}/mo
                         </span>
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
             </div>
@@ -912,24 +1125,48 @@ export function OverviewView({
 
         {/* Open & Overdue Invoices */}
         <div className="studio-card p-6">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <h2 className="font-display text-base font-extrabold text-[#14121E]">
               Receivables Queue
             </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('finance')}
-              className="text-xs font-bold text-[var(--studio-accent)] hover:underline whitespace-nowrap"
-            >
-              Billing Ledger
-            </button>
+            <div className="flex items-center gap-2">
+              {invoiceClientOptions.length > 0 && (
+                <select
+                  aria-label="Filter invoices by client"
+                  value={effectiveInvoiceClientFilter}
+                  onChange={(e) => setInvoiceClientFilter(e.target.value)}
+                  className="studio-input w-auto max-w-[160px] !py-1 !px-2 text-[11px] font-bold"
+                >
+                  <option value="all">All Clients</option>
+                  {invoiceClientOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate('finance')}
+                className="text-xs font-bold text-[var(--studio-accent)] hover:underline whitespace-nowrap"
+              >
+                Billing Ledger
+              </button>
+            </div>
           </div>
           {unpaidInvoices.length === 0 ? (
-            <p className="text-sm text-[#58546B] py-6">No outstanding client invoices.</p>
+            <p className="text-sm text-[#58546B] py-6">
+              {effectiveInvoiceClientFilter === 'all'
+                ? 'No outstanding client invoices.'
+                : 'No outstanding invoices for this client.'}
+            </p>
           ) : (
             <div className="divide-y-2 divide-[#14121E]/10">
               {unpaidInvoices.map((inv) => (
-                <div key={inv.id} className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+                <div
+                  key={inv.id}
+                  className="studio-invoice-row py-3 px-2 -mx-2 rounded-lg first:pt-2 last:pb-2 flex items-center justify-between gap-3"
+                >
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-[#14121E] truncate">{inv.clientName}</p>
                     <p className="text-xs text-[#58546B] mt-0.5 font-mono tabular-nums whitespace-nowrap">
@@ -944,12 +1181,49 @@ export function OverviewView({
                       <span
                         className={`rounded border border-[#14121E] px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
                           inv.status === 'overdue'
-                            ? 'bg-rose-500 text-white'
+                            ? 'bg-rose-500 text-white studio-overdue-pulse'
                             : 'bg-amber-300 text-[#14121E]'
                         }`}
                       >
                         {inv.status === 'overdue' ? 'Overdue' : 'Sent'}
                       </span>
+                      {(() => {
+                        const cli = clients.find((c) => c.id === inv.clientId);
+                        const plan = buildEscalatingPaymentReminder(
+                          inv,
+                          cli,
+                          'Desi Muchads',
+                          todayIso,
+                        );
+                        if (!plan) return null;
+                        return plan.whatsappUrl ? (
+                          <a
+                            href={plan.whatsappUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={`Send ${plan.tone} WhatsApp reminder (${plan.stageLabel})`}
+                            aria-label={`WhatsApp reminder for ${inv.invoiceNumber}`}
+                            className="inline-flex items-center gap-1 rounded border border-[#14121E] bg-[#15803D] px-2 py-0.5 text-[10px] font-extrabold text-white hover:bg-[#166534] transition"
+                          >
+                            <MessageCircle className="w-3 h-3" />
+                            Nudge
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            title={`Copy ${plan.tone} reminder (${plan.stageLabel})`}
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(plan.message);
+                              setCopiedReminderId(inv.id);
+                              window.setTimeout(() => setCopiedReminderId((cur) => (cur === inv.id ? null : cur)), 2000);
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-[#14121E]/50 bg-white px-2 py-0.5 text-[10px] font-extrabold text-[#14121E] hover:bg-[#F5F2EB] transition"
+                          >
+                            <Copy className="w-3 h-3" />
+                            {copiedReminderId === inv.id ? 'Copied' : 'Nudge'}
+                          </button>
+                        );
+                      })()}
                       {onQuickMarkInvoicePaid && (
                         <button
                           type="button"

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Ban,
   CalendarClock,
+  Camera,
   CheckCircle2,
   Clock,
   Copy,
@@ -23,6 +24,7 @@ import {
   Send,
   Sparkles,
   TrendingUp,
+  Upload,
   Zap,
 } from 'lucide-react';
 import {
@@ -94,12 +96,19 @@ import {
   serializeInvoicePaymentLog,
 } from '../utils/invoiceUtils';
 import {
+  loadPersistedFilters,
+  savePersistedFilters,
+} from '../utils/studioDrilldown';
+import {
   buildEscalatingPaymentReminder,
   detectExpenseAnomalies,
 } from '../utils/smartAutomationSuite';
 import { InvoicePdfModal, type AgencyBillingMeta } from './InvoicePdfModal';
 import { Modal } from './Modal';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
+import { ExpenseClaimModal } from './ExpenseClaimModal';
+import { SmartCsvImporterModal } from './SmartCsvImporterModal';
+import { getUpcomingRenewals } from '../utils/agencyOpsSuite';
 
 interface FinanceViewProps {
   ownerId: string;
@@ -139,7 +148,7 @@ const INVOICE_BADGE: Record<InvoiceStatus, string> = {
   draft: 'bg-[#F5F2EB] text-[#5B586B] border-[#14121E]',
   sent: 'bg-[#E0E7FF] text-[#3730A3] border-[#14121E]',
   paid: 'bg-[#CCFBF1] text-[#0F766E] border-[#14121E]',
-  overdue: 'bg-[#FFE4E6] text-[#9F1239] border-[#14121E]',
+  overdue: 'bg-[#FFE4E6] text-[#9F1239] border-[#14121E] studio-overdue-pulse',
   void: 'bg-[#E5E7EB] text-[#6B7280] border-[#14121E] line-through',
 };
 
@@ -184,11 +193,29 @@ export function FinanceView({
   actorName = 'Agency Owner',
   onNotify,
 }: FinanceViewProps) {
+  const initialFinanceFilters = useMemo(
+    () =>
+      loadPersistedFilters('finance', {
+        tab: 'invoices',
+        invSearch: '',
+        invClientFilter: 'all',
+        recCategoryFilter: 'all',
+      }),
+    [],
+  );
   const [tab, setTab] = useState<
     'invoices' | 'subscriptions' | 'expenses' | 'recurring' | 'profitability' | 'forecast'
-  >('invoices');
-  const [invSearch, setInvSearch] = useState('');
-  const [invClientFilter, setInvClientFilter] = useState('all');
+  >(
+    initialFinanceFilters.tab as
+      | 'invoices'
+      | 'subscriptions'
+      | 'expenses'
+      | 'recurring'
+      | 'profitability'
+      | 'forecast',
+  );
+  const [invSearch, setInvSearch] = useState(initialFinanceFilters.invSearch);
+  const [invClientFilter, setInvClientFilter] = useState(initialFinanceFilters.invClientFilter);
 
   const [invModalOpen, setInvModalOpen] = useState(false);
   const [timeInvModalOpen, setTimeInvModalOpen] = useState(false);
@@ -197,10 +224,23 @@ export function FinanceView({
   const [recModalOpen, setRecModalOpen] = useState(false);
   const [editingRec, setEditingRec] = useState<RecurringExpense | null>(null);
   const [recError, setRecError] = useState<string | null>(null);
-  const [recCategoryFilter, setRecCategoryFilter] = useState<'all' | ExpenseCategory>('all');
+  const [recCategoryFilter, setRecCategoryFilter] = useState<'all' | ExpenseCategory>(
+    initialFinanceFilters.recCategoryFilter as 'all' | ExpenseCategory,
+  );
+
+  React.useEffect(() => {
+    savePersistedFilters('finance', {
+      tab,
+      invSearch,
+      invClientFilter,
+      recCategoryFilter,
+    });
+  }, [tab, invSearch, invClientFilter, recCategoryFilter]);
   const [postingAllDue, setPostingAllDue] = useState(false);
   const [billingAllRetainers, setBillingAllRetainers] = useState(false);
   const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null);
+  const [snapModalOpen, setSnapModalOpen] = useState(false);
+  const [csvImportOpen, setCsvImportOpen] = useState(false);
   const [paymentModalInvoice, setPaymentModalInvoice] = useState<Invoice | null>(null);
   const [payAmount, setPayAmount] = useState('');
   const [payDate, setPayDate] = useState(() => getTodayIsoLocal());
@@ -898,6 +938,22 @@ export function FinanceView({
             <>
               <button
                 type="button"
+                onClick={() => setCsvImportOpen(true)}
+                className="studio-btn-outline px-3 py-2 text-xs"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Smart CSV / Backup
+              </button>
+              <button
+                type="button"
+                onClick={() => setSnapModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3.5 py-2 text-xs font-extrabold text-[#14121E] shadow-[2px_2px_0_#14121E]"
+              >
+                <Camera className="w-4 h-4" />
+                Snap Receipt
+              </button>
+              <button
+                type="button"
                 onClick={handleExportExpensesCsv}
                 className="studio-btn-outline px-3 py-2 text-xs"
               >
@@ -1139,7 +1195,7 @@ export function FinanceView({
                     const isTerminal = inv.status === 'paid' || inv.status === 'void';
                     const bal = computeInvoiceBalance(inv);
                     return (
-                      <tr key={inv.id} className="hover:bg-[#FFFBF4] transition">
+                      <tr key={inv.id} className="studio-invoice-row">
                         <td className="py-3.5 px-4 font-mono text-xs font-bold text-[#14121E] whitespace-nowrap">
                           {inv.invoiceNumber}
                         </td>
@@ -1620,6 +1676,39 @@ export function FinanceView({
       {/* RECURRING EXPENSES SCHEDULER TAB */}
       {tab === 'recurring' && (
         <div className="space-y-4">
+          {(() => {
+            const upcomingAlerts = getUpcomingRenewals(recurringExpenses, todayIso, 14);
+            if (upcomingAlerts.length === 0) return null;
+            return (
+              <div className="rounded-2xl border-2 border-[#14121E] bg-[#FEF3C7] p-3.5 space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-[#92400E]">
+                  <AlertTriangle className="w-4 h-4" />
+                  Renewal Radar — {upcomingAlerts.length} Due Within 14 Days
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {upcomingAlerts.map((a) => (
+                    <span
+                      key={a.id}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border border-[#14121E] px-2.5 py-1 text-[11px] font-bold ${
+                        a.urgency === 'overdue'
+                          ? 'bg-[#FFE4E6] text-[#9F1239]'
+                          : a.urgency === 'due_soon'
+                            ? 'bg-[#FFEDD5] text-[#9A3412]'
+                            : 'bg-white text-[#14121E]'
+                      }`}
+                    >
+                      {a.vendor} · {formatCurrencyExact(a.amount, currency)} ·{' '}
+                      {a.daysUntilDue < 0
+                        ? `${Math.abs(a.daysUntilDue)}d overdue`
+                        : a.daysUntilDue === 0
+                          ? 'Due today'
+                          : `in ${a.daysUntilDue}d`}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
           {/* KPI Summary Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
             <div className="studio-card-sm p-4">
@@ -2792,6 +2881,51 @@ export function FinanceView({
         currency={currency}
         onClose={() => setPreviewInvoice(null)}
         onRecordPaymentClick={(inv) => openRecordPayment(inv)}
+        onMarkPaidAndReceipt={async (inv) => {
+          const bal = computeInvoiceBalance(inv);
+          const settleAmt = bal.balanceDue > 0 ? bal.balanceDue : inv.totalAmount;
+          const entry = serializeInvoicePaymentLog({
+            date: todayIso,
+            amount: settleAmt,
+            method: 'UPI',
+            reference: 'Marked Paid',
+            recordedBy: actorName,
+          });
+          const nextLogs = [...(inv.paymentLogs ?? []), entry].slice(-20);
+          await onUpdateInvoice(inv.id, { status: 'paid', paymentLogs: nextLogs });
+          setPreviewInvoice({ ...inv, status: 'paid', paymentLogs: nextLogs });
+          onNotify?.(`Marked ${inv.invoiceNumber} Paid & generated receipt.`);
+        }}
+      />
+
+      <ExpenseClaimModal
+        open={snapModalOpen}
+        onClose={() => setSnapModalOpen(false)}
+        ownerId={ownerId}
+        currency={currency}
+        clients={clients}
+        actorName={actorName}
+        onSubmitExpense={async (exp, savedLocal) => {
+          await onCreateExpense(exp);
+          onNotify?.(
+            savedLocal
+              ? `Expense claim submitted with compressed receipt photo!`
+              : `Expense claim submitted for Owner approval.`,
+          );
+        }}
+      />
+
+      <SmartCsvImporterModal
+        open={csvImportOpen}
+        onClose={() => setCsvImportOpen(false)}
+        ownerId={ownerId}
+        clients={clients}
+        onImportExpenses={async (list) => {
+          for (const exp of list) {
+            await onCreateExpense(exp);
+          }
+          onNotify?.(`Imported ${list.length} expense(s) from CSV.`);
+        }}
       />
 
       {/* Partial Payment / Receipt Logger Modal */}

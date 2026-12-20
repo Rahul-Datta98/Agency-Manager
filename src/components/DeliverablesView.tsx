@@ -4,6 +4,8 @@ import {
   Calendar,
   CalendarPlus,
   CheckSquare,
+  Clapperboard,
+  Clock,
   ExternalLink,
   Film,
   GanttChart,
@@ -46,9 +48,18 @@ import {
   getDefaultChecklistForDeliverable,
   rankTeammatesByLoad,
 } from '../utils/smartAutomationSuite';
+import {
+  loadPersistedFilters,
+  pruneSelectedIds,
+  savePersistedFilters,
+  toggleAllVisibleIds,
+} from '../utils/studioDrilldown';
 import { Modal } from './Modal';
 import { VoiceCallNoteInput } from './VoiceCallNoteInput';
 import type { ChatterRecordContext } from './OdooChatterDrawer';
+import { TaskTimelineView } from './TaskTimelineView';
+import { ProofingNotesPanel } from './ProofingNotesPanel';
+import { ShootCallSheetsPanel } from './ShootCallSheetsPanel';
 
 interface DeliverablesViewProps {
   ownerId: string;
@@ -100,12 +111,33 @@ export function DeliverablesView({
   onDeleteTask,
   onOpenChatter,
 }: DeliverablesViewProps) {
-  const [viewMode, setViewMode] = useState<'board' | 'reels' | 'calendar' | 'gantt'>('board');
+  const [viewMode, setViewMode] = useState<
+    'board' | 'reels' | 'calendar' | 'gantt' | 'deps' | 'proofing' | 'callsheets'
+  >('board');
+  const initialTaskFilters = useMemo(
+    () =>
+      loadPersistedFilters('deliverables', {
+        clientFilter: 'all',
+        priorityFilter: 'all',
+        assigneeFilter: 'all',
+        search: '',
+      }),
+    [],
+  );
   const [showWorkload, setShowWorkload] = useState(false);
-  const [clientFilter, setClientFilter] = useState<string>('all');
-  const [priorityFilter, setPriorityFilter] = useState<string>('all');
-  const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
-  const [search, setSearch] = useState('');
+  const [clientFilter, setClientFilter] = useState<string>(initialTaskFilters.clientFilter);
+  const [priorityFilter, setPriorityFilter] = useState<string>(initialTaskFilters.priorityFilter);
+  const [assigneeFilter, setAssigneeFilter] = useState<string>(initialTaskFilters.assigneeFilter);
+  const [search, setSearch] = useState(initialTaskFilters.search);
+
+  React.useEffect(() => {
+    savePersistedFilters('deliverables', {
+      clientFilter,
+      priorityFilter,
+      assigneeFilter,
+      search,
+    });
+  }, [clientFilter, priorityFilter, assigneeFilter, search]);
   const [dragTaskId, setDragTaskId] = useState<string | null>(null);
   const [dragOverStatus, setDragOverStatus] = useState<TaskStatus | null>(null);
   const todayIso = useMemo(() => formatIsoDateLocal(new Date()), []);
@@ -114,6 +146,12 @@ export function DeliverablesView({
   const [editingTask, setEditingTask] = useState<DeliverableTask | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const [bulkStatus, setBulkStatus] = useState<TaskStatus>('in_production');
+  const [bulkPriority, setBulkPriority] = useState<TaskPriority>('high');
+  const [bulkAssignee, setBulkAssignee] = useState<string>('');
+  const [bulkWorking, setBulkWorking] = useState(false);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
 
   const [form, setForm] = useState({
     clientId: clients[0]?.id ?? '',
@@ -145,6 +183,56 @@ export function DeliverablesView({
       );
     });
   }, [tasks, clientFilter, priorityFilter, assigneeFilter, search]);
+
+  const assigneeOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of teamMembers) if (m.name.trim()) set.add(m.name.trim());
+    for (const t of tasks) if (t.assignee.trim()) set.add(t.assignee.trim());
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [teamMembers, tasks]);
+
+  const visibleTaskIds = useMemo(() => filteredTasks.map((t) => t.id), [filteredTasks]);
+  const activeSelectedTaskIds = useMemo(
+    () => pruneSelectedIds(visibleTaskIds, selectedTaskIds),
+    [visibleTaskIds, selectedTaskIds],
+  );
+  const allVisibleSelected =
+    visibleTaskIds.length > 0 && activeSelectedTaskIds.length === visibleTaskIds.length;
+
+  const toggleTaskSelection = (taskId: string) => {
+    setConfirmBulkDelete(false);
+    setSelectedTaskIds((prev) =>
+      prev.includes(taskId) ? prev.filter((id) => id !== taskId) : [...prev, taskId],
+    );
+  };
+
+  const applyBulkTaskPatch = async (patch: Partial<DeliverableTask>) => {
+    if (activeSelectedTaskIds.length === 0) return;
+    setBulkWorking(true);
+    try {
+      await Promise.all(activeSelectedTaskIds.map((id) => onUpdateTask(id, patch)));
+      setSelectedTaskIds([]);
+      setConfirmBulkDelete(false);
+    } finally {
+      setBulkWorking(false);
+    }
+  };
+
+  const handleBulkDeleteTasks = async () => {
+    if (!confirmBulkDelete) {
+      setConfirmBulkDelete(true);
+      return;
+    }
+    if (activeSelectedTaskIds.length === 0) return;
+    setBulkWorking(true);
+    try {
+      await Promise.all(activeSelectedTaskIds.map((id) => onDeleteTask(id)));
+      setSelectedTaskIds([]);
+      setConfirmBulkDelete(false);
+    } finally {
+      setBulkWorking(false);
+    }
+  };
 
   const calendarGroups = useMemo(() => {
     const map = new Map<string, DeliverableTask[]>();
@@ -449,6 +537,42 @@ export function DeliverablesView({
               <GanttChart className="w-3.5 h-3.5" />
               Gantt
             </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('deps')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                viewMode === 'deps'
+                  ? 'bg-[#14121E] text-[#D7FF40]'
+                  : 'text-[#5B586B] hover:text-[#14121E]'
+              }`}
+            >
+              <GanttChart className="w-3.5 h-3.5" />
+              Deps
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('proofing')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                viewMode === 'proofing'
+                  ? 'bg-[#14121E] text-[#D7FF40]'
+                  : 'text-[#5B586B] hover:text-[#14121E]'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              Proofing
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('callsheets')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                viewMode === 'callsheets'
+                  ? 'bg-[#14121E] text-[#D7FF40]'
+                  : 'text-[#5B586B] hover:text-[#14121E]'
+              }`}
+            >
+              <Clapperboard className="w-3.5 h-3.5" />
+              Call Sheets
+            </button>
           </div>
 
           <button
@@ -527,13 +651,131 @@ export function DeliverablesView({
           className="studio-input w-auto px-3 py-1.5 text-xs font-semibold"
         >
           <option value="all">All Assignees</option>
-          {Array.from(new Set(tasks.map((t) => t.assignee))).map((person) => (
+          {assigneeOptions.map((person) => (
             <option key={person} value={person}>
               {person}
             </option>
           ))}
         </select>
+        {(viewMode === 'board' || viewMode === 'reels') && visibleTaskIds.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setConfirmBulkDelete(false);
+              setSelectedTaskIds((prev) => toggleAllVisibleIds(visibleTaskIds, prev));
+            }}
+            className="studio-btn-outline px-3 py-1.5 text-xs"
+          >
+            <CheckSquare className="w-3.5 h-3.5" />
+            {allVisibleSelected ? 'Clear Visible' : `Select Visible (${visibleTaskIds.length})`}
+          </button>
+        )}
       </div>
+
+      {/* Bulk Task Action Bar */}
+      {activeSelectedTaskIds.length > 0 && (
+        <div
+          role="region"
+          aria-label="Bulk task actions"
+          className="rounded-2xl border-2 border-[#14121E] bg-[#14121E] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 shadow-[4px_4px_0_var(--studio-accent)]"
+        >
+          <div className="flex items-center gap-2">
+            <span className="rounded-md bg-[#D7FF40] px-2 py-0.5 font-mono text-xs font-extrabold text-[#14121E] tabular-nums">
+              {activeSelectedTaskIds.length} selected
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedTaskIds([]);
+                setConfirmBulkDelete(false);
+              }}
+              className="text-xs font-bold text-white/80 hover:text-white underline"
+            >
+              Clear
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1">
+              <select
+                aria-label="Bulk task stage"
+                value={bulkStatus}
+                onChange={(e) => setBulkStatus(e.target.value as TaskStatus)}
+                className="rounded-lg border border-white/25 bg-[#221E33] px-2 py-1 text-xs font-bold text-white outline-none"
+              >
+                {TASK_STATUSES.map((s) => (
+                  <option key={s.value} value={s.value}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={bulkWorking}
+                onClick={() => void applyBulkTaskPatch({ status: bulkStatus })}
+                className="rounded-lg border border-[#D7FF40] bg-[#D7FF40] px-2.5 py-1 text-xs font-extrabold text-[#14121E] hover:brightness-95 disabled:opacity-50"
+              >
+                Move
+              </button>
+            </div>
+
+            <div className="inline-flex items-center gap-1">
+              <select
+                aria-label="Bulk task priority"
+                value={bulkPriority}
+                onChange={(e) => setBulkPriority(e.target.value as TaskPriority)}
+                className="rounded-lg border border-white/25 bg-[#221E33] px-2 py-1 text-xs font-bold text-white outline-none"
+              >
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="urgent">Urgent</option>
+              </select>
+              <button
+                type="button"
+                disabled={bulkWorking}
+                onClick={() => void applyBulkTaskPatch({ priority: bulkPriority })}
+                className="rounded-lg border border-white/30 bg-white/10 px-2.5 py-1 text-xs font-extrabold text-white hover:bg-white/20 disabled:opacity-50"
+              >
+                Priority
+              </button>
+            </div>
+
+            <div className="inline-flex items-center gap-1">
+              <select
+                aria-label="Bulk task assignee"
+                value={bulkAssignee || assigneeOptions[0] || ''}
+                onChange={(e) => setBulkAssignee(e.target.value)}
+                className="rounded-lg border border-white/25 bg-[#221E33] px-2 py-1 text-xs font-bold text-white outline-none max-w-[140px]"
+              >
+                {assigneeOptions.map((person) => (
+                  <option key={person} value={person}>
+                    {person}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={bulkWorking || !(bulkAssignee || assigneeOptions[0])}
+                onClick={() =>
+                  void applyBulkTaskPatch({ assignee: bulkAssignee || assigneeOptions[0] })
+                }
+                className="rounded-lg border border-white/30 bg-white/10 px-2.5 py-1 text-xs font-extrabold text-white hover:bg-white/20 disabled:opacity-50"
+              >
+                Assign
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={bulkWorking}
+              onClick={() => void handleBulkDeleteTasks()}
+              className="rounded-lg border border-[#FDA4AF]/60 bg-[#BE123C] px-2.5 py-1 text-xs font-extrabold text-white hover:bg-[#9F1239] disabled:opacity-50"
+            >
+              {confirmBulkDelete ? 'Confirm Delete?' : 'Delete'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Team Workload Strip */}
       {showWorkload && workloadRows.length > 0 && (
@@ -657,7 +899,9 @@ export function DeliverablesView({
                 </div>
 
                 <div className="space-y-3 flex-1">
-                  {items.map((task) => (
+                  {items.map((task) => {
+                    const isSelected = activeSelectedTaskIds.includes(task.id);
+                    return (
                     <div
                       key={task.id}
                       draggable
@@ -668,17 +912,34 @@ export function DeliverablesView({
                       }}
                       className={`studio-card-sm p-3 space-y-2.5 cursor-grab active:cursor-grabbing transition hover:-translate-y-0.5 ${
                         dragTaskId === task.id ? 'opacity-60' : ''
-                      }`}
+                      } ${isSelected ? 'ring-2 ring-[var(--studio-accent)] border-[var(--studio-accent)]' : ''}`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#7C3AED] truncate">
-                          {task.deliverableType}
-                        </span>
-                        <span
-                          className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border ${PRIORITY_STYLE[task.priority]}`}
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleTaskSelection(task.id)}
+                            aria-label={`Select deliverable ${task.title}`}
+                            className="h-3.5 w-3.5 rounded border-[#14121E] accent-[#7C3AED] shrink-0 cursor-pointer"
+                          />
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#7C3AED] truncate">
+                            {task.deliverableType}
+                          </span>
+                        </div>
+                        <select
+                          aria-label={`Priority for ${task.title}`}
+                          value={task.priority}
+                          onChange={(e) =>
+                            void onUpdateTask(task.id, { priority: e.target.value as TaskPriority })
+                          }
+                          className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border outline-none cursor-pointer ${PRIORITY_STYLE[task.priority]}`}
                         >
-                          {task.priority}
-                        </span>
+                          <option value="low">Low</option>
+                          <option value="medium">Med</option>
+                          <option value="high">High</option>
+                          <option value="urgent">Urgent</option>
+                        </select>
                       </div>
 
                       <div className="font-display text-sm font-bold text-[#14121E] leading-snug">
@@ -723,11 +984,23 @@ export function DeliverablesView({
                         );
                       })()}
 
-                      <div className="flex items-center justify-between text-[11px] text-[#5B586B] pt-2 border-t border-[#14121E]/10 tabular-nums">
-                        <span className="font-semibold text-[#14121E] truncate max-w-[110px]">
-                          {task.assignee}
-                        </span>
-                        <span className={`font-mono ${isDeliverableOverdue(task, todayIso) ? 'text-[#9F1239] font-bold' : ''}`}>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#5B586B] pt-2 border-t border-[#14121E]/10 tabular-nums">
+                        <select
+                          aria-label={`Assignee for ${task.title}`}
+                          value={task.assignee}
+                          onChange={(e) => void onUpdateTask(task.id, { assignee: e.target.value })}
+                          className="font-semibold text-[#14121E] bg-transparent border border-transparent hover:border-[#14121E]/25 focus:border-[var(--studio-accent)] rounded px-1 py-0.5 truncate max-w-[116px] outline-none cursor-pointer"
+                        >
+                          {assigneeOptions.includes(task.assignee) ? null : (
+                            <option value={task.assignee}>{task.assignee}</option>
+                          )}
+                          {assigneeOptions.map((person) => (
+                            <option key={person} value={person}>
+                              {person}
+                            </option>
+                          ))}
+                        </select>
+                        <span className={`font-mono shrink-0 ${isDeliverableOverdue(task, todayIso) ? 'text-[#9F1239] font-bold' : ''}`}>
                           {task.dueDate} · {task.estimatedHours}h
                         </span>
                       </div>
@@ -782,7 +1055,8 @@ export function DeliverablesView({
                         </div>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                   {items.length === 0 && (
                     <div className="text-center py-8 text-xs font-medium text-[#5B586B] border-2 border-dashed border-[#14121E]/20 rounded-xl">
                       Drop deliverable here
@@ -878,6 +1152,20 @@ export function DeliverablesView({
             </div>
           )}
         </div>
+      ) : viewMode === 'deps' ? (
+        <TaskTimelineView
+          ownerId={ownerId}
+          tasks={filteredTasks}
+          onEditTask={(task) => openEditModal(task)}
+        />
+      ) : viewMode === 'proofing' ? (
+        <ProofingNotesPanel ownerId={ownerId} tasks={filteredTasks} />
+      ) : viewMode === 'callsheets' ? (
+        <ShootCallSheetsPanel
+          ownerId={ownerId}
+          agencyName={agencyName}
+          clientNames={clients.map((c) => c.name)}
+        />
       ) : (
         /* Interactive Gantt / Timeline View */
         <div className="studio-card overflow-hidden">

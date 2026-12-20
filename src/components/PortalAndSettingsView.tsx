@@ -12,10 +12,13 @@ import {
   ExternalLink,
   Flag,
   Link2,
+  Loader2,
   LogIn,
   LogOut,
   Mail,
   MessageCircle,
+  Mic,
+  MicOff,
   Printer,
   RefreshCw,
   RotateCcw,
@@ -69,6 +72,7 @@ import {
 } from '../utils/workspaceSync';
 import { formatRelativeActivityTime } from '../utils/liveActivity';
 import { PWAInstallButton } from './PWAInstallButton';
+import { useMicPermission } from '../hooks/useMicPermission';
 import { SystemHealthDiagnosticsCard } from './SystemHealthDiagnosticsCard';
 import { parseWorkspaceBackupJson, type ParsedBackupSummary } from '../utils/backupRestore';
 import { ClientChatPanel } from './ClientChatPanel';
@@ -231,6 +235,20 @@ export function ClientPortalView({
     `Hi ${client.contactName},\n\nHere is your live performance snapshot:\n- Managed Ad Spend: ${formatCurrency(totalSpend, currency)}\n- Attributed Revenue: ${formatCurrency(totalRev, currency)} (${roas}x Blended ROAS)\n- Retainer Hours Used: ${loggedHours}h / ${client.retainerHours}h (${burnPct}%)\n\nView & approve deliverables in your live Client Portal:\n${portalShareUrl}\n\nBest,\n${client.accountManager}`,
   );
 
+  const whatsappSummaryText = [
+    `${agencyName} — ${client.name} Portal Update`,
+    `• Blended ROAS: ${roas}x (${formatCurrency(totalRev, currency)} attributed)`,
+    `• Retainer Hours: ${loggedHours}h / ${client.retainerHours}h (${burnPct}%)`,
+    `• Pending Sign-Offs: ${clientTasks.filter((t) => t.status === 'client_review').length}`,
+    `Portal: ${portalShareUrl}`,
+  ].join('\n');
+
+  const whatsappDigits = (client.contactPhone || '').replace(/[^\d]/g, '');
+  const normalizedWa = whatsappDigits.length === 10 ? `91${whatsappDigits}` : whatsappDigits;
+  const whatsappShareUrl = normalizedWa
+    ? `https://wa.me/${normalizedWa}?text=${encodeURIComponent(whatsappSummaryText)}`
+    : `https://wa.me/?text=${encodeURIComponent(whatsappSummaryText)}`;
+
   const handleCopyPortalLink = async () => {
     try {
       await navigator.clipboard.writeText(portalShareUrl);
@@ -288,16 +306,26 @@ export function ClientPortalView({
             href={gmailHref}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white/30 bg-white/10 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/20 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white/30 bg-white/10 px-3.5 py-2 min-h-[40px] text-xs font-bold text-white hover:bg-white/20 whitespace-nowrap"
           >
             <Mail className="w-3.5 h-3.5" />
-            Email in Gmail
+            Email
+          </a>
+
+          <a
+            href={whatsappShareUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white/30 bg-[#15803D] px-3.5 py-2 min-h-[40px] text-xs font-bold text-white hover:bg-[#166534] whitespace-nowrap"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            WhatsApp Update
           </a>
 
           <button
             type="button"
             onClick={() => void handleCopySummary()}
-            className="studio-btn-pop px-3.5 py-2 text-xs"
+            className="studio-btn-pop px-3.5 py-2 min-h-[40px] text-xs"
           >
             {copiedSummary ? (
               <>
@@ -373,6 +401,45 @@ export function ClientPortalView({
             {clientTasks.filter((t) => t.status === 'client_review').length}
           </div>
           <div className="text-xs text-[#5B586B] mt-0.5">Deliverables ready for review</div>
+        </div>
+      </div>
+
+      {/* Client Self-Service Quick Summary Strip */}
+      <div
+        aria-label="Client portal quick overview"
+        className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 no-print"
+      >
+        <div className="studio-card-sm px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
+            Open Invoices
+          </span>
+          <span className="font-mono text-sm font-extrabold text-[#14121E] tabular-nums">
+            {clientInvoices.filter((i) => i.status === 'sent' || i.status === 'overdue').length}
+          </span>
+        </div>
+        <div className="studio-card-sm px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
+            Upcoming Posts
+          </span>
+          <span className="font-mono text-sm font-extrabold text-[#14121E] tabular-nums">
+            {upcomingPosts.length}
+          </span>
+        </div>
+        <div className="studio-card-sm px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
+            Shared Docs
+          </span>
+          <span className="font-mono text-sm font-extrabold text-[#14121E] tabular-nums">
+            {clientVaultDocs.length}
+          </span>
+        </div>
+        <div className="studio-card-sm px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-[#58546B]">
+            Live Assets
+          </span>
+          <span className="font-mono text-sm font-extrabold text-[#0F766E] tabular-nums">
+            {clientTasks.filter((t) => t.status === 'live' || t.status === 'approved').length}
+          </span>
         </div>
       </div>
 
@@ -1726,6 +1793,8 @@ export function SettingsView({
             </div>
           </div>
 
+          <MicPermissionSettingsCard />
+
           <div className="studio-card p-4 sm:p-5 space-y-3">
             <h2 className="font-display text-base font-extrabold text-[#14121E]">
               Google Workspace Sync &amp; Data Backups
@@ -1903,3 +1972,118 @@ export function SettingsView({
     </div>
   );
 }
+
+function MicPermissionSettingsCard() {
+  const {
+    permission,
+    requesting,
+    error,
+    bannerDismissed,
+    requestPermission,
+    refreshPermission,
+    resetBanner,
+  } = useMicPermission();
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+
+  const handleEnable = async () => {
+    setStatusNote(null);
+    const ok = await requestPermission();
+    if (ok) {
+      setStatusNote('Microphone access enabled. Voice input is ready across call notes and dictation.');
+    }
+  };
+
+  const badgeClass =
+    permission === 'granted'
+      ? 'border-[#0F766E]/40 bg-[#CCFBF1] text-[#0F766E]'
+      : permission === 'denied'
+        ? 'border-[#E11D48] bg-[#FFE4E6] text-[#9F1239]'
+        : permission === 'unsupported'
+          ? 'border-[#14121E]/25 bg-[#F5F2EB] text-[#5B586B]'
+          : 'border-[#14121E] bg-[#D7FF40] text-[#14121E]';
+
+  const badgeLabel =
+    permission === 'granted'
+      ? 'Allowed'
+      : permission === 'denied'
+        ? 'Blocked'
+        : permission === 'unsupported'
+          ? 'Unavailable'
+          : 'Ask on Tap';
+
+  return (
+    <div className="studio-card p-4 sm:p-5 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          {permission === 'denied' ? (
+            <MicOff className="w-4 h-4 text-[#E11D48]" />
+          ) : (
+            <Mic className="w-4 h-4 text-[#7C3AED]" />
+          )}
+          <h2 className="font-display text-base font-extrabold text-[#14121E]">
+            Microphone &amp; Voice Input
+          </h2>
+        </div>
+        <span className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[11px] font-extrabold ${badgeClass}`}>
+          {badgeLabel}
+        </span>
+      </div>
+
+      <p className="text-xs font-medium text-[#5B586B] leading-relaxed">
+        Grant microphone access on your mobile phone or desktop browser to record call notes and use instant voice dictation directly inside CRM, Tasks, and Discuss.
+      </p>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {permission !== 'granted' && (
+          <button
+            type="button"
+            disabled={requesting || permission === 'unsupported'}
+            onClick={() => void handleEnable()}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#7C3AED] px-3.5 py-2 text-xs font-extrabold text-white shadow-[2px_2px_0_#14121E] hover:brightness-105 disabled:opacity-50"
+          >
+            {requesting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mic className="w-4 h-4" />}
+            <span>{requesting ? 'Requesting...' : permission === 'denied' ? 'Retry Mic Access' : 'Enable Microphone'}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void refreshPermission()}
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-white px-3 py-2 text-xs font-extrabold text-[#14121E] hover:bg-[#F5F2EB]"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Check Status</span>
+        </button>
+
+        {bannerDismissed && permission === 'prompt' && (
+          <button
+            type="button"
+            onClick={() => {
+              resetBanner();
+              setStatusNote('Mobile microphone prompt banner re-enabled.');
+            }}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] px-3 py-2 text-xs font-extrabold text-[#14121E] hover:bg-[#D7FF40]"
+          >
+            Show Mobile Prompt Again
+          </button>
+        )}
+      </div>
+
+      {statusNote && (
+        <div className="rounded-lg border border-[#0F766E]/40 bg-[#CCFBF1] px-2.5 py-1.5 text-[11px] font-bold text-[#0F766E]">
+          {statusNote}
+        </div>
+      )}
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-lg border border-[#E11D48] bg-[#FFE4E6] px-2.5 py-1.5 text-[11px] font-bold text-[#9F1239]"
+        >
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+

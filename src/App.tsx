@@ -8,8 +8,10 @@ import {
   CalendarDays,
   CheckCircle2,
   Clock,
+  ContactRound,
   Database,
   FolderKanban,
+  Inbox,
   LayoutGrid,
   Lock,
   LogIn,
@@ -203,6 +205,7 @@ import {
   PWAInstallButton,
 } from './components/PWAInstallButton';
 import { MobileQuickActionFab } from './components/MobileQuickActionFab';
+import { MobileMicPermissionBanner } from './components/MobileMicPermissionBanner';
 import { AutomationCommandBar } from './components/AutomationCommandBar';
 import {
   coerceUiAccentPreset,
@@ -233,6 +236,22 @@ import {
   isRecurringExpenseDue,
 } from './utils/recurringExpenses';
 import { parseShortcutSectionParam } from './utils/pwaPlatform';
+import {
+  buildUnifiedApprovalInbox,
+  enqueueOfflineAction,
+  loadOfflineQueue,
+  parseShareTargetParams,
+  removeOfflineAction,
+  saveOfflineQueue,
+  type OfflineQueuedAction,
+  type SharedPayload,
+} from './utils/agencyOpsSuite';
+import { ApprovalInboxPanel } from './components/ApprovalInboxPanel';
+import { DigitalBusinessCardModal } from './components/DigitalBusinessCardModal';
+import { ExpenseClaimModal } from './components/ExpenseClaimModal';
+import { ShareTargetBanner } from './components/ShareTargetBanner';
+import { OfflineQueueBadge } from './components/OfflineQueueBadge';
+import { Modal } from './components/Modal';
 import { buildCommandPaletteItems, type CommandPaletteItem } from './utils/commandPalette';
 import {
   buildRetainerInvoiceForClient,
@@ -534,6 +553,20 @@ export default function App() {
   const [notifOpen, setNotifOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [approvalInboxOpen, setApprovalInboxOpen] = useState(false);
+  const [digitalCardOpen, setDigitalCardOpen] = useState(false);
+  const [quickExpenseOpen, setQuickExpenseOpen] = useState(false);
+  const [sharePayload, setSharePayload] = useState<SharedPayload | null>(() => {
+    try {
+      return parseShareTargetParams(window.location.search);
+    } catch {
+      return null;
+    }
+  });
+  const [offlineQueue, setOfflineQueue] = useState<OfflineQueuedAction[]>(() =>
+    loadOfflineQueue(DESI_MUCHADS_SHARED_WORKSPACE_ID),
+  );
+  const [syncingQueue, setSyncingQueue] = useState(false);
   const [themeMode, setThemeMode] = useState<UiThemeMode>(() => {
     try {
       return coerceUiThemeMode(window.localStorage.getItem(UI_THEME_STORAGE_KEY));
@@ -5761,6 +5794,47 @@ export default function App() {
             variant="ribbon"
           />
 
+          {/* Digital Business Card (QR + .vcf) */}
+          {user && (
+            <button
+              type="button"
+              onClick={() => setDigitalCardOpen(true)}
+              aria-label="Open Digital Business Card QR and vCard"
+              title="My Digital Business Card (QR + .vcf)"
+              className="hidden sm:inline-flex h-9 w-9 items-center justify-center rounded-xl border border-white/20 bg-white/10 text-white hover:bg-white/20 transition"
+            >
+              <ContactRound className="w-4 h-4 text-[#D7FF40]" />
+            </button>
+          )}
+
+          {/* Unified Owner Approval Inbox */}
+          {user && canManageTeam && activeRole === 'owner' && (() => {
+            const pendingCount = buildUnifiedApprovalInbox({
+              leaveRequests: data.leaveRequests,
+              expenses: data.expenses,
+              quotations: data.quotations,
+              recurringExpenses: data.recurringExpenses,
+              tasks: data.tasks,
+              todayIso: getTodayIsoLocal(),
+            }).length;
+            return (
+              <button
+                type="button"
+                onClick={() => setApprovalInboxOpen(true)}
+                aria-label={`Open Unified Owner Approval Inbox (${pendingCount} pending)`}
+                title="Unified Approval Inbox (Leaves, Expenses, Discounts, Bills)"
+                className="relative inline-flex h-9 items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2.5 text-xs text-white hover:bg-white/20 transition"
+              >
+                <Inbox className="w-4 h-4 text-[#D7FF40]" />
+                {pendingCount > 0 && (
+                  <span className="rounded-md bg-[#D7FF40] px-1.5 py-0.5 font-mono text-[10px] font-black text-[#14121E]">
+                    {pendingCount}
+                  </span>
+                )}
+              </button>
+            );
+          })()}
+
           {/* Live Alerts Bell (Client Chats, Revisions, Follow-Ups, Due Invoices) */}
           <NotificationBell
             items={appNotifications}
@@ -6356,6 +6430,63 @@ export default function App() {
       ) : activeNav === 'home' ? (
         <div className="space-y-4">
           <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-3">
+            {sharePayload && (
+              <ShareTargetBanner
+                payload={sharePayload}
+                onDismiss={() => setSharePayload(null)}
+                onRouteToLead={async (p) => {
+                  const id = `lc_${Date.now()}`;
+                  await handleCreateLeadContact({
+                    id,
+                    ownerId,
+                    businessName: p.title || 'Shared Lead',
+                    contactPerson: p.title || 'Shared Lead',
+                    phone: p.extractedPhone || '',
+                    email: p.extractedEmail || '',
+                    area: '',
+                    category: 'Web Share',
+                    source: 'WhatsApp',
+                    generatedBy: user?.displayName || data.profile.displayName || 'Mobile Share',
+                    status: 'new',
+                    followUpDate: getTodayIsoLocal(),
+                    estimatedValue: p.extractedAmount ?? 0,
+                    website: p.url || '',
+                    notes: p.combined.slice(0, 280),
+                  });
+                  setSharePayload(null);
+                  openCrmTab('sheet');
+                  showToast('Shared contact saved as new Lead!');
+                }}
+                onRouteToExpense={() => {
+                  setQuickExpenseOpen(true);
+                }}
+                onRouteToVault={async (p) => {
+                  await handleCreateVaultFile({
+                    id: `vlt_${Date.now()}`,
+                    ownerId,
+                    title: p.title || 'Shared Link',
+                    category: 'General',
+                    storageType: 'url',
+                    externalUrl: p.url || 'https://desimuchads.in',
+                    fileName: p.title || 'shared-link',
+                    mimeType: 'text/uri-list',
+                    sizeBytes: p.combined.length,
+                    fileDataUrl: '',
+                    accessScope: 'team',
+                    clientId: '',
+                    clientName: '',
+                    employeeId: '',
+                    employeeEmail: '',
+                    uploadedBy: user?.displayName || data.profile.displayName || 'Team',
+                    uploadedAt: new Date().toISOString(),
+                    notes: p.combined.slice(0, 240),
+                  });
+                  setSharePayload(null);
+                  navigateTo('hr');
+                  showToast('Saved shared item to File Vault!');
+                }}
+              />
+            )}
             <AutomationCommandBar
               agencyName={normalizeAgencyBrandName(data.profile.agencyName)}
               todayIso={getTodayIsoLocal()}
@@ -7477,21 +7608,122 @@ export default function App() {
 
       {/* Mobile Quick-Add Floating Action Button (Voice Notes, Lead Sheet, Time In/Out) */}
       {user && activeRole !== 'client_viewer' && (
-        <MobileQuickActionFab
-          isClockedIn={Boolean(
-            getActiveShiftForUser(
-              data.attendanceLogs ?? [],
-              normalizeEmail(user?.email || data.profile.email || ''),
-            ),
-          )}
-          onQuickClockToggle={handleQuickClockToggle}
-          onOpenVoiceNotes={() => openCrmTab('reminders')}
-          onOpenLeadSheet={() => openCrmTab('sheet')}
-          onOpenDiscuss={() => navigateTo('discuss')}
-        />
+        <>
+          <MobileMicPermissionBanner
+            onGranted={() => showToast('Microphone enabled for voice input.')}
+          />
+          <MobileQuickActionFab
+            isClockedIn={Boolean(
+              getActiveShiftForUser(
+                data.attendanceLogs ?? [],
+                normalizeEmail(user?.email || data.profile.email || ''),
+              ),
+            )}
+            onQuickClockToggle={handleQuickClockToggle}
+            onOpenVoiceNotes={() => openCrmTab('reminders')}
+            onOpenLeadSheet={() => openCrmTab('sheet')}
+            onOpenDiscuss={() => navigateTo('discuss')}
+          />
+        </>
       )}
 
-      {/* Android 1-Tap Direct Install Banner & Offline Indicator */}
+      {/* Unified Owner Approval Inbox Modal */}
+      <Modal
+        open={approvalInboxOpen}
+        onClose={() => setApprovalInboxOpen(false)}
+        title="Unified Owner Approval Inbox"
+        maxWidthClass="max-w-3xl"
+      >
+        <ApprovalInboxPanel
+          currency={data.profile.currency}
+          leaveRequests={data.leaveRequests}
+          expenses={data.expenses}
+          quotations={data.quotations}
+          recurringExpenses={data.recurringExpenses}
+          tasks={data.tasks}
+          onApproveLeave={(id) => handleUpdateLeaveStatus(id, 'approved')}
+          onRejectLeave={(id) => handleUpdateLeaveStatus(id, 'refused')}
+          onApproveExpense={(id) => handleUpdateExpense(id, { status: 'approved' })}
+          onRejectExpense={(id) => handleUpdateExpense(id, { status: 'pending' })}
+          onPostVendorBill={(bill) => handlePostRecurringExpense(bill)}
+          onApproveQuote={(id) => handleUpdateQuotationStatus(id, 'confirmed')}
+          onDeclineQuote={(id) => handleUpdateQuotationStatus(id, 'cancelled')}
+          onApproveScopeTask={(id) => handleUpdateTask(id, { status: 'approved' })}
+          onSendBackScopeTask={(id) => handleUpdateTask(id, { status: 'in_production' })}
+        />
+      </Modal>
+
+      {/* Digital Business Card (QR + .vcf) Modal */}
+      <DigitalBusinessCardModal
+        open={digitalCardOpen}
+        onClose={() => setDigitalCardOpen(false)}
+        defaultCard={{
+          fullName: user?.displayName || data.profile.displayName || 'Team Member',
+          roleTitle: activeRole === 'owner' ? 'Founder / Director' : 'Agency Specialist',
+          agencyName: normalizeAgencyBrandName(data.profile.agencyName),
+          phone: billingMeta?.agencyPhone || '',
+          email: user?.email || data.profile.email || '',
+          upiId: billingMeta?.upiId || '',
+        }}
+      />
+
+      {/* Quick Expense Snap Modal (from Share Target or anywhere) */}
+      <ExpenseClaimModal
+        open={quickExpenseOpen}
+        onClose={() => setQuickExpenseOpen(false)}
+        ownerId={ownerId}
+        currency={data.profile.currency}
+        clients={data.clients}
+        actorName={user?.displayName || data.profile.displayName || 'Staff'}
+        prefillVendor={sharePayload?.title || ''}
+        prefillAmount={sharePayload?.extractedAmount ?? null}
+        prefillNotes={sharePayload?.combined?.slice(0, 200) || ''}
+        onSubmitExpense={async (exp, savedLocal) => {
+          await handleCreateExpense(exp);
+          setSharePayload(null);
+          showToast(
+            savedLocal
+              ? 'Expense claim saved with compressed receipt!'
+              : 'Expense claim submitted for approval.',
+          );
+        }}
+        onQueueOffline={(label, payload) => {
+          setOfflineQueue((prev) => {
+            const next = enqueueOfflineAction(prev, { kind: 'expense', label, payload });
+            saveOfflineQueue(ownerId, next);
+            return next;
+          });
+          setSharePayload(null);
+          showToast('Saved offline — will auto-sync when online!');
+        }}
+      />
+
+      {/* Android 1-Tap Direct Install Banner, Offline Action Queue & Indicator */}
+      <OfflineQueueBadge
+        queue={offlineQueue}
+        syncing={syncingQueue}
+        onSyncNow={async () => {
+          if (syncingQueue || offlineQueue.length === 0) return;
+          setSyncingQueue(true);
+          let remaining = [...offlineQueue];
+          for (const item of offlineQueue) {
+            try {
+              if (item.kind === 'expense' && item.payload.expense) {
+                await handleCreateExpense(item.payload.expense as Expense);
+              }
+              remaining = removeOfflineAction(remaining, item.id);
+            } catch {
+              // keep in queue for retry
+            }
+          }
+          setOfflineQueue(remaining);
+          saveOfflineQueue(ownerId, remaining);
+          setSyncingQueue(false);
+          if (remaining.length < offlineQueue.length) {
+            showToast(`Synced ${offlineQueue.length - remaining.length} offline action(s)!`);
+          }
+        }}
+      />
       <AndroidDirectInstallBanner />
       <OfflineIndicator />
     </div>

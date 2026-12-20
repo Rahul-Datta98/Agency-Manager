@@ -24,6 +24,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Star,
   Table2,
   Target,
   Trophy,
@@ -73,6 +74,14 @@ import type {
   DashboardTabOption,
   WorkspaceSwitcherOption,
 } from '../utils/workspaceTabs';
+import {
+  loadPinnedApps,
+  loadRecentApps,
+  pushRecentApp,
+  savePinnedApps,
+  saveRecentApps,
+  togglePinnedApp,
+} from '../utils/studioDrilldown';
 import { EmployeeWorkFieldsView } from './EmployeeWorkFieldsView';
 import { DESI_MUCHADS_LOGO } from './LoginView';
 import { OwnerDailyDigestCard } from './OwnerDailyDigestCard';
@@ -273,6 +282,34 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   const [activeCategory, setActiveCategory] = useState<AppCategory>('all');
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState(String(mrrGoal));
+  const [pinnedAppIds, setPinnedAppIds] = useState<NavSection[]>(() =>
+    loadPinnedApps(activeRole),
+  );
+  const [recentAppIds, setRecentAppIds] = useState<NavSection[]>(() =>
+    loadRecentApps(activeRole),
+  );
+
+  React.useEffect(() => {
+    setPinnedAppIds(loadPinnedApps(activeRole));
+    setRecentAppIds(loadRecentApps(activeRole));
+  }, [activeRole]);
+
+  const handleTogglePin = (appId: NavSection) => {
+    setPinnedAppIds((prev) => {
+      const next = togglePinnedApp(prev, appId, 6);
+      savePinnedApps(activeRole, next);
+      return next;
+    });
+  };
+
+  const handleLaunchApp = (section: NavSection) => {
+    setRecentAppIds((prev) => {
+      const next = pushRecentApp(prev, section, 4);
+      saveRecentApps(activeRole, next);
+      return next;
+    });
+    onOpenApp(section);
+  };
 
   const latestLiveChanges = useMemo(
     () => filterActivityLogsByScope(chatterLogs, 'all', 3),
@@ -453,6 +490,16 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
       return a.label.toLowerCase().includes(q) || a.subtitle.toLowerCase().includes(q);
     });
   }, [visibleApps, query, activeCategory]);
+
+  const pinnedApps = useMemo(() => {
+    const byId = new Map(visibleApps.map((a) => [a.id, a]));
+    return pinnedAppIds.map((id) => byId.get(id)).filter((a): a is AppTile => Boolean(a));
+  }, [visibleApps, pinnedAppIds]);
+
+  const recentApps = useMemo(() => {
+    const byId = new Map(visibleApps.map((a) => [a.id, a]));
+    return recentAppIds.map((id) => byId.get(id)).filter((a): a is AppTile => Boolean(a));
+  }, [visibleApps, recentAppIds]);
 
   const goalPct = mrrGoal > 0 ? Math.min(100, Math.round((summary.activeRetainerMRR / mrrGoal) * 100)) : 0;
 
@@ -958,11 +1005,43 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
           </div>
 
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+            {isOwnerView && canSee('finance') && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('finance')}
+                className={`px-3.5 py-2.5 sm:py-2 text-xs min-h-[44px] sm:min-h-0 justify-center ${
+                  counts.overdueInvoices > 0 ? 'studio-btn-pop' : 'studio-btn-outline'
+                }`}
+              >
+                <Receipt className="h-3.5 w-3.5 shrink-0" />
+                <span>{counts.overdueInvoices > 0 ? 'Overdue Billing' : 'INR Accounting'}</span>
+                {counts.overdueInvoices > 0 && (
+                  <span className="ml-0.5 rounded bg-[#14121E] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#D7FF40] tabular-nums">
+                    {counts.overdueInvoices}
+                  </span>
+                )}
+              </button>
+            )}
+            {isOwnerView && canSee('deliverables') && (
+              <button
+                type="button"
+                onClick={() => onOpenApp('deliverables')}
+                className="studio-btn-outline px-3.5 py-2.5 sm:py-2 text-xs min-h-[44px] sm:min-h-0 justify-center"
+              >
+                <KanbanSquare className="h-3.5 w-3.5 text-[#0D9488] shrink-0" />
+                <span>Reviews</span>
+                {counts.pendingReviews > 0 && (
+                  <span className="ml-0.5 rounded bg-[#EDE9FE] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#4C1D95] tabular-nums">
+                    {counts.pendingReviews}
+                  </span>
+                )}
+              </button>
+            )}
             {canSee('crm') && (
               <button
                 type="button"
                 onClick={() => (onOpenCrmTab ? onOpenCrmTab('sheet') : onOpenApp('crm'))}
-                className="studio-btn-pop px-3.5 py-2.5 sm:py-2 text-xs min-h-[44px] sm:min-h-0 justify-center"
+                className={`${isOwnerView ? 'studio-btn-outline' : 'studio-btn-pop'} px-3.5 py-2.5 sm:py-2 text-xs min-h-[44px] sm:min-h-0 justify-center`}
               >
                 <Table2 className="h-3.5 w-3.5 shrink-0" />
                 Lead Datasheet
@@ -985,10 +1064,15 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
                 className="studio-btn-outline px-3.5 py-2.5 sm:py-2 text-xs min-h-[44px] sm:min-h-0 justify-center"
               >
                 <PhoneCall className="h-3.5 w-3.5 text-[#FF5C35] shrink-0" />
-                Call Reminders
+                <span>Call Reminders</span>
+                {((counts.followUpRemindersDue ?? 0) + (counts.leadFollowUpsDue ?? 0)) > 0 && (
+                  <span className="ml-0.5 rounded bg-[#FFE4E6] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#9F1239] tabular-nums">
+                    {(counts.followUpRemindersDue ?? 0) + (counts.leadFollowUpsDue ?? 0)}
+                  </span>
+                )}
               </button>
             )}
-            {canSee('calendar') && (
+            {!isOwnerView && canSee('calendar') && (
               <button
                 type="button"
                 onClick={() => onOpenApp('calendar')}
@@ -998,7 +1082,7 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
                 Calendar
               </button>
             )}
-            {canSee('finance') && (
+            {!isOwnerView && canSee('finance') && (
               <button
                 type="button"
                 onClick={() => onOpenApp('finance')}
@@ -1040,6 +1124,70 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
             )}
           </div>
         </section>
+
+        {/* Pinned Favorite Shortcuts (persisted per role) */}
+        {pinnedApps.length > 0 && (
+          <section aria-label="Pinned favorite apps" className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#58546B]">
+                <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
+                Pinned Favorites
+              </span>
+              <span className="text-[11px] font-medium text-[#58546B]">
+                Star any app below to pin up to 6
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {pinnedApps.map((app) => {
+                const Icon = app.icon;
+                return (
+                  <button
+                    key={`pin-${app.id}`}
+                    type="button"
+                    onClick={() => handleLaunchApp(app.id)}
+                    className="studio-card-sm px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:border-[var(--studio-accent)] hover:bg-[var(--studio-soft)] transition min-h-[48px]"
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#14121E] shrink-0 ${app.iconBoxClass}`}
+                      >
+                        <Icon className="h-4 w-4" />
+                      </span>
+                      <span className="font-display text-xs sm:text-sm font-extrabold text-[#14121E] truncate">
+                        {app.label}
+                      </span>
+                    </span>
+                    {typeof app.badgeCount === 'number' && app.badgeCount > 0 ? (
+                      <span className="rounded border border-[#14121E] bg-[var(--studio-pop)] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#14121E] tabular-nums shrink-0">
+                        {app.badgeCount}
+                      </span>
+                    ) : (
+                      <ArrowUpRight className="h-3.5 w-3.5 text-[#58546B] shrink-0" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            {recentApps.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-[#58546B] mr-1">
+                  <Clock className="h-3 w-3" />
+                  Jump Back In:
+                </span>
+                {recentApps.map((app) => (
+                  <button
+                    key={`recent-${app.id}`}
+                    type="button"
+                    onClick={() => handleLaunchApp(app.id)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#14121E]/25 bg-white px-2.5 py-1 text-[11px] font-bold text-[#14121E] hover:border-[var(--studio-accent)] hover:bg-[var(--studio-soft)] transition min-h-[32px]"
+                  >
+                    {app.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Team Urgent Discussions & Important Notes Board (visible to ALL internal members including Employees) */}
         {showImportantNotes && (
@@ -1126,38 +1274,54 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
           <div className="grid grid-cols-2 gap-2.5 sm:gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
             {filteredApps.map((app) => {
               const Icon = app.icon;
+              const isPinned = pinnedAppIds.includes(app.id);
               return (
-                <button
-                  key={app.id}
-                  type="button"
-                  onClick={() => onOpenApp(app.id)}
-                  className="group relative flex flex-col items-start justify-between rounded-2xl border-2 border-[#14121E] bg-white p-3.5 sm:p-4 text-left shadow-[2px_2px_0_#14121E] sm:shadow-[4px_4px_0_#14121E] transition-all duration-150 hover:-translate-x-0.5 hover:-translate-y-1 hover:bg-[var(--studio-soft)] hover:shadow-[5px_5px_0_#14121E] active:translate-x-0.5 active:translate-y-0.5 active:shadow-none focus:outline-none focus:ring-2 focus:ring-[var(--studio-accent)] min-h-[108px]"
-                >
-                  <div className="flex w-full items-start justify-between gap-2">
-                    <div
-                      className={`flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-xl border-2 border-[#14121E] shadow-[2px_2px_0_#14121E] transition-transform duration-150 group-hover:rotate-[-4deg] ${app.iconBoxClass}`}
-                    >
-                      <Icon className="h-5 w-5" />
+                <div key={app.id} className="group relative">
+                  <button
+                    type="button"
+                    onClick={() => handleLaunchApp(app.id)}
+                    className="flex w-full flex-col items-start justify-between rounded-2xl border-2 border-[#14121E] bg-white p-3.5 sm:p-4 text-left shadow-[2px_2px_0_#14121E] sm:shadow-[4px_4px_0_#14121E] transition-all duration-150 hover:-translate-x-0.5 hover:-translate-y-1 hover:bg-[var(--studio-soft)] hover:shadow-[5px_5px_0_#14121E] active:translate-x-0.5 active:translate-y-0.5 active:shadow-none focus:outline-none focus:ring-2 focus:ring-[var(--studio-accent)] min-h-[108px]"
+                  >
+                    <div className="flex w-full items-start justify-between gap-2 pr-7">
+                      <div
+                        className={`flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-xl border-2 border-[#14121E] shadow-[2px_2px_0_#14121E] transition-transform duration-150 group-hover:rotate-[-4deg] ${app.iconBoxClass}`}
+                      >
+                        <Icon className="h-5 w-5" />
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {typeof app.badgeCount === 'number' && app.badgeCount > 0 ? (
+                          <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-md border-2 border-[#14121E] bg-[var(--studio-pop)] px-1.5 font-mono text-xs font-extrabold tabular-nums text-[#14121E]">
+                            {app.badgeCount}
+                          </span>
+                        ) : (
+                          <ArrowUpRight className="h-3.5 w-3.5 text-[#58546B] opacity-0 group-hover:opacity-100 transition hidden sm:block" />
+                        )}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1">
-                      {typeof app.badgeCount === 'number' && app.badgeCount > 0 ? (
-                        <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-md border-2 border-[#14121E] bg-[var(--studio-pop)] px-1.5 font-mono text-xs font-extrabold tabular-nums text-[#14121E]">
-                          {app.badgeCount}
-                        </span>
-                      ) : (
-                        <ArrowUpRight className="h-3.5 w-3.5 text-[#58546B] opacity-0 group-hover:opacity-100 transition hidden sm:block" />
-                      )}
+                    <div className="mt-2.5 w-full min-w-0">
+                      <div className="font-display text-sm sm:text-base font-extrabold tracking-tight text-[#14121E] truncate">
+                        {app.label}
+                      </div>
+                      <div className="mt-0.5 text-[11px] sm:text-xs font-medium text-[#58546B] truncate">
+                        {app.subtitle}
+                      </div>
                     </div>
-                  </div>
-                  <div className="mt-2.5 w-full min-w-0">
-                    <div className="font-display text-sm sm:text-base font-extrabold tracking-tight text-[#14121E] truncate">
-                      {app.label}
-                    </div>
-                    <div className="mt-0.5 text-[11px] sm:text-xs font-medium text-[#58546B] truncate">
-                      {app.subtitle}
-                    </div>
-                  </div>
-                </button>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTogglePin(app.id)}
+                    aria-label={isPinned ? `Unpin ${app.label} from favorites` : `Pin ${app.label} to favorites`}
+                    aria-pressed={isPinned}
+                    title={isPinned ? 'Pinned to Favorites' : 'Pin to Favorites'}
+                    className={`absolute right-2.5 top-2.5 inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+                      isPinned
+                        ? 'border-[#14121E] bg-[#FEF3C7] text-amber-600'
+                        : 'border-transparent bg-transparent text-[#58546B] opacity-70 hover:opacity-100 hover:bg-[#F5F2EB]'
+                    }`}
+                  >
+                    <Star className={`h-3.5 w-3.5 ${isPinned ? 'fill-amber-400 text-amber-600' : ''}`} />
+                  </button>
+                </div>
               );
             })}
           </div>
