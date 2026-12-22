@@ -63,12 +63,14 @@ import {
   extractSmartCallTags,
 } from '../utils/smartAutomationSuite';
 import { CallHistoryStudyModal } from './CallHistoryStudyModal';
+import { CallStatsStrip } from './CallStatsStrip';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { Modal } from './Modal';
 import { PowerDialerModal } from './PowerDialerModal';
 import { VoiceCallNoteInput } from './VoiceCallNoteInput';
 import { VoiceFieldFillButton } from './VoiceFieldFillButton';
 import { parseVoiceFollowUpTranscript } from '../utils/voiceQuickAdd';
+import { startActiveCallSession } from '../utils/callTimerUtils';
 
 export interface FollowUpReminderPrefill {
   leadId: string;
@@ -609,6 +611,9 @@ export function FollowUpRemindersPanel({
           <div className="text-[11px] text-[#5B586B]">Notifying Owners &amp; Admins</div>
         </div>
       </div>
+
+      {/* Free Call Timer & Activity Stats Strip */}
+      <CallStatsStrip reminders={reminders} todayIso={todayIso} />
 
       {/* Daily Call & Visit Targets + Owner Leaderboard */}
       <div className="studio-card-sm overflow-hidden bg-white">
@@ -1211,6 +1216,15 @@ export function FollowUpRemindersPanel({
                       <a
                         href={telHref}
                         onClick={() => {
+                          startActiveCallSession({
+                            businessName: rem.businessName,
+                            contactName: rem.contactName,
+                            phone: rem.phone,
+                            reminderId: rem.id,
+                            leadId: rem.leadId || undefined,
+                            clientId: rem.clientId || undefined,
+                            source: 'follow_ups',
+                          });
                           onLogCallClick?.(rem.businessName);
                           if (automationConfig?.postCallSummaryPrompt !== false) {
                             setLastCalledReminder(rem);

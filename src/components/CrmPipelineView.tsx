@@ -33,6 +33,7 @@ import {
   resolveDealClientSnapshot,
   type DealClientSnapshot,
 } from '../utils/dealClientSnapshot';
+import { startActiveCallSession } from '../utils/callTimerUtils';
 import type {
   BillingCycle,
   Campaign,
@@ -1710,7 +1711,17 @@ export function CrmPipelineView({
                                   {snap?.telHref && (
                                     <a
                                       href={snap.telHref}
-                                      onClick={(e) => e.stopPropagation()}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        startActiveCallSession({
+                                          businessName: deal.companyName,
+                                          contactName: deal.contactName,
+                                          phone: snap.phone,
+                                          leadId: snap.matchedLead?.id,
+                                          clientId: snap.matchedClient?.id,
+                                          source: 'pipeline',
+                                        });
+                                      }}
                                       aria-label={`Call ${deal.contactName}`}
                                       title={`Call ${snap.phone}`}
                                       className="rounded border border-[#14121E] bg-[#CCFBF1] p-1 text-[#0F766E] hover:brightness-95"
@@ -2164,7 +2175,22 @@ export function CrmPipelineView({
                                     </span>
                                   )}
                                   {snap?.telHref && (
-                                    <a href={snap.telHref} className="rounded border border-[#14121E] bg-[#CCFBF1] p-0.5 text-[#0F766E]" title="Call">
+                                    <a
+                                      href={snap.telHref}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        startActiveCallSession({
+                                          businessName: deal.companyName,
+                                          contactName: deal.contactName,
+                                          phone: snap.phone,
+                                          leadId: snap.matchedLead?.id,
+                                          clientId: snap.matchedClient?.id,
+                                          source: 'pipeline',
+                                        });
+                                      }}
+                                      className="rounded border border-[#14121E] bg-[#CCFBF1] p-0.5 text-[#0F766E]"
+                                      title="Call"
+                                    >
                                       <PhoneCall className="w-3 h-3" />
                                     </a>
                                   )}
@@ -3215,6 +3241,16 @@ export function CrmPipelineView({
               {detailDealSnapshot.telHref && (
                 <a
                   href={detailDealSnapshot.telHref}
+                  onClick={() =>
+                    startActiveCallSession({
+                      businessName: detailDealSnapshot.companyName,
+                      contactName: detailDealSnapshot.contactName,
+                      phone: detailDealSnapshot.phone,
+                      leadId: detailDealSnapshot.matchedLead?.id,
+                      clientId: detailDealSnapshot.matchedClient?.id,
+                      source: 'pipeline',
+                    })
+                  }
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#CCFBF1] px-3 py-1.5 text-xs font-extrabold text-[#0F766E] hover:brightness-95"
                 >
                   <PhoneCall className="w-4 h-4" />

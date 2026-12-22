@@ -7,7 +7,7 @@ import {
   MessageSquarePlus,
   Trash2,
 } from 'lucide-react';
-import type { DeliverableTask } from '../types/erp';
+import type { Client, DeliverableTask } from '../types/erp';
 import {
   buildProofingNotesSummary,
   formatSecondsToTimestamp,
@@ -18,22 +18,26 @@ import {
   type ProofingNote,
 } from '../utils/agencyOpsSuite';
 import { generateSafeId } from '../utils/erpCalculations';
+import { buildProofingClientNudge } from '../utils/whatsappNudge';
 
 interface ProofingNotesPanelProps {
   ownerId: string;
   tasks: DeliverableTask[];
+  clients?: Client[];
   authorName?: string;
 }
 
 export function ProofingNotesPanel({
   ownerId,
   tasks,
+  clients = [],
   authorName = 'Client / Reviewer',
 }: ProofingNotesPanelProps) {
   const [notes, setNotes] = useState<ProofingNote[]>(() =>
     loadOpsStore<ProofingNote[]>('proofing_notes', ownerId, []),
   );
   const [selectedTaskId, setSelectedTaskId] = useState<string>(tasks[0]?.id ?? '');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'resolved'>('all');
   const [timestampInput, setTimestampInput] = useState('00:14');
   const [commentText, setCommentText] = useState('');
   const [copied, setCopied] = useState(false);
@@ -48,6 +52,22 @@ export function ProofingNotesPanel({
     if (!activeTask) return [];
     return sortProofingNotes(notes.filter((n) => n.taskId === activeTask.id));
   }, [notes, activeTask]);
+
+  const unresolvedCount = useMemo(
+    () => taskNotes.filter((n) => !n.resolved).length,
+    [taskNotes],
+  );
+
+  const visibleNotes = useMemo(() => {
+    if (statusFilter === 'open') return taskNotes.filter((n) => !n.resolved);
+    if (statusFilter === 'resolved') return taskNotes.filter((n) => n.resolved);
+    return taskNotes;
+  }, [taskNotes, statusFilter]);
+
+  const activeClient = useMemo(
+    () => (activeTask ? clients.find((c) => c.id === activeTask.clientId || c.name === activeTask.clientName) : undefined),
+    [clients, activeTask],
+  );
 
   const handleAddNote = (e: React.FormEvent) => {
     e.preventDefault();
@@ -84,6 +104,18 @@ export function ProofingNotesPanel({
     ? `https://wa.me/?text=${encodeURIComponent(buildProofingNotesSummary(activeTask.title, taskNotes))}`
     : '#';
 
+  const clientNudge = activeTask
+    ? buildProofingClientNudge(
+        activeTask,
+        activeClient,
+        unresolvedCount,
+        buildProofingNotesSummary(
+          activeTask.title,
+          taskNotes.filter((n) => !n.resolved),
+        ),
+      )
+    : null;
+
   return (
     <div className="space-y-4">
       <div className="studio-card bg-white p-4 space-y-3">
@@ -101,25 +133,40 @@ export function ProofingNotesPanel({
               </p>
             </div>
           </div>
-          {activeTask && taskNotes.length > 0 && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handleCopySummary()}
-                className="studio-btn-outline px-3 py-1.5 text-xs"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                {copied ? 'Copied!' : 'Copy List'}
-              </button>
-              <a
-                href={waUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#25D366] px-3 py-1.5 text-xs font-extrabold text-[#14121E]"
-              >
-                <MessageCircle className="w-3.5 h-3.5" />
-                Send to Editor
-              </a>
+          {activeTask && (
+            <div className="flex flex-wrap items-center gap-2">
+              {clientNudge && (
+                <a
+                  href={clientNudge.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3 py-1.5 text-xs font-extrabold text-[#14121E] hover:brightness-95"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  {unresolvedCount > 0 ? 'Nudge Client' : 'Client Sign-Off WA'}
+                </a>
+              )}
+              {taskNotes.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopySummary()}
+                    className="studio-btn-outline px-3 py-1.5 text-xs min-h-[36px]"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    {copied ? 'Copied!' : 'Copy List'}
+                  </button>
+                  <a
+                    href={waUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#25D366] px-3 py-1.5 text-xs font-extrabold text-[#14121E]"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    Send to Editor
+                  </a>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -176,13 +223,42 @@ export function ProofingNotesPanel({
             </button>
           </form>
 
+          {taskNotes.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `All (${taskNotes.length})` },
+                  { id: 'open', label: `Open (${unresolvedCount})` },
+                  { id: 'resolved', label: `Done (${taskNotes.length - unresolvedCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-extrabold transition ${
+                    statusFilter === tab.id
+                      ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40]'
+                      : 'border-[#14121E]/25 bg-white text-[#14121E] hover:bg-[#F5F2EB]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {taskNotes.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[#14121E]/25 p-6 text-center text-xs text-[#5B586B]">
               No review markers yet for <strong>{activeTask.title}</strong>. Add a timestamp above to begin proofing.
             </div>
+          ) : visibleNotes.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#14121E]/25 p-4 text-center text-xs text-[#5B586B]">
+              No notes match the selected filter.
+            </div>
           ) : (
             <div className="space-y-2">
-              {taskNotes.map((n, idx) => (
+              {visibleNotes.map((n, idx) => (
                 <div
                   key={n.id}
                   className={`rounded-xl border-2 border-[#14121E] p-3 flex flex-wrap items-center justify-between gap-2 transition ${

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Edit3,
+  MessageCircle,
   Pause,
   Play,
   Plus,
@@ -9,6 +10,7 @@ import {
   Workflow,
   Zap,
 } from 'lucide-react';
+import { buildCampaignStatusNudge } from '../utils/whatsappNudge';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import type {
   AutomationChannel,
@@ -698,6 +700,24 @@ export function CampaignsView({
                         </td>
                         <td className="py-3.5 px-4 text-right">
                           <div className="inline-flex items-center gap-1.5">
+                            <a
+                              href={
+                                buildCampaignStatusNudge(
+                                  c,
+                                  clients.find((cl) => cl.id === c.clientId || cl.name === c.clientName),
+                                  currency,
+                                  agencyName,
+                                ).whatsappUrl
+                              }
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={`Send live ${c.name} report to client on WhatsApp`}
+                              aria-label={`Send ${c.name} report on WhatsApp`}
+                              className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#DCFCE7] px-2 py-1 text-[11px] font-extrabold text-[#166534] hover:brightness-95 transition"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span className="hidden xl:inline">WA</span>
+                            </a>
                             <button
                               type="button"
                               onClick={() => toggleCampaignPause(c)}

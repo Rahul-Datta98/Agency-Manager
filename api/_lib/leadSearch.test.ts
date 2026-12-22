@@ -139,3 +139,18 @@ test('parseOverpassElements and filterAndSortLeads prioritize phone leads and fi
   assert.equal(phoneFiltered[0].name, 'Bandra Brew House');
   assert.equal(phoneFiltered[0].website, 'https://bandrabrew.in/');
 });
+
+test('handleLeadSearchRequest exposes live 15/min rateLimit metadata cleanly', async () => {
+  const { handleLeadSearchRequest, RATE_LIMIT_MAX_PER_MIN } = await import('./leadSearch');
+  assert.equal(RATE_LIMIT_MAX_PER_MIN, 15);
+  const res = await handleLeadSearchRequest({ query: 'cafe' }, '198.51.100.88');
+  assert.equal(res.status, 400);
+  const rl = res.body.rateLimit as {
+    limit: number;
+    remaining: number;
+    windowSeconds: number;
+  };
+  assert.equal(rl.limit, 15);
+  assert.equal(rl.remaining, 15);
+  assert.equal(rl.windowSeconds, 60);
+});

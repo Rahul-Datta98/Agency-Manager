@@ -1,18 +1,36 @@
 import { GoogleGenAI } from '@google/genai';
 import { checkRateLimit, type HandlerResult } from './aiHandlers.ts';
 
-// gemini-helium with thinking_level: "minimal" gives ultra-fast multimodal audio
-// understanding across Hinglish, Hindi, Bengali, and English in a single round-trip.
+// Stage 1: Dedicated speech transcription model (requires v1beta).
+export const TRANSCRIBE_VOICE_MODEL = 'gemini-3.5-transcribe';
+// Stage 2: High-accuracy comprehension & structured multilingual note extraction.
 export const FAST_VOICE_MODEL = 'gemini-helium';
 
-const MAX_AUDIO_BASE64_CHARS = 5_200_000; // ~3.8 MB raw audio (~2-3 min compressed webm/mp4)
+const MAX_AUDIO_BASE64_CHARS = 8_500_000; // ~6.3 MB raw audio (~4+ min opus or uploaded clip)
+const MAX_RAW_TEXT_CHARS = 4_000;
 
-function getGenAIClient(): GoogleGenAI | null {
+// Module-scope client cache keyed by apiKey so handlers reuse clients without re-instantiating per request,
+// while still reacting cleanly if GEMINI_API_KEY is rotated or unset in tests.
+let cachedKey = '';
+let cachedSharedAi: GoogleGenAI | null = null;
+let cachedAudioAi: GoogleGenAI | null = null;
+
+function readApiKey(): string | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
   }
-  return new GoogleGenAI({
+  return apiKey;
+}
+
+function ensureClients(): { ai: GoogleGenAI; audioAi: GoogleGenAI } | null {
+  const apiKey = readApiKey();
+  if (!apiKey) return null;
+  if (cachedKey === apiKey && cachedSharedAi && cachedAudioAi) {
+    return { ai: cachedSharedAi, audioAi: cachedAudioAi };
+  }
+  cachedKey = apiKey;
+  cachedSharedAi = new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
@@ -20,6 +38,17 @@ function getGenAIClient(): GoogleGenAI | null {
       },
     },
   });
+  // Audio transcription requires v1beta (@google/genai >= 3.0 defaults to v1).
+  cachedAudioAi = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  return { ai: cachedSharedAi, audioAi: cachedAudioAi };
 }
 
 function sanitizeText(value: unknown, maxLen = 800): string {
@@ -27,12 +56,25 @@ function sanitizeText(value: unknown, maxLen = 800): string {
   return value.trim().slice(0, maxLen);
 }
 
-function sanitizeStringArray(value: unknown, maxItems = 6, maxLen = 200): string[] {
+function sanitizeStringArray(value: unknown, maxItems = 12, maxLen = 220): string[] {
   if (!Array.isArray(value)) return [];
-  return value
-    .map((item) => sanitizeText(item, maxLen))
-    .filter(Boolean)
-    .slice(0, maxItems);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of value) {
+    const clean = sanitizeText(item, maxLen);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function sanitizeDateIso(value: unknown): string {
+  const raw = sanitizeText(value, 16);
+  return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : '';
 }
 
 function normalizeAudioMime(rawMime: unknown): string {
@@ -69,7 +111,7 @@ const VALID_OUTCOMES = new Set([
 
 const VALID_LANGUAGES = new Set(['auto', 'hinglish', 'hindi', 'bengali', 'english']);
 
-function extractJsonObject(interaction: unknown): Record<string, unknown> {
+function extractRawTextOutput(interaction: unknown): string {
   const rec = (interaction && typeof interaction === 'object' ? interaction : {}) as {
     output_text?: string;
     outputs?: Array<{ text?: string }>;
@@ -77,7 +119,11 @@ function extractJsonObject(interaction: unknown): Record<string, unknown> {
   const fallback = Array.isArray(rec.outputs)
     ? rec.outputs.map((item) => item?.text || '').join('').trim()
     : '';
-  const raw = (rec.output_text || fallback || '').trim();
+  return (rec.output_text || fallback || '').trim();
+}
+
+function extractJsonObject(interaction: unknown): Record<string, unknown> {
+  const raw = extractRawTextOutput(interaction);
   if (!raw) {
     throw new Error('AI returned an empty response.');
   }
@@ -102,8 +148,11 @@ function extractErrorMsg(error: unknown): string {
 const VOICE_NOTE_SCHEMA = {
   type: 'object',
   properties: {
+    originalTranscript: { type: 'string' },
+    englishTranslation: { type: 'string' },
     summaryText: { type: 'string' },
     detectedLanguage: { type: 'string', enum: ['hinglish', 'hindi', 'bengali', 'english'] },
+    mixedLanguages: { type: 'string' },
     suggestedOutcome: {
       type: 'string',
       enum: [
@@ -117,14 +166,29 @@ const VOICE_NOTE_SCHEMA = {
         'lost',
       ],
     },
+    keyPoints: { type: 'array', items: { type: 'string' } },
+    mentionedAmounts: { type: 'array', items: { type: 'string' } },
+    mentionedDates: { type: 'array', items: { type: 'string' } },
+    questionsAsked: { type: 'array', items: { type: 'string' } },
+    contactsMentioned: { type: 'array', items: { type: 'string' } },
+    suggestedFollowUpDate: { type: 'string' },
     clientObjection: { type: 'string' },
     nextAction: { type: 'string' },
     nextCallTalkTrack: { type: 'string' },
   },
   required: [
+    'originalTranscript',
+    'englishTranslation',
     'summaryText',
     'detectedLanguage',
+    'mixedLanguages',
     'suggestedOutcome',
+    'keyPoints',
+    'mentionedAmounts',
+    'mentionedDates',
+    'questionsAsked',
+    'contactsMentioned',
+    'suggestedFollowUpDate',
     'clientObjection',
     'nextAction',
     'nextCallTalkTrack',
@@ -151,15 +215,57 @@ const CALL_STUDY_SCHEMA = {
   ],
 };
 
+function buildTranscribePrompt(spokenLanguage: string): string {
+  const langClause =
+    spokenLanguage === 'auto'
+      ? 'The audio may switch freely between Hinglish, Hindi, Bengali, and English.'
+      : `Expected primary language: ${spokenLanguage} (may also mix English words, numbers, or brand names).`;
+  return [
+    'Transcribe EVERY word spoken in this audio verbatim with zero omissions and zero summarizing.',
+    langClause,
+    'Preserve exact names, phone numbers, email addresses, Instagram handles, rupee/price amounts, discounts, quantities, dates, times, promises, and questions.',
+    'Write each phrase in its natural spoken script/words (keep Hindi in Devanagari or Romanized Hinglish as spoken, Bengali in Bengali script or Romanized Banglish, English in English).',
+    'Return only the clean transcript text without commentary.',
+  ].join(' ');
+}
+
+async function transcribeWithAudioAi(
+  audioAi: GoogleGenAI,
+  cleanedBase64: string,
+  mimeType: string,
+  spokenLanguage: string,
+): Promise<string> {
+  const interaction = await audioAi.interactions.create({
+    model: TRANSCRIBE_VOICE_MODEL,
+    input: [
+      {
+        type: 'audio',
+        data: cleanedBase64,
+        mime_type: mimeType,
+      },
+      {
+        type: 'text',
+        text: buildTranscribePrompt(spokenLanguage),
+      },
+    ] as unknown as string,
+    store: false,
+  });
+  return extractRawTextOutput(interaction).slice(0, 6_000);
+}
+
 export async function handleVoiceCallNoteRequest(
   rawBody: unknown,
   clientIp: string,
   injectedAi?: GoogleGenAI,
+  injectedAudioAi?: GoogleGenAI,
 ): Promise<HandlerResult> {
   const rateError = checkRateLimit(`voice:${clientIp || 'unknown'}`);
   if (rateError) return rateError;
 
-  const ai = injectedAi || getGenAIClient();
+  const envClients = !injectedAi ? ensureClients() : null;
+  const ai = injectedAi || envClients?.ai || null;
+  const audioAi = injectedAudioAi || envClients?.audioAi || null;
+
   if (!ai) {
     return {
       status: 503,
@@ -173,58 +279,105 @@ export async function handleVoiceCallNoteRequest(
   const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as Record<string, unknown>;
   const audioBase64Raw = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
   const cleanedBase64 = audioBase64Raw.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
-  const rawText = sanitizeText(body.rawText, 1200);
+  const rawText = sanitizeText(body.rawText, MAX_RAW_TEXT_CHARS);
   const businessName = sanitizeText(body.businessName, 140) || 'this client';
   const contactName = sanitizeText(body.contactName, 100);
   const requestedLangRaw = sanitizeText(body.spokenLanguage, 24).toLowerCase();
   const spokenLanguage = VALID_LANGUAGES.has(requestedLangRaw) ? requestedLangRaw : 'auto';
   const mimeType = normalizeAudioMime(body.mimeType);
+  const todayIso = new Date().toISOString().slice(0, 10);
 
   if (!cleanedBase64 && !rawText) {
     return {
       status: 400,
-      body: { error: 'Record a voice note or enter rough text to convert.' },
+      body: { error: 'Record a voice note, upload audio, or enter rough text to convert.' },
     };
   }
 
   if (cleanedBase64.length > MAX_AUDIO_BASE64_CHARS) {
     return {
       status: 413,
-      body: { error: 'Voice recording is too long. Please keep each voice update under 2 minutes.' },
+      body: {
+        error:
+          'Audio file is too large. Please keep recordings under 4 minutes or uploaded clips under 6 MB.',
+      },
     };
+  }
+
+  // Stage 1: Dedicated verbatim transcription via gemini-3.5-transcribe (v1beta).
+  // If audioAi is unavailable or fails transiently, fall back cleanly to Stage 2 direct multimodal audio.
+  let stage1Transcript = '';
+  let pipelineUsed: 'transcribe+extract' | 'direct-audio' | 'text-only' = cleanedBase64
+    ? 'direct-audio'
+    : 'text-only';
+
+  if (cleanedBase64 && audioAi) {
+    try {
+      const transcribed = await transcribeWithAudioAi(audioAi, cleanedBase64, mimeType, spokenLanguage);
+      if (transcribed.trim()) {
+        stage1Transcript = transcribed.trim();
+        pipelineUsed = 'transcribe+extract';
+      }
+    } catch {
+      // Fall back to direct multimodal audio extraction below so reps never lose a recording.
+      pipelineUsed = 'direct-audio';
+    }
   }
 
   const languageHint =
     spokenLanguage === 'auto'
-      ? 'The speaker may speak Hinglish, Hindi, Bengali, English, or mix them together.'
-      : `The speaker selected language: ${spokenLanguage}.`;
+      ? 'The speaker may freely mix Hinglish, Hindi, Bengali (including Banglish), and English.'
+      : `The speaker selected language: ${spokenLanguage} (may also mix English words, numbers, or brand names).`;
 
   const instructions = [
-    'You convert fast sales call voice notes into clean, everyday plain-English CRM notes.',
-    'STRICT OUTPUT RULES:',
-    '- Always write ALL output fields ONLY in simple, clear English alphabet words (like texting a teammate in person).',
-    '- NEVER output Devanagari script, Bengali script, or raw word-for-word regional transcripts.',
-    '- Understand slang, filler words, mixed Hinglish ("kal call karna", "budget thoda tight hai"), Hindi, Bengali ("pore phone korben", "budget ektu kom", "kaaj ta bhalo legeche"), and English accurately.',
-    '- Keep summaryText concise (1-3 easy sentences) capturing EXACTLY what the client told us, requirements, pricing/budget, dates, and mood.',
-    '- Put any hesitation/concern into clientObjection (empty string if none).',
-    '- Put a short action label in nextAction (max 80 chars, e.g., "Send 20k reels quote and call Tuesday").',
-    '- Put a practical 1-2 sentence tip on what to say on the next call in nextCallTalkTrack.',
-    '- Choose the best suggestedOutcome from: connected, interested, callback, proposal_sent, objection, no_answer, won, lost.',
+    'You are an expert multilingual sales note-taker who NEVER misses a single detail said in Hinglish, Hindi, Bengali, or English.',
+    'Today date (for resolving relative words like "tomorrow", "kal", "porshu", "next Monday"): ' + todayIso,
+    'EXHAUSTIVE CAPTURE RULES:',
+    '- originalTranscript: Exact verbatim transcript in the spoken language(s) & script(s). Keep every word, number, name, price, and phrase.',
+    '- englishTranslation: Complete, faithful plain-English translation of EVERY sentence and detail spoken (do not summarize or skip anything). If spoken purely in English, clean up filler words while keeping every detail.',
+    '- summaryText: Clear everyday plain-English summary (2-4 crisp sentences, <= 580 chars) covering all core facts, client mood, pricing/budget, dates, and deliverables.',
+    '- keyPoints: Exhaustive array of EVERY distinct fact, requirement, preference, deliverable, promise, or decision mentioned (up to 12 items, plain English).',
+    '- mentionedAmounts: Every rupee amount, budget, quote, discount, fee, or quantity mentioned (e.g. "₹20,000/month", "12 reels", "10% discount"). Empty array if none.',
+    '- mentionedDates: Every date, weekday, time window, deadline, or callback time mentioned (e.g. "Tuesday 5 PM", "tomorrow evening"). Empty array if none.',
+    '- questionsAsked: Every question, doubt, or clarification requested by the client or speaker. Empty array if none.',
+    '- contactsMentioned: Every person name, phone number, email, handle, or business reference mentioned. Empty array if none.',
+    '- suggestedFollowUpDate: YYYY-MM-DD if a concrete follow-up day/date was mentioned (otherwise empty string "").',
+    '- mixedLanguages: Short human label of languages heard (e.g. "Bengali + English", "Hinglish", "Hindi", "English").',
+    '- clientObjection: Any hesitation, concern, budget worry, or blocker in plain English (empty string if none).',
+    '- nextAction: Crisp next step in plain English (max 140 chars).',
+    '- nextCallTalkTrack: Practical 1-2 sentence guide on what to say on the next call.',
+    '- suggestedOutcome: Best fit from connected, interested, callback, proposal_sent, objection, no_answer, won, lost.',
+    '- Understand everyday Hindi/Hinglish/Bengali idioms accurately (e.g., "kal call karna", "budget thoda tight hai", "pore phone korben", "budget ektu kom", "kaaj ta bhalo legeche", "partner er sathe kotha bole janabo").',
+    '- Keep ALL structured CRM fields (summaryText, keyPoints, mentionedAmounts, mentionedDates, questionsAsked, contactsMentioned, clientObjection, nextAction, nextCallTalkTrack, englishTranslation) in clean plain English. Preserve the exact spoken words/scripts ONLY inside originalTranscript.',
   ].join('\n');
 
-  const promptText = [
+  const promptParts = [
     `Client / Business: ${businessName}${contactName ? ` (Contact: ${contactName})` : ''}`,
     languageHint,
-    rawText ? `Rough typed note to clean up & translate to plain English:\n${rawText}` : '',
-    cleanedBase64
-      ? 'Listen to the attached voice note carefully and return the structured plain-English call update JSON immediately.'
-      : 'Convert the note above into the structured plain-English call update JSON immediately.',
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  ];
+
+  if (stage1Transcript) {
+    promptParts.push(
+      `VERBATIM AUDIO TRANSCRIPT (capture every single point from this transcript without skipping anything):\n${stage1Transcript}`,
+    );
+    if (rawText) {
+      promptParts.push(`Additional context / typed note:\n${rawText}`);
+    }
+    promptParts.push('Analyze the full transcript above and return the exhaustive structured JSON.');
+  } else if (cleanedBase64) {
+    if (rawText) {
+      promptParts.push(`Additional context / typed note:\n${rawText}`);
+    }
+    promptParts.push(
+      'Listen carefully to the entire attached audio recording from start to finish, transcribe every word into originalTranscript, translate everything into englishTranslation, and return the exhaustive structured JSON.',
+    );
+  } else {
+    promptParts.push(`Raw note to understand and structure:\n${rawText}`);
+    promptParts.push('Analyze the note above and return the exhaustive structured JSON.');
+  }
 
   const contentBlocks: Array<Record<string, unknown>> = [];
-  if (cleanedBase64) {
+  if (!stage1Transcript && cleanedBase64) {
     contentBlocks.push({
       type: 'audio',
       mime_type: mimeType,
@@ -233,7 +386,7 @@ export async function handleVoiceCallNoteRequest(
   }
   contentBlocks.push({
     type: 'text',
-    text: promptText,
+    text: promptParts.join('\n\n'),
   });
 
   try {
@@ -241,7 +394,7 @@ export async function handleVoiceCallNoteRequest(
       model: FAST_VOICE_MODEL,
       system_instruction: instructions,
       input: contentBlocks as unknown as string,
-      generation_config: { thinking_level: 'minimal' } as unknown as Record<string, unknown>,
+      generation_config: { thinking_level: 'medium' } as unknown as Record<string, unknown>,
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -273,18 +426,34 @@ export async function handleVoiceCallNoteRequest(
     const outcomeRaw = sanitizeText(parsed.suggestedOutcome, 24).toLowerCase();
     const suggestedOutcome = VALID_OUTCOMES.has(outcomeRaw) ? outcomeRaw : 'connected';
 
+    const originalTranscript = sanitizeText(stage1Transcript || parsed.originalTranscript || rawText, 6_000);
+    const englishTranslation = sanitizeText(parsed.englishTranslation, 4_000);
+
     return {
       status: 200,
       body: {
         note: {
           summaryText,
           detectedLanguage,
+          mixedLanguages: sanitizeText(parsed.mixedLanguages, 60),
           suggestedOutcome,
           clientObjection: sanitizeText(parsed.clientObjection, 240),
           nextAction: sanitizeText(parsed.nextAction, 160) || 'Follow-up call',
           nextCallTalkTrack: sanitizeText(parsed.nextCallTalkTrack, 300),
+          originalTranscript,
+          englishTranslation,
+          keyPoints: sanitizeStringArray(parsed.keyPoints, 12, 220),
+          mentionedAmounts: sanitizeStringArray(parsed.mentionedAmounts, 10, 80),
+          mentionedDates: sanitizeStringArray(parsed.mentionedDates, 10, 80),
+          questionsAsked: sanitizeStringArray(parsed.questionsAsked, 8, 220),
+          contactsMentioned: sanitizeStringArray(parsed.contactsMentioned, 8, 120),
+          suggestedFollowUpDate: sanitizeDateIso(parsed.suggestedFollowUpDate),
+          pipelineUsed,
         },
-        model: FAST_VOICE_MODEL,
+        model:
+          pipelineUsed === 'transcribe+extract'
+            ? `${TRANSCRIBE_VOICE_MODEL} + ${FAST_VOICE_MODEL}`
+            : FAST_VOICE_MODEL,
       },
     };
   } catch (error) {
@@ -300,7 +469,8 @@ export async function handleCallStudyRequest(
   const rateError = checkRateLimit(`study:${clientIp || 'unknown'}`);
   if (rateError) return rateError;
 
-  const ai = injectedAi || getGenAIClient();
+  const envClients = !injectedAi ? ensureClients() : null;
+  const ai = injectedAi || envClients?.ai || null;
   if (!ai) {
     return {
       status: 503,
@@ -360,7 +530,7 @@ export async function handleCallStudyRequest(
       model: FAST_VOICE_MODEL,
       system_instruction: systemInstruction,
       input: prompt,
-      generation_config: { thinking_level: 'minimal' } as unknown as Record<string, unknown>,
+      generation_config: { thinking_level: 'low' } as unknown as Record<string, unknown>,
       response_format: {
         type: 'text',
         mime_type: 'application/json',

@@ -32,7 +32,8 @@ test('buildCommandPaletteItems returns quick tools and apps when query is empty'
     appLabels: APP_LABELS,
   });
   assert.ok(res.items.length > 0);
-  assert.equal(res.items[0].label, 'Lead Datasheet (Upload & 1-Click Call)');
+  assert.equal(res.items[0].id, 'tool-lead-sheet');
+  assert.ok(res.items.some((item) => item.id === 'tool-approval-inbox'));
 });
 
 test('buildCommandPaletteItems searches invoices, campaigns, team members, leads, and recurring bills with prefix priority', () => {

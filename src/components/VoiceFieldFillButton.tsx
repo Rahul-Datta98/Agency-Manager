@@ -5,6 +5,14 @@ import {
   classifySpeechRecognitionError,
   getMicRecoveryHint,
 } from '../utils/micPermission';
+import { getSpeechRecognitionLang, mergeDictationSegments } from '../utils/voiceNoteFormatter';
+import type { VoiceInputLanguage } from '../types/erp';
+
+const QUICK_LANGS: { value: VoiceInputLanguage; label: string; title: string }[] = [
+  { value: 'english', label: 'EN', title: 'English / Hinglish (en-IN)' },
+  { value: 'hindi', label: 'HI', title: 'Hindi (hi-IN)' },
+  { value: 'bengali', label: 'BN', title: 'Bengali (bn-IN)' },
+];
 
 interface SpeechRecResultEvent {
   resultIndex: number;
@@ -40,6 +48,7 @@ export function VoiceFieldFillButton({
   compact = false,
 }: VoiceFieldFillButtonProps) {
   const { permission, requesting, requestPermission, refreshPermission } = useMicPermission();
+  const [speechLang, setSpeechLang] = useState<VoiceInputLanguage>('english');
   const [listening, setListening] = useState(false);
   const [liveText, setLiveText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -115,7 +124,7 @@ export function VoiceFieldFillButton({
     setLiveText('');
 
     const rec = new Ctor();
-    rec.lang = 'en-IN';
+    rec.lang = getSpeechRecognitionLang(speechLang);
     rec.continuous = true;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
@@ -127,12 +136,12 @@ export function VoiceFieldFillButton({
         const res = ev.results[i];
         const txt = res[0]?.transcript || '';
         if (res.isFinal) {
-          finalBufRef.current = `${finalBufRef.current} ${txt}`.trim();
+          finalBufRef.current = mergeDictationSegments(finalBufRef.current, txt);
         } else {
-          interim = `${interim} ${txt}`.trim();
+          interim = mergeDictationSegments(interim, txt);
         }
       }
-      const combined = `${finalBufRef.current} ${interim}`.trim();
+      const combined = mergeDictationSegments(finalBufRef.current, interim);
       liveRef.current = combined;
       setLiveText(combined);
     };
@@ -190,6 +199,25 @@ export function VoiceFieldFillButton({
             <span>Stop &amp; Fill</span>
           </button>
         )}
+
+        <div className="inline-flex items-center rounded-lg border border-[#14121E]/30 bg-white overflow-hidden">
+          {QUICK_LANGS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              disabled={listening}
+              onClick={() => setSpeechLang(opt.value)}
+              title={opt.title}
+              className={`px-2 py-1 text-[10px] font-extrabold transition ${
+                speechLang === opt.value
+                  ? 'bg-[#14121E] text-[#D7FF40]'
+                  : 'text-[#14121E] hover:bg-[#D7FF40]/40'
+              } disabled:opacity-60`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
 
         {!listening && filledSummary.length > 0 && !errorMsg && (
           <span className="inline-flex items-center gap-1 rounded-md border border-[#0F766E]/40 bg-[#CCFBF1] px-2 py-0.5 text-[10px] font-extrabold text-[#0F766E]">

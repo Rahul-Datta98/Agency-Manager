@@ -25,6 +25,7 @@ import {
 } from '../utils/smartAutomationSuite';
 import { Modal } from './Modal';
 import { VoiceFieldFillButton } from './VoiceFieldFillButton';
+import { startActiveCallSession } from '../utils/callTimerUtils';
 
 interface PowerDialerModalProps {
   open: boolean;
@@ -320,7 +321,18 @@ export function PowerDialerModal({
                 <a
                   ref={callLinkRef}
                   href={telHref}
-                  onClick={() => onLogCallClick?.(active.businessName)}
+                  onClick={() => {
+                    startActiveCallSession({
+                      businessName: active.businessName,
+                      contactName: active.contactName,
+                      phone: active.phone,
+                      reminderId: active.id,
+                      leadId: active.leadId || undefined,
+                      clientId: active.clientId || undefined,
+                      source: 'power_dialer',
+                    });
+                    onLogCallClick?.(active.businessName);
+                  }}
                   className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#22C55E] px-3 py-2.5 text-xs font-extrabold text-white shadow-[2px_2px_0_#14121E]"
                 >
                   <PhoneCall className="w-4 h-4" />

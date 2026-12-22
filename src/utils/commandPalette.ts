@@ -9,7 +9,9 @@ export type CommandActionId =
   | 'theme-light'
   | 'theme-obsidian'
   | 'theme-auto'
-  | 'toggle-density';
+  | 'toggle-density'
+  | 'open-approvals'
+  | 'open-digital-card';
 
 export interface CommandPaletteItem {
   id: string;
@@ -59,20 +61,54 @@ export function buildCommandPaletteItems(
     {
       id: 'tool-lead-sheet',
       kind: 'Tool',
-      label: 'Lead Datasheet (Upload & 1-Click Call)',
-      sub: 'Upload CSV lead sheets and call leads directly with a single click',
+      label: 'Lead Datasheet (Free Finder & 1-Click Call)',
+      sub: 'Upload CSV, search free OpenStreetMap leads (15/min), and call fast',
       nav: 'crm',
       crmTab: 'sheet',
-      keywords: 'datasheet sheet spreadsheet leads contacts csv upload call dial phone',
+      keywords: 'datasheet sheet spreadsheet leads contacts csv upload call dial phone free finder map',
+    },
+    {
+      id: 'tool-approval-inbox',
+      kind: 'Action',
+      label: 'Open Approval Inbox (Leaves, Bills & Scope)',
+      sub: 'One-tap approve, reject, or send WhatsApp nudges for pending items',
+      nav: 'home',
+      actionId: 'open-approvals',
+      keywords: 'approval inbox approve reject leave expense discount bill scope sign off whatsapp nudge',
+    },
+    {
+      id: 'tool-digital-card',
+      kind: 'Action',
+      label: 'Digital Business Card (QR & vCard)',
+      sub: 'Share your studio contact card in meetings and events',
+      nav: 'home',
+      actionId: 'open-digital-card',
+      keywords: 'qr business card vcard share contact',
     },
     {
       id: 'tool-follow-up-reminders',
       kind: 'Tool',
       label: 'Follow-Up & Calling Reminders',
-      sub: 'Timed client call reminders with what the client said & Admin alerts',
+      sub: 'Timed client call reminders with multilingual voice notes & call timer',
       nav: 'crm',
       crmTab: 'reminders',
-      keywords: 'follow up reminder call alert client remarks schedule callback',
+      keywords: 'follow up reminder call alert client remarks schedule callback voice timer',
+    },
+    {
+      id: 'tool-campaigns-wa',
+      kind: 'Tool',
+      label: 'Campaigns & Client WhatsApp Reports',
+      sub: 'Track Meta/Google ads spend, ROAS, and send 1-tap client updates',
+      nav: 'campaigns',
+      keywords: 'campaign ads meta google roas whatsapp report automation broadcast nps',
+    },
+    {
+      id: 'tool-proofing-notes',
+      kind: 'Tool',
+      label: 'Deliverables & Timestamped Proofing',
+      sub: 'Manage tasks, shoot call sheets, and send client review nudges',
+      nav: 'deliverables',
+      keywords: 'deliverables task proofing review timestamp video reel client sign off approval',
     },
     {
       id: 'tool-sales-leaderboard',
@@ -220,7 +256,15 @@ export function buildCommandPaletteItems(
       label: cmp.name,
       sub: `${cmp.clientName} · ${cmp.channel} · ${cmp.status}`,
       nav: 'campaigns' as NavSection,
-      keywords: `${cmp.channel} ${cmp.status} marketing ads`,
+      keywords: `${cmp.channel} ${cmp.status} marketing ads whatsapp report`,
+    })),
+    ...(dataset.automations ?? []).map((auto) => ({
+      id: `auto-${auto.id}`,
+      kind: 'Automation',
+      label: auto.name,
+      sub: `${auto.channel} · ${auto.status} · ${auto.enrolledCount} enrolled`,
+      nav: 'campaigns' as NavSection,
+      keywords: `${auto.trigger || ''} ${auto.actionSummary || ''} ${auto.channel} flow follow up automation`,
     })),
     ...dataset.calendarEvents.map((ev) => ({
       id: `cal-${ev.id}`,

@@ -27,6 +27,7 @@ import {
   Mic,
   PhoneCall,
   Plus,
+  Radar,
   RefreshCw,
   Route,
   Search,
@@ -43,6 +44,7 @@ import {
 import { findDuplicateLeadMatch } from '../utils/dealClientSnapshot';
 import { ConfirmDeleteButton, useCanDelete } from './ConfirmDeleteButton';
 import { SmartPasteLeadModal } from './SmartPasteLeadModal';
+import { AreaLeadFinderModal } from './AreaLeadFinderModal';
 import { VoiceCallNoteInput } from './VoiceCallNoteInput';
 import { VoiceQuickLeadButton } from './VoiceQuickLeadButton';
 import type { ParsedVoiceLead } from '../utils/voiceLeadParser';
@@ -133,6 +135,7 @@ import {
   type LeadDuplicateGroup,
   type WhatsAppTemplateId,
 } from '../utils/salesWorkflowUtils';
+import { startActiveCallSession } from '../utils/callTimerUtils';
 
 interface GeneratedCallScript {
   openingHook: string;
@@ -648,6 +651,7 @@ export function LeadContactSheetView({
   // Unified universal document upload & paste modal state
   const [importOpen, setImportOpen] = useState(false);
   const [smartPasteOpen, setSmartPasteOpen] = useState(false);
+  const [areaFinderOpen, setAreaFinderOpen] = useState(false);
   const [importText, setImportText] = useState('');
   const [importDefaultGenerator, setImportDefaultGenerator] = useState('');
   const [importDefaultSource, setImportDefaultSource] =
@@ -1280,6 +1284,15 @@ export function LeadContactSheetView({
   };
 
   const handleDialClick = (lead: LeadContact) => {
+    if (lead.phone.trim()) {
+      startActiveCallSession({
+        businessName: lead.businessName,
+        contactName: lead.contactPerson,
+        phone: lead.phone,
+        leadId: lead.id,
+        source: 'lead_sheet',
+      });
+    }
     onLogCallClick?.(lead);
     if (automationConfig?.postCallSummaryPrompt !== false) {
       setLastCalledLead(lead);
@@ -2228,6 +2241,18 @@ export function LeadContactSheetView({
             )}
             <button
               type="button"
+              onClick={() => setAreaFinderOpen(true)}
+              title="Search free local leads from OpenStreetMap (up to 15 live searches/min)"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border-2 border-[#14121E] bg-[#CCFBF1] px-2.5 py-1 text-[11px] font-extrabold text-[#0F766E] hover:bg-[#D7FF40] hover:text-[#14121E] transition"
+            >
+              <Radar className="w-3.5 h-3.5" />
+              <span>Find Free Leads</span>
+              <span className="rounded bg-[#0F766E] px-1 py-0.5 font-mono text-[9px] font-black text-white">
+                15/min
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => setSmartPasteOpen(true)}
               className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border-2 border-[#14121E] bg-[#D7FF40] px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:brightness-95 transition"
             >
@@ -2560,6 +2585,18 @@ export function LeadContactSheetView({
           todayIso={formatIsoDateLocal(new Date())}
           onClose={() => setSmartPasteOpen(false)}
           onCreateLead={onCreateLeadContact}
+          onNotify={onNotify}
+        />
+
+        <AreaLeadFinderModal
+          open={areaFinderOpen}
+          ownerId={ownerId}
+          currentUserName={currentUserName || 'Team'}
+          todayIso={todayIso}
+          existingLeads={leadContacts}
+          onClose={() => setAreaFinderOpen(false)}
+          onCreateLead={onCreateLeadContact}
+          onBulkCreateLeads={onBulkCreateLeadContacts}
           onNotify={onNotify}
         />
 

@@ -1161,7 +1161,7 @@ export function DeliverablesView({
           onEditTask={(task) => openEditModal(task)}
         />
       ) : viewMode === 'proofing' ? (
-        <ProofingNotesPanel ownerId={ownerId} tasks={filteredTasks} />
+        <ProofingNotesPanel ownerId={ownerId} tasks={filteredTasks} clients={clients} />
       ) : viewMode === 'callsheets' ? (
         <ShootCallSheetsPanel
           ownerId={ownerId}

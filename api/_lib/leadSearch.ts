@@ -50,8 +50,8 @@ const OVERPASS_ENDPOINTS = [
 const USER_AGENT = 'DesiMuchadsERP/1.0 (Agency Lead Finder; contact: ops@desimuchads.in)';
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 60;
-const RATE_LIMIT_WINDOW_MS = 60 * 1000;
-const RATE_LIMIT_MAX_PER_MIN = 15;
+export const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+export const RATE_LIMIT_MAX_PER_MIN = 15;
 
 interface CacheEntry {
   expiresAt: number;
@@ -482,17 +482,45 @@ export function filterAndSortLeads(
   });
 }
 
-function checkLeadSearchRateLimit(ip: string): boolean {
+export interface LeadSearchRateLimitInfo {
+  limit: number;
+  remaining: number;
+  resetInSeconds: number;
+  windowSeconds: number;
+}
+
+function getRateLimitSnapshot(ip: string, now = Date.now()): LeadSearchRateLimitInfo {
+  const bucket = ipRateBuckets.get(ip) ?? [];
+  const recent = bucket.filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS);
+  const oldest = recent[0];
+  const resetInSeconds =
+    recent.length >= RATE_LIMIT_MAX_PER_MIN && oldest
+      ? Math.max(1, Math.ceil((RATE_LIMIT_WINDOW_MS - (now - oldest)) / 1000))
+      : oldest
+        ? Math.max(1, Math.ceil((RATE_LIMIT_WINDOW_MS - (now - oldest)) / 1000))
+        : 60;
+  return {
+    limit: RATE_LIMIT_MAX_PER_MIN,
+    remaining: Math.max(0, RATE_LIMIT_MAX_PER_MIN - recent.length),
+    resetInSeconds,
+    windowSeconds: Math.round(RATE_LIMIT_WINDOW_MS / 1000),
+  };
+}
+
+function consumeLeadSearchRateLimit(ip: string): {
+  allowed: boolean;
+  rateLimit: LeadSearchRateLimitInfo;
+} {
   const now = Date.now();
   const bucket = ipRateBuckets.get(ip) ?? [];
   const recent = bucket.filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS);
   if (recent.length >= RATE_LIMIT_MAX_PER_MIN) {
     ipRateBuckets.set(ip, recent);
-    return false;
+    return { allowed: false, rateLimit: getRateLimitSnapshot(ip, now) };
   }
   recent.push(now);
   ipRateBuckets.set(ip, recent);
-  return true;
+  return { allowed: true, rateLimit: getRateLimitSnapshot(ip, now) };
 }
 
 async function fetchWithTimeout(
@@ -727,18 +755,14 @@ export async function handleLeadSearchRequest(
   rawBody: unknown,
   clientIp: string,
 ): Promise<LeadSearchHandlerResponse> {
-  if (!checkLeadSearchRateLimit(clientIp)) {
-    return {
-      status: 429,
-      body: { error: 'Too many lead searches right now. Please wait 30 seconds and try again.' },
-    };
-  }
-
   const validation = validateLeadSearchInput(rawBody);
   if (!validation.valid) {
     return {
       status: 400,
-      body: { error: validation.error || 'Invalid lead search request.' },
+      body: {
+        error: validation.error || 'Invalid lead search request.',
+        rateLimit: getRateLimitSnapshot(clientIp),
+      },
     };
   }
 
@@ -755,11 +779,27 @@ export async function handleLeadSearchRequest(
     pq: normalizePhoneDigits(effectivePhoneFilter),
   });
 
+  // Serve cached results instantly without consuming a live OpenStreetMap search slot.
   const cached = searchCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return {
       status: 200,
-      body: { ...cached.result, cached: true },
+      body: {
+        ...cached.result,
+        cached: true,
+        rateLimit: getRateLimitSnapshot(clientIp),
+      },
+    };
+  }
+
+  const rl = consumeLeadSearchRateLimit(clientIp);
+  if (!rl.allowed) {
+    return {
+      status: 429,
+      body: {
+        error: `Free limit reached (${RATE_LIMIT_MAX_PER_MIN} live searches/min). Try again in ${rl.rateLimit.resetInSeconds}s.`,
+        rateLimit: rl.rateLimit,
+      },
     };
   }
 
@@ -847,7 +887,10 @@ export async function handleLeadSearchRequest(
 
     return {
       status: 200,
-      body: result as unknown as Record<string, unknown>,
+      body: {
+        ...result,
+        rateLimit: rl.rateLimit,
+      } as unknown as Record<string, unknown>,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to reach OpenStreetMap right now.';
@@ -855,6 +898,7 @@ export async function handleLeadSearchRequest(
       status: 502,
       body: {
         error: `Free OpenStreetMap directory is temporarily busy (${msg}). Try again or narrow the search radius.`,
+        rateLimit: rl.rateLimit,
       },
     };
   }

@@ -206,6 +206,7 @@ import {
 } from './components/PWAInstallButton';
 import { MobileQuickActionFab } from './components/MobileQuickActionFab';
 import { MobileMicPermissionBanner } from './components/MobileMicPermissionBanner';
+import { CallReturnTrackerBar } from './components/CallReturnTrackerBar';
 import { AutomationCommandBar } from './components/AutomationCommandBar';
 import {
   coerceUiAccentPreset,
@@ -1203,7 +1204,9 @@ export default function App() {
         setSyncState('live');
         return true;
       } catch (err) {
-        const classified = classifySyncError(err, user.emailVerified, fallbackMsg);
+        const classified = classifySyncError(err, user.emailVerified, fallbackMsg, {
+          operation: 'write',
+        });
         setSyncState(classified.kind === 'offline' ? 'offline_cached' : 'error');
         setAuthError(classified.message);
         return false;
@@ -1379,6 +1382,7 @@ export default function App() {
           err,
           firebaseUser.emailVerified,
           'Could not load cloud records. Please check your connection and retry.',
+          { operation: 'read', area: 'workspace' },
         );
         setSyncState(classified.kind === 'offline' ? 'offline_cached' : 'error');
         setAuthError(classified.message);
@@ -1724,11 +1728,12 @@ export default function App() {
           );
         },
         onQuota: bumpQuota,
-        onError: (_path, err) => {
+        onError: (path, err) => {
           const classified = classifySyncError(
             err,
             userEmailVerified,
             'Live Firebase sync paused. Check your connection or sign in again.',
+            { operation: 'sync', area: path },
           );
           setSyncState(classified.kind === 'offline' ? 'offline_cached' : 'error');
           setAuthError(classified.message);
@@ -5596,6 +5601,16 @@ export default function App() {
         setCommandOpen(false);
         return;
       }
+      if (res.actionId === 'open-approvals') {
+        setApprovalInboxOpen(true);
+        setCommandOpen(false);
+        return;
+      }
+      if (res.actionId === 'open-digital-card') {
+        setDigitalCardOpen(true);
+        setCommandOpen(false);
+        return;
+      }
       if (res.nav === 'crm' && res.crmTab) {
         openCrmTab(res.crmTab);
       } else {
@@ -6268,12 +6283,26 @@ export default function App() {
         <div className="px-3 sm:px-8 pt-4 max-w-6xl w-full mx-auto">
           <div
             role="alert"
-            className="p-3.5 text-xs font-bold text-[#9F1239] bg-[#FFE4E6] border-2 border-[#14121E] rounded-2xl flex items-center justify-between gap-4"
+            className="p-3.5 text-xs font-bold text-[#9F1239] bg-[#FFE4E6] border-2 border-[#14121E] rounded-2xl flex flex-wrap items-center justify-between gap-3"
           >
-            <span>{authError}</span>
-            <button type="button" onClick={() => setAuthError(null)} className="underline shrink-0">
-              Dismiss
-            </button>
+            <span className="min-w-0 flex-1">{authError}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthError(null);
+                    void refreshCloudWorkspace(user, ownerId);
+                  }}
+                  className="rounded-lg border border-[#9F1239] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#9F1239] hover:bg-[#D7FF40] hover:text-[#14121E] hover:border-[#14121E]"
+                >
+                  Retry Sync
+                </button>
+              )}
+              <button type="button" onClick={() => setAuthError(null)} className="underline">
+                Dismiss
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -6652,16 +6681,30 @@ export default function App() {
           {authError && (
             <div
               role="alert"
-              className="p-3.5 text-xs font-bold text-[#9F1239] bg-[#FFE4E6] border-2 border-[#14121E] rounded-2xl flex items-center justify-between gap-4"
+              className="p-3.5 text-xs font-bold text-[#9F1239] bg-[#FFE4E6] border-2 border-[#14121E] rounded-2xl flex flex-wrap items-center justify-between gap-3"
             >
-              <span>{authError}</span>
-              <button
-                type="button"
-                onClick={() => setAuthError(null)}
-                className="underline shrink-0"
-              >
-                Dismiss
-              </button>
+              <span className="min-w-0 flex-1">{authError}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {user && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthError(null);
+                      void refreshCloudWorkspace(user, ownerId);
+                    }}
+                    className="rounded-lg border border-[#9F1239] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#9F1239] hover:bg-[#D7FF40] hover:text-[#14121E] hover:border-[#14121E]"
+                  >
+                    Retry Sync
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setAuthError(null)}
+                  className="underline"
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
           )}
 
@@ -7611,6 +7654,15 @@ export default function App() {
         <>
           <MobileMicPermissionBanner
             onGranted={() => showToast('Microphone enabled for voice input.')}
+          />
+          <CallReturnTrackerBar
+            ownerId={ownerId}
+            currentUserName={currentOwnerDisplayName}
+            todayIso={getLocalDateString(new Date())}
+            reminders={data.followUpReminders ?? []}
+            onUpdateReminder={handleUpdateFollowUpReminder}
+            onCreateReminder={handleCreateFollowUpReminder}
+            onNotify={(msg) => showToast(msg)}
           />
           <MobileQuickActionFab
             isClockedIn={Boolean(

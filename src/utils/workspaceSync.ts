@@ -448,13 +448,55 @@ export interface SyncErrorClassification {
   message: string;
 }
 
+export type SyncErrorOperation = 'read' | 'write' | 'sync';
+
+export interface SyncErrorContext {
+  operation?: SyncErrorOperation;
+  area?: string;
+}
+
+const AREA_LABELS: Record<string, string> = {
+  owner_notes: 'Owner Notes',
+  followUpReminders: 'Follow-Up Reminders',
+  leadContacts: 'Lead Datasheet',
+  timeEntries: 'Time Logs',
+  recurringExpenses: 'Recurring Bills',
+  employeeProfiles: 'Team Profiles',
+  leaveRequests: 'Leave Requests',
+  attendanceLogs: 'Attendance',
+  creativeAssets: 'Creative Assets',
+  mediaPlans: 'Media Plans',
+  utmLinks: 'UTM Links',
+  commsBroadcasts: 'Marketing Broadcasts',
+  npsSurveys: 'NPS Surveys',
+  knowledgeDocs: 'Knowledge Wiki',
+  calendarEvents: 'Calendar',
+  shiftRoster: 'Shift Roster',
+  shootCallSheets: 'Shoot Call Sheets',
+  leadRoutingRules: 'Lead Routing Rules',
+};
+
+export function formatSyncAreaLabel(rawPath: string | undefined): string {
+  const clean = String(rawPath || '').trim();
+  if (!clean) return 'this section';
+  const segment = clean.split('/').filter(Boolean).pop() || clean;
+  if (AREA_LABELS[segment]) return AREA_LABELS[segment];
+  return segment
+    .replace(/[_-]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 export function classifySyncError(
   err: unknown,
   emailVerified: boolean,
   fallbackMessage = 'Could not sync change to Firebase. Check your internet connection and retry.',
+  context?: SyncErrorContext,
 ): SyncErrorClassification {
   const raw = err instanceof Error ? err.message : String(err ?? '');
   const lower = raw.toLowerCase();
+  const op: SyncErrorOperation = context?.operation ?? 'write';
+  const areaLabel = context?.area ? formatSyncAreaLabel(context.area) : 'this section';
 
   if (lower.includes('quota exceeded') || lower.includes('resource-exhausted')) {
     return {
@@ -475,10 +517,17 @@ export function classifySyncError(
           'Verify your email address first (click the verification link in your inbox, then tap "I Verified — Sync Now") or sign in with Google for instant Firebase sync.',
       };
     }
+    if (op === 'read' || op === 'sync') {
+      return {
+        kind: 'permission_denied',
+        message: `Live sync couldn't read ${areaLabel} due to workspace permissions. Your saved data is safe — ask an owner to confirm access in Admin Panel, or tap Retry Sync.`,
+      };
+    }
     return {
       kind: 'permission_denied',
-      message:
-        'Firebase rejected this save due to workspace permissions. Make sure your account has edit access in Desi Muchads Admin Panel.',
+      message: context?.area
+        ? `Couldn't save changes to ${areaLabel} due to workspace permissions. Ask an owner to confirm edit access in Admin Panel, then retry.`
+        : 'Firebase rejected this save due to workspace permissions. Make sure your account has edit access in Desi Muchads Admin Panel.',
     };
   }
 

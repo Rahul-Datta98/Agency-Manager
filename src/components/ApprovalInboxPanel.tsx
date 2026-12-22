@@ -5,9 +5,11 @@ import {
   CheckCheck,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   Eye,
   FileBadge2,
   Inbox,
+  MessageCircle,
   Receipt,
   Repeat,
   Search,
@@ -29,6 +31,7 @@ import {
 } from '../utils/agencyOpsSuite';
 import { formatCurrencyExact } from '../utils/erpCalculations';
 import { getTodayIsoLocal } from '../utils/recurringExpenses';
+import { buildApprovalNudgeMessage, buildWhatsAppNudgeUrl } from '../utils/whatsappNudge';
 import { Modal } from './Modal';
 
 interface ApprovalInboxPanelProps {
@@ -83,6 +86,7 @@ export function ApprovalInboxPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [confirmApproveAll, setConfirmApproveAll] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [previewImg, setPreviewImg] = useState<{ title: string; url: string } | null>(null);
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
 
@@ -370,27 +374,57 @@ export function ApprovalInboxPanel({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 pt-2 border-t border-[#14121E]/10">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleApprove(item)}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3 py-2 min-h-[40px] text-xs font-extrabold text-[#14121E] shadow-[2px_2px_0_#14121E] hover:brightness-95 transition disabled:opacity-60"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    {item.kind === 'vendor_bill' ? 'Post Bill' : 'Approve'}
-                  </button>
-                  {item.kind !== 'vendor_bill' && (
+                <div className="space-y-2 pt-2 border-t border-[#14121E]/10">
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={() => void handleReject(item)}
-                      className="inline-flex items-center justify-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-3 py-2 min-h-[40px] text-xs font-extrabold text-[#9F1239] hover:bg-[#FDA4AF] transition disabled:opacity-60"
+                      onClick={() => void handleApprove(item)}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3 py-2 min-h-[40px] text-xs font-extrabold text-[#14121E] shadow-[2px_2px_0_#14121E] hover:brightness-95 transition disabled:opacity-60"
                     >
-                      <X className="w-3.5 h-3.5" />
-                      {item.kind === 'scope_review' ? 'Revise' : 'Reject'}
+                      <Check className="w-3.5 h-3.5" />
+                      {item.kind === 'vendor_bill' ? 'Post Bill' : 'Approve'}
                     </button>
-                  )}
+                    {item.kind !== 'vendor_bill' && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleReject(item)}
+                        className="inline-flex items-center justify-center gap-1 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-3 py-2 min-h-[40px] text-xs font-extrabold text-[#9F1239] hover:bg-[#FDA4AF] transition disabled:opacity-60"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        {item.kind === 'scope_review' ? 'Revise' : 'Reject'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <a
+                      href={buildWhatsAppNudgeUrl(buildApprovalNudgeMessage(item, currency))}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-[#16A34A] bg-[#DCFCE7] px-2.5 py-1.5 min-h-[34px] text-[11px] font-extrabold text-[#166534] hover:brightness-95 transition"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      WhatsApp Nudge
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const msg = buildApprovalNudgeMessage(item, currency);
+                        void navigator.clipboard?.writeText(msg);
+                        setCopiedId(item.id);
+                        window.setTimeout(() => setCopiedId((p) => (p === item.id ? null : p)), 1600);
+                      }}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#14121E]/25 bg-[#FAF7F0] px-2.5 py-1.5 min-h-[34px] text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition"
+                    >
+                      {copiedId === item.id ? (
+                        <Check className="w-3 h-3" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                      {copiedId === item.id ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
                 </div>
               </div>
             );

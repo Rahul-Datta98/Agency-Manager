@@ -293,6 +293,16 @@ test('classifySyncError distinguishes unverified email from role permissions and
   );
   assert.equal(verifiedPerm.kind, 'permission_denied');
 
+  const syncReadPerm = classifySyncError(
+    new Error('FirebaseError: Missing or insufficient permissions.'),
+    true,
+    'Sync failed',
+    { operation: 'sync', area: 'followUpReminders' },
+  );
+  assert.equal(syncReadPerm.kind, 'permission_denied');
+  assert.match(syncReadPerm.message, /couldn't read Follow-Up Reminders/i);
+  assert.doesNotMatch(syncReadPerm.message, /rejected this save/i);
+
   const offline = classifySyncError(
     new Error('Failed to get document because the client is offline.'),
     true,

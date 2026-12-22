@@ -108,11 +108,11 @@ export function createApiApp(): express.Express {
     },
   );
 
-  // Voice call note upload route (Hinglish/Hindi/Bengali/English audio -> plain English CRM note)
+  // Voice call note upload route (Hinglish/Hindi/Bengali/English audio -> verbatim transcript + full CRM notes)
   app.post(
     '/api/ai/voice-call-note',
     requireAuthenticatedCaller,
-    express.json({ limit: '6mb' }),
+    express.json({ limit: '10mb' }),
     async (req, res) => {
       const result = await handleVoiceCallNoteRequest(req.body, getClientIp(req));
       res.status(result.status).json(result.body);
