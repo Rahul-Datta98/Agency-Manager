@@ -29,6 +29,7 @@ import type {
   CreativeAsset,
   Deal,
   DeliverableTask,
+  EmployeeActivationRecord,
   EmployeePdfDocument,
   EmployeeProfile,
   Expense,
@@ -1951,4 +1952,250 @@ export async function deleteEmployeePdfDocument(
     // Non-fatal if employee had no uploaded PDF
   }
 }
+
+function mapEmployeeActivationDoc(
+  id: string,
+  raw: Record<string, unknown>,
+): EmployeeActivationRecord {
+  const created = raw.createdAt as { toMillis?: () => number } | undefined;
+  const updated = raw.updatedAt as { toMillis?: () => number } | undefined;
+  return {
+    uid: String(raw.uid ?? id),
+    ownerId: String(raw.ownerId ?? 'desi_muchads_hq'),
+    employeeCode: String(raw.employeeCode ?? ''),
+    fullName: String(raw.fullName ?? ''),
+    email: String(raw.email ?? ''),
+    phone: String(raw.phone ?? ''),
+    department: String(raw.department ?? 'Account Mgmt') as EmployeeActivationRecord['department'],
+    authProvider: raw.authProvider === 'google' ? 'google' : 'password',
+    passwordSet: Boolean(raw.passwordSet),
+    emailVerified: Boolean(raw.emailVerified),
+    onboardingCompleted: Boolean(raw.onboardingCompleted),
+    status:
+      raw.status === 'approved' || raw.status === 'rejected' ? raw.status : 'pending_approval',
+    assignedRole:
+      raw.assignedRole === 'owner' ||
+      raw.assignedRole === 'account_manager' ||
+      raw.assignedRole === 'creative_media' ||
+      raw.assignedRole === 'client_viewer'
+        ? raw.assignedRole
+        : '',
+    adminNote: String(raw.adminNote ?? ''),
+    ...(typeof created?.toMillis === 'function' ? { createdAtMs: created.toMillis() } : {}),
+    ...(typeof updated?.toMillis === 'function' ? { updatedAtMs: updated.toMillis() } : {}),
+  };
+}
+
+/**
+ * Registers or updates the signed-in user's own `/employeeActivations/{uid}` request.
+ * Never writes passwords — only safe profile metadata and Firebase Auth status flags.
+ */
+export async function upsertSelfEmployeeActivation(
+  record: Omit<EmployeeActivationRecord, 'createdAtMs' | 'updatedAtMs'>,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<EmployeeActivationRecord> {
+  const ref = doc(db, 'employeeActivations', record.uid);
+  try {
+    const existingSnap = await getDoc(ref);
+    onQuota({ reads: 1 });
+    if (existingSnap.exists()) {
+      const existing = mapEmployeeActivationDoc(existingSnap.id, existingSnap.data());
+      if (existing.status === 'pending_approval') {
+        await updateDoc(ref, {
+          fullName: record.fullName.trim().slice(0, 120) || existing.fullName,
+          phone: record.phone.trim().slice(0, 40) || existing.phone,
+          department: record.department || existing.department,
+          onboardingCompleted: record.onboardingCompleted || existing.onboardingCompleted,
+          emailVerified: record.emailVerified,
+          updatedAt: serverTimestamp(),
+        });
+        onQuota({ writes: 1 });
+        return {
+          ...existing,
+          fullName: record.fullName.trim().slice(0, 120) || existing.fullName,
+          phone: record.phone.trim().slice(0, 40) || existing.phone,
+          department: record.department || existing.department,
+          onboardingCompleted: record.onboardingCompleted || existing.onboardingCompleted,
+          emailVerified: record.emailVerified,
+        };
+      }
+      return existing;
+    }
+
+    await setDoc(ref, {
+      ownerId: 'desi_muchads_hq',
+      uid: record.uid,
+      employeeCode: record.employeeCode.trim().toUpperCase().slice(0, 40),
+      fullName: record.fullName.trim().slice(0, 120) || 'New Employee',
+      email: normalizeEmail(record.email).slice(0, 160),
+      phone: record.phone.trim().slice(0, 40),
+      department: record.department,
+      authProvider: record.authProvider,
+      passwordSet: record.authProvider === 'password',
+      emailVerified: Boolean(record.emailVerified),
+      onboardingCompleted: Boolean(record.onboardingCompleted),
+      status: 'pending_approval',
+      assignedRole: '',
+      adminNote: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    onQuota({ writes: 1 });
+    return {
+      ...record,
+      ownerId: 'desi_muchads_hq',
+      email: normalizeEmail(record.email).slice(0, 160),
+      status: 'pending_approval',
+      assignedRole: '',
+      adminNote: '',
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `employeeActivations/${record.uid}`);
+  }
+}
+
+export async function fetchMyEmployeeActivation(
+  uid: string,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<EmployeeActivationRecord | null> {
+  try {
+    const snap = await getDoc(doc(db, 'employeeActivations', uid));
+    onQuota({ reads: 1 });
+    if (!snap.exists()) return null;
+    return mapEmployeeActivationDoc(snap.id, snap.data());
+  } catch (error) {
+    recordDiagnosticError({
+      source: 'firebase',
+      code: 'read-failed',
+      target: `employeeActivations/${uid}`,
+      error,
+    });
+    return null;
+  }
+}
+
+export async function updateMyEmployeeActivation(
+  uid: string,
+  patch: {
+    fullName?: string;
+    phone?: string;
+    department?: EmployeeActivationRecord['department'];
+    onboardingCompleted?: boolean;
+    emailVerified?: boolean;
+  },
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<void> {
+  const ref = doc(db, 'employeeActivations', uid);
+  try {
+    const safePatch: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof patch.fullName === 'string' && patch.fullName.trim()) {
+      safePatch.fullName = patch.fullName.trim().slice(0, 120);
+    }
+    if (typeof patch.phone === 'string') {
+      safePatch.phone = patch.phone.trim().slice(0, 40);
+    }
+    if (patch.department) {
+      safePatch.department = patch.department;
+    }
+    if (typeof patch.onboardingCompleted === 'boolean') {
+      safePatch.onboardingCompleted = patch.onboardingCompleted;
+    }
+    if (typeof patch.emailVerified === 'boolean') {
+      safePatch.emailVerified = patch.emailVerified;
+    }
+    await updateDoc(ref, safePatch);
+    onQuota({ writes: 1 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `employeeActivations/${uid}`);
+  }
+}
+
+export function subscribeEmployeeActivations(
+  workspaceOwnerId: string,
+  onUpdate: (items: EmployeeActivationRecord[]) => void,
+  onError?: (err: unknown) => void,
+): Unsubscribe {
+  const q = query(
+    collection(db, 'employeeActivations'),
+    where('ownerId', '==', workspaceOwnerId),
+    limit(150),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const rows = snapshot.docs
+        .map((d) => mapEmployeeActivationDoc(d.id, d.data()))
+        .sort((a, b) => {
+          if (a.status === 'pending_approval' && b.status !== 'pending_approval') return -1;
+          if (b.status === 'pending_approval' && a.status !== 'pending_approval') return 1;
+          return (b.updatedAtMs ?? b.createdAtMs ?? 0) - (a.updatedAtMs ?? a.createdAtMs ?? 0);
+        });
+      onUpdate(rows);
+    },
+    (err) => {
+      recordDiagnosticError({
+        source: 'firebase',
+        code: 'listener-error',
+        target: 'employeeActivations/list',
+        error: err,
+      });
+      onError?.(err);
+    },
+  );
+}
+
+export async function updateEmployeeActivationAsAdmin(
+  uid: string,
+  patch: Partial<
+    Pick<
+      EmployeeActivationRecord,
+      'employeeCode' | 'fullName' | 'phone' | 'department' | 'status' | 'assignedRole' | 'adminNote' | 'onboardingCompleted' | 'emailVerified'
+    >
+  >,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<void> {
+  const safePatch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof patch.employeeCode === 'string' && patch.employeeCode.trim().length >= 3) {
+    safePatch.employeeCode = patch.employeeCode.trim().toUpperCase().slice(0, 40);
+  }
+  if (typeof patch.fullName === 'string' && patch.fullName.trim()) {
+    safePatch.fullName = patch.fullName.trim().slice(0, 120);
+  }
+  if (typeof patch.phone === 'string') safePatch.phone = patch.phone.trim().slice(0, 40);
+  if (patch.department) safePatch.department = patch.department;
+  if (patch.status) safePatch.status = patch.status;
+  if (typeof patch.assignedRole === 'string') safePatch.assignedRole = patch.assignedRole;
+  if (typeof patch.adminNote === 'string') safePatch.adminNote = patch.adminNote.slice(0, 400);
+  if (typeof patch.onboardingCompleted === 'boolean') {
+    safePatch.onboardingCompleted = patch.onboardingCompleted;
+  }
+  if (typeof patch.emailVerified === 'boolean') {
+    safePatch.emailVerified = patch.emailVerified;
+  }
+  try {
+    await updateDoc(doc(db, 'employeeActivations', uid), safePatch);
+    onQuota({ writes: 1 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `employeeActivations/${uid}`);
+  }
+}
+
+export async function deleteEmployeeActivation(
+  uid: string,
+  onQuota: (delta: Partial<QuotaCounters>) => void,
+): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'employeeActivations', uid));
+    onQuota({ deletes: 1 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `employeeActivations/${uid}`);
+  }
+}
+
 

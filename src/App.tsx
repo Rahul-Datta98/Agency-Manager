@@ -49,21 +49,27 @@ import {
   createFirestoreRecordsBatch,
   createWorkspaceRoleWithAccess,
   createWorkspaceRealtimeController,
+  deleteEmployeeActivation,
   deleteEmployeePdfDocument,
   deleteFirestoreRecord,
   deleteWorkspaceRoleWithAccess,
   exportAllWorkspaceCollectionsForBackup,
   fetchAccessibleWorkspaces,
   fetchEmployeePdfDocument,
+  fetchMyEmployeeActivation,
   loadWorkspaceFromFirestore,
   reconcileWorkspaceAccessFromRoles,
   saveEmployeePdfDocument,
   saveWorkspaceSettingsInFirestore,
+  subscribeEmployeeActivations,
   subscribeToUserWorkspaceAccess,
   syncLocalWorkspaceToFirestore,
+  updateEmployeeActivationAsAdmin,
   updateFirestoreRecord,
+  updateMyEmployeeActivation,
   updateUserProfileInFirestore,
   updateWorkspaceRoleWithAccess,
+  upsertSelfEmployeeActivation,
   type WorkspaceRealtimeController,
 } from './lib/erpStore';
 import {
@@ -106,6 +112,8 @@ import type {
   CreativeStatus,
   Deal,
   DeliverableTask,
+  Department,
+  EmployeeActivationRecord,
   EmployeePdfDocument,
   EmployeeProfile,
   Expense,
@@ -169,6 +177,7 @@ import {
   countDatasetRecords,
   generateSafeId,
   sanitizeText,
+  getDefaultSectionsForRole,
   getEffectiveAllowedSections,
   isSectionAllowed,
   normalizeEmail,
@@ -225,7 +234,14 @@ import {
 import { ThemeCustomizerPopover } from './components/ThemeCustomizerPopover';
 import { StudioCardGridSkeleton } from './components/StudioSkeleton';
 import { DESI_MUCHADS_LOGO, LoginView, type AdminSessionInfo } from './components/LoginView';
+import { EmployeeOnboardingGate } from './components/EmployeeOnboardingGate';
 import { AdminPanelView } from './components/AdminPanelView';
+import {
+  buildSafeActivationPayload,
+  deriveEmployeeIdCode,
+  generateEmployeeIdCode,
+  PENDING_ACTIVATION_STORAGE_KEY,
+} from './utils/employeeActivation';
 import {
   formatIsoDateLocal,
   formatNowTimeLocal,
@@ -557,6 +573,8 @@ export default function App() {
   const [approvalInboxOpen, setApprovalInboxOpen] = useState(false);
   const [digitalCardOpen, setDigitalCardOpen] = useState(false);
   const [quickExpenseOpen, setQuickExpenseOpen] = useState(false);
+  const [myActivation, setMyActivation] = useState<EmployeeActivationRecord | null>(null);
+  const [employeeActivations, setEmployeeActivations] = useState<EmployeeActivationRecord[]>([]);
   const [sharePayload, setSharePayload] = useState<SharedPayload | null>(() => {
     try {
       return parseShareTargetParams(window.location.search);
@@ -1266,6 +1284,49 @@ export default function App() {
         if (!firebaseUser.emailVerified) {
           setSyncState('unverified_email');
           setActiveWorkspaceOwnerId(DESI_MUCHADS_SHARED_WORKSPACE_ID);
+          if (firebaseUser.email) {
+            const existingAct = await fetchMyEmployeeActivation(firebaseUser.uid, bumpQuota);
+            if (existingAct) {
+              setMyActivation(existingAct);
+            } else {
+              try {
+                const queuedRaw = window.localStorage.getItem(PENDING_ACTIVATION_STORAGE_KEY);
+                const parsed = queuedRaw
+                  ? (JSON.parse(queuedRaw) as {
+                      uid?: string;
+                      fullName?: string;
+                      phone?: string;
+                      department?: string;
+                      employeeCode?: string;
+                    })
+                  : null;
+                const safe = buildSafeActivationPayload({
+                  ownerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+                  uid: firebaseUser.uid,
+                  employeeCode:
+                    parsed?.uid === firebaseUser.uid && parsed.employeeCode
+                      ? parsed.employeeCode
+                      : deriveEmployeeIdCode(firebaseUser.email),
+                  fullName:
+                    (parsed?.uid === firebaseUser.uid && parsed.fullName) ||
+                    firebaseUser.displayName ||
+                    firebaseUser.email.split('@')[0],
+                  email: firebaseUser.email,
+                  phone: parsed?.uid === firebaseUser.uid ? parsed.phone : '',
+                  department: parsed?.uid === firebaseUser.uid ? parsed.department : 'Account Mgmt',
+                  authProvider: firebaseUser.providerData.some((p) => p.providerId === 'google.com')
+                    ? 'google'
+                    : 'password',
+                  emailVerified: false,
+                });
+                const saved = await upsertSelfEmployeeActivation(safe, bumpQuota);
+                setMyActivation(saved);
+                window.localStorage.removeItem(PENDING_ACTIVATION_STORAGE_KEY);
+              } catch {
+                // non-fatal background activation sync
+              }
+            }
+          }
           setLoadingCloud(false);
           return;
         }
@@ -1321,6 +1382,42 @@ export default function App() {
           setCollectionLimits({});
           setCollectionHasMore({});
           setSyncState('live');
+          if (resolvedPerms.isAccessPending && firebaseUser.email) {
+            try {
+              const isGoogle = firebaseUser.providerData.some(
+                (p) => p.providerId === 'google.com',
+              );
+              const existingAct = await fetchMyEmployeeActivation(firebaseUser.uid, bumpQuota);
+              if (existingAct) {
+                if (existingAct.status === 'pending_approval' && !existingAct.emailVerified) {
+                  await updateMyEmployeeActivation(
+                    firebaseUser.uid,
+                    { emailVerified: true },
+                    bumpQuota,
+                  );
+                  setMyActivation({ ...existingAct, emailVerified: true });
+                } else {
+                  setMyActivation(existingAct);
+                }
+              } else {
+                const safe = buildSafeActivationPayload({
+                  ownerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+                  uid: firebaseUser.uid,
+                  employeeCode: deriveEmployeeIdCode(firebaseUser.email),
+                  fullName: firebaseUser.displayName || firebaseUser.email.split('@')[0],
+                  email: firebaseUser.email,
+                  phone: '',
+                  department: 'Account Mgmt',
+                  authProvider: isGoogle ? 'google' : 'password',
+                  emailVerified: true,
+                });
+                const saved = await upsertSelfEmployeeActivation(safe, bumpQuota);
+                setMyActivation(saved);
+              }
+            } catch {
+              // non-fatal activation sync
+            }
+          }
           if (resolvedPerms.isRevoked) {
             setAuthError(
               `Your access to ${matchedMembership?.agencyName ?? 'Desi Muchads HQ'} is currently suspended. Contact an admin or switch to your Personal Workspace.`,
@@ -1413,6 +1510,8 @@ export default function App() {
         setLastSyncedAt(null);
         prevActiveMembershipRef.current = null;
         accessHydratedRef.current = false;
+        setMyActivation(null);
+        setEmployeeActivations([]);
         setData(loadLocalWorkspace());
       }
     });
@@ -1804,8 +1903,18 @@ export default function App() {
       const refreshedUser = auth.currentUser;
       if (refreshedUser.emailVerified) {
         setUser(refreshedUser);
+        try {
+          await updateMyEmployeeActivation(
+            refreshedUser.uid,
+            { emailVerified: true },
+            bumpQuota,
+          );
+          setMyActivation((prev) => (prev ? { ...prev, emailVerified: true } : prev));
+        } catch {
+          // non-fatal
+        }
         await refreshCloudWorkspace(refreshedUser);
-        showToast('Email verified! Live Firebase sync across Mobile & PC is now active.');
+        showToast('Email verified! Your Employee ID is updated for Admin activation.');
       } else {
         showToast('Email is not verified yet. Open the verification email in your inbox and click the link first.');
       }
@@ -1874,10 +1983,52 @@ export default function App() {
     }
   };
 
-  const handleEmailRegister = async (name: string, email: string, password: string) => {
+  const handleEmailRegister = async (
+    name: string,
+    email: string,
+    password: string,
+    meta?: { phone?: string; department?: Department; employeeCode?: string },
+  ) => {
     setAuthError(null);
+    const cleanEmail = email.trim().toLowerCase();
+    const chosenEmployeeCode =
+      meta?.employeeCode && meta.employeeCode.trim().length >= 3
+        ? meta.employeeCode.trim().toUpperCase()
+        : deriveEmployeeIdCode(cleanEmail);
     try {
-      await registerWithEmailPassword(name, email, password);
+      const cred = await registerWithEmailPassword(name, cleanEmail, password);
+      const safe = buildSafeActivationPayload({
+        ownerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+        uid: cred.user.uid,
+        employeeCode: chosenEmployeeCode,
+        fullName: name.trim(),
+        email: cleanEmail,
+        phone: meta?.phone ?? '',
+        department: meta?.department ?? 'Account Mgmt',
+        authProvider: 'password',
+        emailVerified: Boolean(cred.user.emailVerified),
+        onboardingCompleted: Boolean(meta?.phone?.trim()),
+      });
+      try {
+        // Persist safe non-password metadata briefly so onboarding retries seamlessly if offline
+        window.localStorage.setItem(PENDING_ACTIVATION_STORAGE_KEY, JSON.stringify(safe));
+      } catch {
+        // ignore storage quota errors
+      }
+      try {
+        const saved = await upsertSelfEmployeeActivation(safe, bumpQuota);
+        setMyActivation(saved);
+        try {
+          window.localStorage.removeItem(PENDING_ACTIVATION_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+      } catch {
+        setMyActivation(safe);
+      }
+      showToast(
+        `Account created! Employee ID ${safe.employeeCode} registered & sent to Admin Panel.`,
+      );
     } catch (err) {
       const raw = err instanceof Error ? err.message : '';
       if (raw.includes('operation-not-allowed')) {
@@ -1900,6 +2051,181 @@ export default function App() {
       await requestEmailPasswordReset(email);
     } catch {
       throw new Error('Could not send reset email. Check the email address and try again.');
+    }
+  };
+
+  // Real-time subscription for Admin/Owner to view new employee activations live
+  useEffect(() => {
+    if (!user || !user.emailVerified || !canManageTeam) {
+      setEmployeeActivations([]);
+      return;
+    }
+    const unsub = subscribeEmployeeActivations(
+      DESI_MUCHADS_SHARED_WORKSPACE_ID,
+      (rows) => setEmployeeActivations(rows),
+      () => {
+        // non-fatal listener notice
+      },
+    );
+    return () => unsub();
+  }, [user, canManageTeam]);
+
+  const handleSaveOnboardingDetails = async (patch: {
+    fullName: string;
+    phone: string;
+    department: Department;
+    onboardingCompleted: boolean;
+  }) => {
+    if (!user || !user.email) {
+      throw new Error('Please sign in first.');
+    }
+    const safe = buildSafeActivationPayload({
+      ownerId: DESI_MUCHADS_SHARED_WORKSPACE_ID,
+      uid: user.uid,
+      employeeCode: myActivation?.employeeCode || deriveEmployeeIdCode(user.email),
+      fullName: patch.fullName,
+      email: user.email,
+      phone: patch.phone,
+      department: patch.department,
+      authProvider: user.providerData.some((p) => p.providerId === 'google.com')
+        ? 'google'
+        : 'password',
+      emailVerified: Boolean(user.emailVerified),
+      onboardingCompleted: patch.onboardingCompleted,
+    });
+    const saved = await upsertSelfEmployeeActivation(safe, bumpQuota);
+    setMyActivation(saved);
+    showToast(`Onboarding profile saved for Employee ID ${saved.employeeCode}.`);
+  };
+
+  const handleApproveActivation = async (
+    activation: EmployeeActivationRecord,
+    role: WorkspaceRoleType,
+  ) => {
+    if (!user) return;
+    const cleanEmail = normalizeEmail(activation.email);
+    const existingRole = data.workspaceRoles.find(
+      (r) => normalizeEmail(r.email) === cleanEmail,
+    );
+    const safeSections = getDefaultSectionsForRole(role);
+    const targetOwnerId = DESI_MUCHADS_SHARED_WORKSPACE_ID;
+
+    if (existingRole) {
+      await updateWorkspaceRoleWithAccess(
+        targetOwnerId,
+        data.profile.agencyName,
+        existingRole,
+        {
+          name: activation.fullName,
+          role,
+          allowedSections: safeSections,
+          status: 'active',
+        },
+        bumpQuota,
+      );
+      setData((prev) => ({
+        ...prev,
+        workspaceRoles: prev.workspaceRoles.map((r) =>
+          r.id === existingRole.id
+            ? { ...r, name: activation.fullName, role, allowedSections: safeSections, status: 'active' }
+            : r,
+        ),
+      }));
+    } else {
+      const roleRec: WorkspaceRole = {
+        id: generateSafeId('rol'),
+        ownerId: targetOwnerId,
+        name: activation.fullName,
+        email: cleanEmail,
+        role,
+        assignedClientIds: [],
+        allowedSections: safeSections,
+        status: 'active',
+      };
+      await createWorkspaceRoleWithAccess(
+        targetOwnerId,
+        data.profile.agencyName,
+        roleRec,
+        bumpQuota,
+      );
+      setData((prev) => ({
+        ...prev,
+        workspaceRoles: [roleRec, ...prev.workspaceRoles],
+      }));
+    }
+
+    // Ensure matching Employee Database profile exists with the same Employee ID
+    const existingEmp = (data.employeeProfiles ?? []).find(
+      (e) => normalizeEmail(e.email) === cleanEmail,
+    );
+    if (!existingEmp) {
+      const existingCodes = (data.employeeProfiles ?? []).map((e) => e.employeeCode);
+      const empCode = activation.employeeCode
+        ? activation.employeeCode
+        : generateEmployeeIdCode(existingCodes, activation.uid);
+      const empRec: EmployeeProfile = {
+        id: generateSafeId('emp'),
+        ownerId: targetOwnerId,
+        employeeCode: empCode,
+        fullName: activation.fullName.slice(0, 120),
+        email: cleanEmail,
+        phone: activation.phone.slice(0, 40),
+        department: activation.department,
+        designation: role === 'owner' ? 'Owner / Co-Owner' : role === 'client_viewer' ? 'Client Contact' : 'Team Member',
+        dateOfBirth: '',
+        joinDate: new Date().toISOString().slice(0, 10),
+        address: '',
+        emergencyContact: '',
+        govtIdRef: '',
+        monthlySalary: 0,
+        status: 'active',
+        pdfFileName: '',
+        pdfUploadedAt: '',
+        pdfSizeBytes: 0,
+        pdfSummaryText: '',
+        notes: `Activated via onboarding (${activation.authProvider === 'password' ? 'Email + Password' : 'Google Sign-In'}).`,
+      };
+      try {
+        await createFirestoreRecord('employeeProfiles', empRec, bumpQuota);
+        setData((prev) => ({
+          ...prev,
+          employeeProfiles: [empRec, ...(prev.employeeProfiles ?? [])],
+        }));
+      } catch {
+        // Non-fatal if employee profile already exists
+      }
+    }
+
+    await updateEmployeeActivationAsAdmin(
+      activation.uid,
+      {
+        status: 'approved',
+        assignedRole: role,
+        onboardingCompleted: true,
+      },
+      bumpQuota,
+    );
+    showToast(
+      `Activated ${activation.fullName} (${activation.employeeCode}) as ${role.replace('_', ' ')}.`,
+    );
+  };
+
+  const handleRejectActivation = async (uid: string) => {
+    await updateEmployeeActivationAsAdmin(uid, { status: 'rejected' }, bumpQuota);
+    showToast('Activation request marked as declined.');
+  };
+
+  const handleDeleteActivation = async (uid: string) => {
+    await deleteEmployeeActivation(uid, bumpQuota);
+    showToast('Activation record removed.');
+  };
+
+  const handleAdminSendPasswordReset = async (targetEmail: string) => {
+    try {
+      await requestEmailPasswordReset(targetEmail);
+      showToast(`Firebase password reset link sent to ${targetEmail}.`);
+    } catch {
+      showToast(`Could not send password reset email to ${targetEmail}.`);
     }
   };
 
@@ -6309,62 +6635,25 @@ export default function App() {
 
       {/* Clean Verification Gate (unverified email accounts cannot query Firestore rules yet) */}
       {user && !user.emailVerified ? (
-        <main
-          className="flex-1 px-4 py-10 sm:py-16 max-w-2xl w-full mx-auto"
-          data-testid="verify-email-screen"
-        >
-          <div className="studio-card p-6 sm:p-8 bg-white space-y-5">
-            <div className="inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-3 py-1.5 text-xs font-extrabold text-[#9F1239]">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>Email Verification Required Before Workspace Loads</span>
-            </div>
-            <div className="space-y-2">
-              <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#14121E]">
-                Confirm your email address to view Desi Muchads HQ
-              </h1>
-              <p className="text-sm text-[#5B586B] leading-relaxed">
-                You signed in as <strong className="text-[#14121E]">{user.email}</strong>, which is
-                not verified yet. Firebase security rules keep shared client, invoice, and owner
-                notes hidden until you click the verification link in your inbox (or sign in with
-                Google using the same email).
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5 pt-2">
-              <button
-                type="button"
-                disabled={checkingVerify}
-                onClick={() => void handleCheckEmailVerification()}
-                className="studio-btn-primary px-4 py-2 text-xs"
-              >
-                <RefreshCw className={`w-4 h-4 ${checkingVerify ? 'animate-spin' : ''}`} />
-                {checkingVerify ? 'Checking...' : 'I Verified — Unlock Workspace'}
-              </button>
-              <button
-                type="button"
-                disabled={resendingVerify}
-                onClick={() => void handleResendVerification()}
-                className="studio-btn-outline px-4 py-2 text-xs"
-              >
-                {resendingVerify ? 'Sending...' : 'Resend Verification Link'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSignIn()}
-                className="studio-btn-pop px-4 py-2 text-xs"
-              >
-                Use Google Sign-In Instead
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSignOut()}
-                className="studio-btn-outline px-4 py-2 text-xs"
-              >
-                <LogOut className="w-4 h-4" />
-                Sign Out
-              </button>
-            </div>
-          </div>
-        </main>
+        <EmployeeOnboardingGate
+          mode="verify_email"
+          userUid={user.uid}
+          userEmail={user.email ?? ''}
+          userName={user.displayName ?? ''}
+          emailVerified={false}
+          activation={myActivation}
+          authError={authError}
+          syncErrorMode={false}
+          checkingVerify={checkingVerify}
+          resendingVerify={resendingVerify}
+          onCheckVerification={handleCheckEmailVerification}
+          onResendVerification={handleResendVerification}
+          onSaveOnboardingDetails={handleSaveOnboardingDetails}
+          onRecheckAccess={() => refreshCloudWorkspace(user, activeWorkspaceOwnerId ?? DESI_MUCHADS_SHARED_WORKSPACE_ID)}
+          onGoogleSignIn={handleSignIn}
+          onOpenPersonalWorkspace={() => handleSwitchWorkspace(user.uid)}
+          onSignOut={handleSignOut}
+        />
       ) : user && loadingCloud && !activeMembership && !isPrimaryAdminEmail && !isOwnWorkspace ? (
         <main
           className="flex-1 px-4 py-10 sm:py-16 max-w-2xl w-full mx-auto"
@@ -6387,75 +6676,25 @@ export default function App() {
           </div>
         </main>
       ) : user && isAccessPending ? (
-        <main
-          className="flex-1 px-4 py-10 sm:py-16 max-w-2xl w-full mx-auto"
-          data-testid="access-pending-screen"
-        >
-          <div className="studio-card p-6 sm:p-8 bg-white space-y-5">
-            {syncState === 'error' ? (
-              <>
-                <div className="inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-3 py-1.5 text-xs font-extrabold text-[#9F1239]">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>Could Not Verify Workspace Access</span>
-                </div>
-                <div className="space-y-2">
-                  <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#14121E]">
-                    Unable to reach Firebase permissions
-                  </h1>
-                  <p className="text-sm text-[#5B586B] leading-relaxed">
-                    Signed in as <strong className="text-[#14121E]">{user.email}</strong>, but
-                    Firebase returned an error while checking your team membership:{' '}
-                    <span className="text-[#9F1239] font-semibold">
-                      {authError || 'Temporary network or permission sync error.'}
-                    </span>
-                  </p>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="inline-flex items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#FEF3C7] px-3 py-1.5 text-xs font-extrabold text-[#92400E]">
-                  <Lock className="w-4 h-4 shrink-0" />
-                  <span>Access Pending — Contact Workspace Owner</span>
-                </div>
-                <div className="space-y-2">
-                  <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#14121E]">
-                    Your account is signed in, but not yet invited
-                  </h1>
-                  <p className="text-sm text-[#5B586B] leading-relaxed">
-                    You are signed in as <strong className="text-[#14121E]">{user.email}</strong>. Ask the{' '}
-                    <strong>Desi Muchads HQ</strong> Workspace Owner or Admin to add your exact email in{' '}
-                    <em>Admin Panel → Team &amp; Role Access</em> while connected to Firebase Cloud. Once added, tap Re-check Access below.
-                  </p>
-                </div>
-              </>
-            )}
-            <div className="flex flex-wrap items-center gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => void refreshCloudWorkspace(user, activeWorkspaceOwnerId ?? DESI_MUCHADS_SHARED_WORKSPACE_ID)}
-                className="studio-btn-primary px-4 py-2 text-xs"
-              >
-                <RefreshCw className="w-4 h-4" />
-                {syncState === 'error' ? 'Retry Workspace Sync' : 'Re-check Access'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSwitchWorkspace(user.uid)}
-                className="studio-btn-outline px-4 py-2 text-xs"
-              >
-                Open Personal Owner Workspace
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSignOut()}
-                className="studio-btn-outline px-4 py-2 text-xs"
-              >
-                <LogOut className="w-4 h-4" />
-                Sign Out
-              </button>
-            </div>
-          </div>
-        </main>
+        <EmployeeOnboardingGate
+          mode="pending_approval"
+          userUid={user.uid}
+          userEmail={user.email ?? ''}
+          userName={user.displayName ?? ''}
+          emailVerified={Boolean(user.emailVerified)}
+          activation={myActivation}
+          authError={authError}
+          syncErrorMode={syncState === 'error'}
+          checkingVerify={checkingVerify}
+          resendingVerify={resendingVerify}
+          onCheckVerification={handleCheckEmailVerification}
+          onResendVerification={handleResendVerification}
+          onSaveOnboardingDetails={handleSaveOnboardingDetails}
+          onRecheckAccess={() => refreshCloudWorkspace(user, activeWorkspaceOwnerId ?? DESI_MUCHADS_SHARED_WORKSPACE_ID)}
+          onGoogleSignIn={handleSignIn}
+          onOpenPersonalWorkspace={() => handleSwitchWorkspace(user.uid)}
+          onSignOut={handleSignOut}
+        />
       ) : activeNav === 'home' ? (
         <div className="space-y-4">
           <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-3">
@@ -7194,6 +7433,7 @@ export default function App() {
                   lastBackupIso={lastBackupIso}
                   leadContacts={data.leadContacts ?? []}
                   employeeProfiles={data.employeeProfiles ?? []}
+                  employeeActivations={employeeActivations}
                   salesPerformance={data.salesPerformance ?? []}
                   followUpReminders={data.followUpReminders ?? []}
                   syncState={syncState}
@@ -7240,6 +7480,10 @@ export default function App() {
                   onCreateFollowUpReminder={handleCreateFollowUpReminder}
                   onUpdateFollowUpReminder={handleUpdateFollowUpReminder}
                   onDeleteFollowUpReminder={handleDeleteFollowUpReminder}
+                  onApproveActivation={handleApproveActivation}
+                  onRejectActivation={handleRejectActivation}
+                  onDeleteActivation={handleDeleteActivation}
+                  onSendPasswordReset={handleAdminSendPasswordReset}
                   onConnectFirebase={handleSignIn}
                   onForceRefresh={
                     user ? () => refreshCloudWorkspace(user, ownerId) : undefined

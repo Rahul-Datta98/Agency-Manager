@@ -36,6 +36,7 @@ import type {
   CurrencyCode,
   Deal,
   DeliverableTask,
+  EmployeeActivationRecord,
   EmployeePdfDocument,
   EmployeeProfile,
   FollowUpReminder,
@@ -66,6 +67,12 @@ import {
 } from '../utils/workspaceSync';
 import { formatIsoDateLocal, formatNowTimeLocal } from '../utils/calendarUtils';
 import { evaluateFollowUpReminders } from '../utils/employeeAndReminders';
+import {
+  buildActivationWelcomeMessage,
+  buildActivationWhatsAppUrl,
+  formatAssignedRoleLabel,
+  getAuthCredentialBadgeText,
+} from '../utils/employeeActivation';
 import { formatRelativeActivityTime } from '../utils/liveActivity';
 import type {
   AutomationConfig,
@@ -116,6 +123,7 @@ interface AdminPanelViewProps {
   clients?: Client[];
   leadContacts?: LeadContact[];
   employeeProfiles?: EmployeeProfile[];
+  employeeActivations?: EmployeeActivationRecord[];
   salesPerformance?: SalesPerformanceRecord[];
   followUpReminders?: FollowUpReminder[];
   syncState?: CloudSyncState;
@@ -169,6 +177,13 @@ interface AdminPanelViewProps {
   onCreateFollowUpReminder: (reminder: FollowUpReminder) => Promise<void>;
   onUpdateFollowUpReminder: (id: string, patch: Partial<FollowUpReminder>) => Promise<void>;
   onDeleteFollowUpReminder: (id: string) => Promise<void>;
+  onApproveActivation?: (
+    activation: EmployeeActivationRecord,
+    role: WorkspaceRoleType,
+  ) => Promise<void>;
+  onRejectActivation?: (uid: string) => Promise<void>;
+  onDeleteActivation?: (uid: string) => Promise<void>;
+  onSendPasswordReset?: (email: string) => Promise<void>;
   onConnectFirebase: () => Promise<void>;
   onForceRefresh?: () => Promise<void>;
   onSyncLocalToCloud: () => Promise<void>;
@@ -194,6 +209,7 @@ export function AdminPanelView({
   clients = [],
   leadContacts = [],
   employeeProfiles = [],
+  employeeActivations = [],
   salesPerformance = [],
   followUpReminders = [],
   syncState = 'local_only',
@@ -240,6 +256,10 @@ export function AdminPanelView({
   onCreateFollowUpReminder,
   onUpdateFollowUpReminder,
   onDeleteFollowUpReminder,
+  onApproveActivation,
+  onRejectActivation,
+  onDeleteActivation,
+  onSendPasswordReset,
   onConnectFirebase,
   onForceRefresh,
   onSyncLocalToCloud,
@@ -284,6 +304,40 @@ export function AdminPanelView({
     detail: string;
   } | null>(null);
   const [copiedDraftBody, setCopiedDraftBody] = useState(false);
+  const [activationRoleChoices, setActivationRoleChoices] = useState<
+    Record<string, WorkspaceRoleType>
+  >({});
+  const [processingActivationUid, setProcessingActivationUid] = useState<string | null>(null);
+  const [sendingResetEmail, setSendingResetEmail] = useState<string | null>(null);
+  const [copiedEmpCodeKey, setCopiedEmpCodeKey] = useState<string | null>(null);
+  const [activationFilter, setActivationFilter] = useState<
+    'pending_approval' | 'all' | 'approved' | 'rejected'
+  >('pending_approval');
+
+  const employeeCodeByEmail = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const act of employeeActivations) {
+      if (act.email && act.employeeCode) {
+        map.set(normalizeEmail(act.email), act.employeeCode);
+      }
+    }
+    for (const emp of employeeProfiles) {
+      if (emp.email && emp.employeeCode) {
+        map.set(normalizeEmail(emp.email), emp.employeeCode);
+      }
+    }
+    return map;
+  }, [employeeActivations, employeeProfiles]);
+
+  const pendingActivationsCount = useMemo(
+    () => employeeActivations.filter((a) => a.status === 'pending_approval').length,
+    [employeeActivations],
+  );
+
+  const visibleActivations = useMemo(() => {
+    if (activationFilter === 'all') return employeeActivations;
+    return employeeActivations.filter((a) => a.status === activationFilter);
+  }, [employeeActivations, activationFilter]);
 
   const adminAlertSummary = useMemo(() => {
     const now = new Date();
@@ -889,6 +943,11 @@ export function AdminPanelView({
           >
             {canEditAccess ? <Shield className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
             Access &amp; Live Sync ({workspaceRoles.length})
+            {pendingActivationsCount > 0 && (
+              <span className="rounded-md bg-[#E11D48] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-white">
+                {pendingActivationsCount} NEW
+              </span>
+            )}
             {!canEditAccess && (
               <span className="rounded bg-[#FEF3C7] border border-[#14121E] px-1.5 py-0.5 text-[9px] font-extrabold text-[#92400E]">
                 OWNER ONLY
@@ -1051,6 +1110,299 @@ export function AdminPanelView({
             </div>
           </div>
         )}
+
+        {/* Section 0: New Employee Signups, Employee IDs & Onboarding Queue */}
+        {(employeeActivations.length > 0 || canEditAccess) && (
+          <div className="studio-card p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#0F766E]">
+                  <UserPlus className="w-3.5 h-3.5" />
+                  New Employee Activation &amp; Employee IDs
+                </div>
+                <h2 className="font-display text-xl font-extrabold text-[#14121E]">
+                  Onboarding Queue ({pendingActivationsCount} Pending)
+                </h2>
+                <p className="text-xs text-[#5B586B] mt-0.5">
+                  Every new user who signs up receives an auto-assigned Employee ID and appears here live. Login passwords stay protected inside Firebase Auth — use <strong>Send Reset Email</strong> if anyone needs help signing in.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['pending_approval', 'approved', 'rejected', 'all'] as const).map((st) => {
+                  const count =
+                    st === 'all'
+                      ? employeeActivations.length
+                      : employeeActivations.filter((a) => a.status === st).length;
+                  const label =
+                    st === 'pending_approval'
+                      ? 'Pending'
+                      : st === 'approved'
+                        ? 'Approved'
+                        : st === 'rejected'
+                          ? 'Declined'
+                          : 'All';
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setActivationFilter(st)}
+                      className={`rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-[11px] font-extrabold transition ${
+                        activationFilter === st
+                          ? 'bg-[#14121E] text-[#D7FF40]'
+                          : 'bg-white text-[#14121E] hover:bg-[#F5F2EB]'
+                      }`}
+                    >
+                      {label} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {visibleActivations.length === 0 ? (
+              <div className="rounded-xl border-2 border-dashed border-[#14121E]/25 bg-[#F5F2EB]/60 p-4 text-center text-xs text-[#5B586B]">
+                {activationFilter === 'pending_approval'
+                  ? 'No pending employee signups right now. Share your workspace link so new team members can create an account and appear here automatically.'
+                  : 'No employee activation records match this filter.'}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {visibleActivations.map((act) => {
+                  const chosenRole: WorkspaceRoleType =
+                    activationRoleChoices[act.uid] ??
+                    (act.assignedRole ? act.assignedRole : 'creative_media');
+                  const chosenRoleLabel = formatAssignedRoleLabel(chosenRole);
+                  const appUrl = typeof window !== 'undefined' ? window.location.origin : '';
+                  const welcomeMsg = buildActivationWelcomeMessage({
+                    fullName: act.fullName,
+                    employeeCode: act.employeeCode,
+                    email: act.email,
+                    agencyName,
+                    roleLabel: chosenRoleLabel,
+                    appUrl,
+                    authProvider: act.authProvider,
+                  });
+                  const waUrl = buildActivationWhatsAppUrl(act.phone, welcomeMsg);
+                  const isBusy = processingActivationUid === act.uid;
+                  const isResetBusy = sendingResetEmail === act.email;
+
+                  return (
+                    <div
+                      key={act.uid}
+                      className={`rounded-2xl border-2 border-[#14121E] p-4 space-y-3 ${
+                        act.status === 'pending_approval'
+                          ? 'bg-[#FFFBEB] shadow-[4px_4px_0_#14121E]'
+                          : 'bg-white'
+                      }`}
+                    >
+                      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(act.employeeCode);
+                                } catch {
+                                  // ignore clipboard fallback
+                                }
+                                setCopiedEmpCodeKey(act.uid);
+                                window.setTimeout(
+                                  () =>
+                                    setCopiedEmpCodeKey((prev) =>
+                                      prev === act.uid ? null : prev,
+                                    ),
+                                  1800,
+                                );
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#14121E] px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-[#D7FF40] hover:brightness-110 transition"
+                              title="Copy Employee ID"
+                            >
+                              {act.employeeCode}
+                              {copiedEmpCodeKey === act.uid ? (
+                                <Check className="w-3 h-3" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                            <span className="font-display text-sm font-extrabold text-[#14121E]">
+                              {act.fullName}
+                            </span>
+                            <span
+                              className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded border border-[#14121E] ${
+                                act.status === 'approved'
+                                  ? 'bg-[#CCFBF1] text-[#0F766E]'
+                                  : act.status === 'rejected'
+                                    ? 'bg-[#FFE4E6] text-[#9F1239]'
+                                    : 'bg-[#D7FF40] text-[#14121E]'
+                              }`}
+                            >
+                              {act.status === 'pending_approval'
+                                ? 'Pending Approval'
+                                : act.status === 'approved'
+                                  ? 'Active Employee'
+                                  : 'Declined'}
+                            </span>
+                            <span
+                              className={`text-[10px] font-extrabold px-2 py-0.5 rounded border border-[#14121E]/30 ${
+                                act.emailVerified
+                                  ? 'bg-[#CCFBF1] text-[#0F766E]'
+                                  : 'bg-[#FEF3C7] text-[#92400E]'
+                              }`}
+                            >
+                              {act.emailVerified ? 'Email Verified' : 'Awaiting Email Verify'}
+                            </span>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded border border-[#14121E]/25 bg-white text-[#14121E]">
+                              {getAuthCredentialBadgeText(act)}
+                            </span>
+                            {act.onboardingCompleted && (
+                              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded border border-[#0D9488] bg-[#CCFBF1]/60 text-[#0F766E]">
+                                Onboarding Ready
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5B586B]">
+                            <span className="font-mono font-bold text-[#14121E]">{act.email}</span>
+                            <span>· {act.department}</span>
+                            {act.phone && <span>· {act.phone}</span>}
+                            {act.createdAtMs && (
+                              <span>· Registered {formatRelativeActivityTime(act.createdAtMs)}</span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {canEditAccess && act.status === 'pending_approval' && (
+                            <>
+                              <select
+                                aria-label={`Role for activation ${act.fullName}`}
+                                value={chosenRole}
+                                onChange={(e) =>
+                                  setActivationRoleChoices((prev) => ({
+                                    ...prev,
+                                    [act.uid]: e.target.value as WorkspaceRoleType,
+                                  }))
+                                }
+                                className="studio-input !w-auto !py-1.5 !px-2.5 text-xs font-bold"
+                              >
+                                {WORKSPACE_ROLES.map((r) => (
+                                  <option key={r.value} value={r.value}>
+                                    {r.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={isBusy || !onApproveActivation}
+                                onClick={async () => {
+                                  if (!onApproveActivation) return;
+                                  setProcessingActivationUid(act.uid);
+                                  try {
+                                    await onApproveActivation(act, chosenRole);
+                                  } finally {
+                                    setProcessingActivationUid((prev) =>
+                                      prev === act.uid ? null : prev,
+                                    );
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#0D9488] px-3 py-1.5 min-h-[38px] text-xs font-extrabold text-white hover:brightness-105 transition disabled:opacity-60"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                {isBusy ? 'Activating...' : 'Approve & Activate'}
+                              </button>
+                            </>
+                          )}
+
+                          {canEditAccess && act.authProvider === 'password' && onSendPasswordReset && (
+                            <button
+                              type="button"
+                              disabled={isResetBusy}
+                              onClick={async () => {
+                                setSendingResetEmail(act.email);
+                                try {
+                                  await onSendPasswordReset(act.email);
+                                } finally {
+                                  setSendingResetEmail((prev) =>
+                                    prev === act.email ? null : prev,
+                                  );
+                                }
+                              }}
+                              title="Send a secure Firebase password reset link to this employee email"
+                              className="studio-btn-outline px-2.5 py-1.5 min-h-[38px] text-xs"
+                            >
+                              <KeyRound className="w-3.5 h-3.5 text-[#6D28D9]" />
+                              {isResetBusy ? 'Sending...' : 'Reset Link'}
+                            </button>
+                          )}
+
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="studio-btn-outline px-2.5 py-1.5 min-h-[38px] text-xs"
+                            title="Send Employee ID welcome message on WhatsApp"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5 text-[#0F766E]" />
+                            WhatsApp
+                          </a>
+
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(welcomeMsg);
+                              } catch {
+                                // ignore clipboard fallback
+                              }
+                              onNotify?.(`Copied login & Employee ID details for ${act.fullName}.`);
+                            }}
+                            className="studio-btn-outline px-2.5 py-1.5 min-h-[38px] text-xs"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            Copy Info
+                          </button>
+
+                          {canEditAccess && act.status === 'pending_approval' && onRejectActivation && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={async () => {
+                                setProcessingActivationUid(act.uid);
+                                try {
+                                  await onRejectActivation(act.uid);
+                                } finally {
+                                  setProcessingActivationUid((prev) =>
+                                    prev === act.uid ? null : prev,
+                                  );
+                                }
+                              }}
+                              className="rounded-xl border-2 border-[#14121E] bg-white px-2.5 py-1.5 min-h-[38px] text-xs font-extrabold text-[#9F1239] hover:bg-[#FFE4E6] transition"
+                            >
+                              Decline
+                            </button>
+                          )}
+
+                          {canEditAccess && act.status !== 'pending_approval' && onDeleteActivation && (
+                            <button
+                              type="button"
+                              aria-label={`Delete activation record for ${act.fullName}`}
+                              onClick={() => void onDeleteActivation(act.uid)}
+                              className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[#FFE4E6] hover:text-[#9F1239]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
       <div className="studio-card p-5 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
@@ -1350,6 +1702,11 @@ export function AdminPanelView({
                   <div className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
+                        {employeeCodeByEmail.get(normalizeEmail(member.email)) && (
+                          <span className="rounded-md border border-[#14121E] bg-[#14121E] px-2 py-0.5 font-mono text-[10px] font-extrabold text-[#D7FF40]">
+                            {employeeCodeByEmail.get(normalizeEmail(member.email))}
+                          </span>
+                        )}
                         <span className="font-display text-sm font-extrabold text-[#14121E]">
                           {member.name}
                         </span>
@@ -1458,6 +1815,28 @@ export function AdminPanelView({
                         <Mail className="w-3.5 h-3.5" />
                         Gmail
                       </a>
+
+                      {canEditAccess && onSendPasswordReset && (
+                        <button
+                          type="button"
+                          disabled={sendingResetEmail === member.email}
+                          onClick={async () => {
+                            setSendingResetEmail(member.email);
+                            try {
+                              await onSendPasswordReset(member.email);
+                            } finally {
+                              setSendingResetEmail((prev) =>
+                                prev === member.email ? null : prev,
+                              );
+                            }
+                          }}
+                          title="Send Firebase password reset link"
+                          className="studio-btn-outline px-2.5 py-1.5 text-xs"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-[#6D28D9]" />
+                          {sendingResetEmail === member.email ? 'Sending...' : 'Reset Link'}
+                        </button>
+                      )}
 
                       {canEditAccess && (
                         <button

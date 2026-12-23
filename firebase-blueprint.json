@@ -1038,6 +1038,47 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "EmployeeActivation": {
+      "title": "EmployeeActivation",
+      "description": "Self-registered new employee activation and onboarding request keyed by Firebase Auth UID. Stores safe metadata only; credentials remain exclusively inside Firebase Auth.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employeeCode": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "department": { "type": "string", "enum": ["Strategy", "Paid Media", "Creative", "SEO & Content", "Account Mgmt", "Account Management", "Analytics", "Development"] },
+        "authProvider": { "type": "string", "enum": ["password", "google"] },
+        "passwordSet": { "type": "boolean" },
+        "emailVerified": { "type": "boolean" },
+        "onboardingCompleted": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending_approval", "approved", "rejected"] },
+        "assignedRole": { "type": "string", "enum": ["owner", "account_manager", "creative_media", "client_viewer", ""] },
+        "adminNote": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "uid",
+        "employeeCode",
+        "fullName",
+        "email",
+        "phone",
+        "department",
+        "authProvider",
+        "passwordSet",
+        "emailVerified",
+        "onboardingCompleted",
+        "status",
+        "assignedRole",
+        "adminNote",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1188,6 +1229,10 @@
     "/leadRoutingRules/{ruleId}": {
       "schema": { "$ref": "#/entities/LeadRoutingRule" },
       "description": "Rule-based lead assignment rules synced live across all sales reps."
+    },
+    "/employeeActivations/{uid}": {
+      "schema": { "$ref": "#/entities/EmployeeActivation" },
+      "description": "Self-registered new employee activation requests with auto-assigned Employee IDs reviewed by Admin."
     }
   }
 }

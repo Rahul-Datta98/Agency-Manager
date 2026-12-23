@@ -2181,5 +2181,85 @@ service cloud.firestore {
         canEditOperations(existing().ownerId);
       allow delete: if isVerified() && isValidId(ruleId) && isWorkspaceOwner(existing().ownerId);
     }
+
+    // 33. Employee Activation & Onboarding Requests (Self-registered by UID, reviewed by Admin/Owner)
+    // Stores safe metadata ONLY — passwords stay exclusively inside Firebase Auth.
+    match /employeeActivations/{uid} {
+      function isValidEmployeeActivation(data) {
+        return data.keys().hasAll([
+            'ownerId', 'uid', 'employeeCode', 'fullName', 'email', 'phone',
+            'department', 'authProvider', 'passwordSet', 'emailVerified',
+            'onboardingCompleted', 'status', 'assignedRole', 'adminNote',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'uid', 'employeeCode', 'fullName', 'email', 'phone',
+            'department', 'authProvider', 'passwordSet', 'emailVerified',
+            'onboardingCompleted', 'status', 'assignedRole', 'adminNote',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isValidId(data.uid) &&
+          isStringBounds(data.employeeCode, 3, 40) &&
+          isStringBounds(data.fullName, 1, 120) &&
+          isStringBounds(data.email, 3, 160) &&
+          data.email == data.email.lower() &&
+          isStringBounds(data.phone, 0, 40) &&
+          data.department in ['Strategy', 'Paid Media', 'Creative', 'SEO & Content', 'Account Mgmt', 'Account Management', 'Analytics', 'Development'] &&
+          data.authProvider in ['password', 'google'] &&
+          data.passwordSet is bool &&
+          data.emailVerified is bool &&
+          data.onboardingCompleted is bool &&
+          data.status in ['pending_approval', 'approved', 'rejected'] &&
+          data.assignedRole in ['owner', 'account_manager', 'creative_media', 'client_viewer', ''] &&
+          isStringBounds(data.adminNote, 0, 400) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isSignedIn() && isValidId(uid) && (
+        request.auth.uid == uid ||
+        (resource != null && isWorkspaceOwner(existing().ownerId))
+      );
+      allow list: if isVerified() && isWorkspaceOwner(resource.data.ownerId);
+      allow create: if isSignedIn() &&
+        isValidId(uid) &&
+        request.auth.uid == uid &&
+        isValidEmployeeActivation(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().ownerId == 'desi_muchads_hq' &&
+        request.auth.token.email is string &&
+        incoming().email == request.auth.token.email.lower() &&
+        incoming().status == 'pending_approval' &&
+        incoming().assignedRole == '' &&
+        incoming().adminNote == '' &&
+        incoming().emailVerified == (request.auth.token.email_verified == true) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(uid) &&
+        isValidEmployeeActivation(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isWorkspaceOwner(existing().ownerId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'employeeCode', 'fullName', 'phone', 'department', 'status',
+              'assignedRole', 'adminNote', 'onboardingCompleted', 'emailVerified', 'updatedAt'
+            ])
+          ) || (
+            request.auth.uid == uid &&
+            existing().status == 'pending_approval' &&
+            incoming().emailVerified == (request.auth.token.email_verified == true) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'phone', 'department', 'onboardingCompleted', 'emailVerified', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(uid) && isWorkspaceOwner(existing().ownerId);
+    }
   }
 }

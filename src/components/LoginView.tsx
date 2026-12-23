@@ -18,7 +18,15 @@ import {
 import { PWAInstallButton } from './PWAInstallButton';
 import { ThemeCustomizerPopover } from './ThemeCustomizerPopover';
 import { isValidEmailAddress } from '../utils/erpCalculations';
+import {
+  ACTIVATION_ALLOWED_DEPARTMENTS,
+  DEFAULT_ACTIVATION_DEPARTMENT,
+  deriveEmployeeIdCode,
+  getPasswordStrength,
+  validateEmployeeSignupInputs,
+} from '../utils/employeeActivation';
 import { FIREBASE_PROJECT_ID } from '../lib/firebase';
+import type { Department } from '../types/erp';
 import type { UiAccentPreset, UiStudioTheme, UiThemeMode } from '../utils/studioPreferences';
 
 export const DESI_MUCHADS_LOGO = '/assets/aistudio/logo_no_bg_46299b13.png';
@@ -39,7 +47,12 @@ interface LoginViewProps {
   onChangeAccentPreset?: (accent: UiAccentPreset) => void;
   onGoogleSignIn: () => Promise<void>;
   onEmailSignIn: (email: string, password: string) => Promise<void>;
-  onEmailRegister: (name: string, email: string, password: string) => Promise<void>;
+  onEmailRegister: (
+    name: string,
+    email: string,
+    password: string,
+    meta?: { phone?: string; department?: Department; employeeCode?: string },
+  ) => Promise<void>;
   onPasswordReset: (email: string) => Promise<void>;
 }
 
@@ -61,11 +74,17 @@ export function LoginView({
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [phone, setPhone] = useState('');
+  const [department, setDepartment] = useState<Department>(DEFAULT_ACTIVATION_DEPARTMENT);
   const [showPassword, setShowPassword] = useState(false);
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [emailProviderDisabled, setEmailProviderDisabled] = useState(false);
   const [emailSuccess, setEmailSuccess] = useState<string | null>(null);
+
+  const previewEmployeeCode =
+    email.trim().length > 3 ? deriveEmployeeIdCode(email.trim().toLowerCase()) : 'DM-EMP-AUTO';
+  const passwordStrength = getPasswordStrength(password);
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -91,19 +110,25 @@ export function LoginView({
       return;
     }
 
-    if (password.length < 6) {
+    if (emailMode === 'signup') {
+      const check = validateEmployeeSignupInputs({ fullName, email, password, phone });
+      if (!check.valid) {
+        setEmailError(check.error || 'Please review your registration details.');
+        return;
+      }
+    } else if (password.length < 6) {
       setEmailError('Password must be at least 6 characters.');
-      return;
-    }
-    if (emailMode === 'signup' && fullName.trim().length < 2) {
-      setEmailError('Please enter your full name.');
       return;
     }
 
     setEmailLoading(true);
     try {
       if (emailMode === 'signup') {
-        await onEmailRegister(fullName, email, password);
+        await onEmailRegister(fullName.trim(), email.trim().toLowerCase(), password, {
+          phone: phone.trim(),
+          department,
+          employeeCode: deriveEmployeeIdCode(email.trim().toLowerCase()),
+        });
       } else {
         await onEmailSignIn(email, password);
       }
@@ -346,20 +371,36 @@ export function LoginView({
 
             <form onSubmit={handleEmailSubmit} className="space-y-3" noValidate>
               {emailMode === 'signup' && (
-                <div>
-                  <label htmlFor="login-fullname" className="block text-xs font-bold text-[#14121E] mb-1">
-                    Full Name
-                  </label>
-                  <input
-                    id="login-fullname"
-                    type="text"
-                    autoComplete="name"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Aarav Sharma"
-                    className="studio-input"
-                  />
-                </div>
+                <>
+                  <div className="rounded-xl border-2 border-[#14121E] bg-[#D7FF40]/45 px-3 py-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#14121E]">
+                        Auto Onboarding &amp; Employee ID
+                      </div>
+                      <div className="text-[11px] font-semibold text-[#14121E]/80 truncate">
+                        Registered straight to Admin Panel on signup
+                      </div>
+                    </div>
+                    <span className="rounded-lg border-2 border-[#14121E] bg-[#14121E] px-2.5 py-1 font-mono text-[11px] font-extrabold text-[#D7FF40] shrink-0">
+                      {previewEmployeeCode}
+                    </span>
+                  </div>
+
+                  <div>
+                    <label htmlFor="login-fullname" className="block text-xs font-bold text-[#14121E] mb-1">
+                      Full Name *
+                    </label>
+                    <input
+                      id="login-fullname"
+                      type="text"
+                      autoComplete="name"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Aarav Sharma"
+                      className="studio-input"
+                    />
+                  </div>
+                </>
               )}
 
               <div>
@@ -416,6 +457,65 @@ export function LoginView({
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
+                  {emailMode === 'signup' && password.length > 0 && (
+                    <div className="mt-1.5 flex items-center justify-between gap-2">
+                      <div className="flex-1 flex gap-1">
+                        {[1, 2, 3].map((lvl) => (
+                          <div
+                            key={lvl}
+                            className={`h-1.5 flex-1 rounded-full border border-[#14121E]/25 ${
+                              passwordStrength.score >= lvl
+                                ? passwordStrength.score === 3
+                                  ? 'bg-[#0D9488]'
+                                  : passwordStrength.score === 2
+                                    ? 'bg-[#D7FF40]'
+                                    : 'bg-[#F59E0B]'
+                                : 'bg-[#F5F2EB]'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <span className="text-[10px] font-extrabold text-[#5B586B] shrink-0">
+                        {passwordStrength.label}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {emailMode === 'signup' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label htmlFor="login-phone" className="block text-xs font-bold text-[#14121E] mb-1">
+                      Phone / WhatsApp (Optional)
+                    </label>
+                    <input
+                      id="login-phone"
+                      type="tel"
+                      autoComplete="tel"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="+91 98765 43210"
+                      className="studio-input text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="login-dept" className="block text-xs font-bold text-[#14121E] mb-1">
+                      Department
+                    </label>
+                    <select
+                      id="login-dept"
+                      value={department}
+                      onChange={(e) => setDepartment(e.target.value as Department)}
+                      className="studio-input text-xs"
+                    >
+                      {ACTIVATION_ALLOWED_DEPARTMENTS.map((dept) => (
+                        <option key={dept} value={dept}>
+                          {dept}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               )}
 
@@ -427,7 +527,7 @@ export function LoginView({
                 {emailMode === 'signup' ? (
                   <>
                     <UserPlus className="w-4 h-4" />
-                    {emailLoading ? 'Creating account...' : 'Create Email Account'}
+                    {emailLoading ? 'Registering Employee ID...' : 'Create Account & Start Onboarding'}
                   </>
                 ) : emailMode === 'reset' ? (
                   <>

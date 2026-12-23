@@ -1199,3 +1199,26 @@ export interface LeadRoutingRule {
   assigneeName: string;
   active: boolean;
 }
+
+export type EmployeeActivationStatus = 'pending_approval' | 'approved' | 'rejected';
+export type EmployeeAuthProvider = 'password' | 'google';
+
+export interface EmployeeActivationRecord {
+  uid: string;
+  ownerId: string;
+  employeeCode: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  department: Department;
+  authProvider: EmployeeAuthProvider;
+  passwordSet: boolean;
+  emailVerified: boolean;
+  onboardingCompleted: boolean;
+  status: EmployeeActivationStatus;
+  assignedRole: WorkspaceRoleType | '';
+  adminNote: string;
+  createdAtMs?: number;
+  updatedAtMs?: number;
+}
+
