@@ -325,6 +325,79 @@ export function buildCallSheetSummaryText(sheet: ShootCallSheet, agencyName: str
   return lines.join('\n');
 }
 
+export function buildCrewWhatsAppPingText(
+  sheet: ShootCallSheet,
+  crew: CallSheetCrewMember,
+  agencyName: string,
+): string {
+  const lines = [
+    `Hi ${crew.name} (${crew.role}),`,
+    `Shoot call time update from *${agencyName}*:`,
+    `• Shoot: *${sheet.title}* (${sheet.clientName})`,
+    `• Date: ${sheet.shootDate}`,
+    `• Your Call Time: *${crew.callTime || sheet.callTime}* (Est wrap: ${sheet.wrapTime})`,
+    `• Venue: ${sheet.venueName}`,
+  ];
+  if (sheet.mapsUrl.trim()) lines.push(`• Maps: ${sheet.mapsUrl.trim()}`);
+  if (sheet.parkingNotes.trim()) lines.push(`• Access/Parking: ${sheet.parkingNotes.trim()}`);
+  lines.push('Please reply YES once confirmed.');
+  return lines.join('\n');
+}
+
+export function normalizeCrewWhatsAppPhone(phone: string): string {
+  const digits = String(phone || '').replace(/\D+/g, '');
+  if (digits.length === 10) return `91${digits}`;
+  return digits;
+}
+
+export function buildCallSheetTaskHandoff(input: {
+  taskId: string;
+  ownerId: string;
+  sheet: ShootCallSheet;
+  clients: Client[];
+  assignee: string;
+  shotLabel?: string;
+}): DeliverableTask {
+  const cleanClient = input.sheet.clientName.trim().toLowerCase();
+  const matchedClient = input.clients.find(
+    (c) => c.name.trim().toLowerCase() === cleanClient,
+  );
+  const title = input.shotLabel
+    ? `${input.sheet.title} — ${input.shotLabel}`.slice(0, 140)
+    : `Shoot: ${input.sheet.title} (${input.sheet.shootDate})`.slice(0, 140);
+  const pendingShots = input.sheet.shotList.filter((s) => !s.done);
+  const checklistLogs = input.shotLabel
+    ? undefined
+    : pendingShots.slice(0, 15).map((s) => `0|${s.label}`);
+
+  const noteLines = [
+    `Venue: ${input.sheet.venueName} · Call: ${input.sheet.callTime}–${input.sheet.wrapTime}`,
+    input.sheet.mapsUrl.trim() ? `Maps: ${input.sheet.mapsUrl.trim()}` : '',
+    input.sheet.parkingNotes.trim() ? `Access: ${input.sheet.parkingNotes.trim()}` : '',
+    input.sheet.crew.length > 0
+      ? `Crew: ${input.sheet.crew.map((c) => `${c.name} (${c.role})`).join(', ')}`
+      : '',
+  ].filter(Boolean);
+
+  return {
+    id: input.taskId,
+    ownerId: input.ownerId,
+    clientId: matchedClient?.id || '',
+    clientName: matchedClient?.name || input.sheet.clientName || 'Client Shoot',
+    campaignId: '',
+    title,
+    deliverableType: 'Video Asset',
+    status: 'in_production',
+    priority: 'high',
+    assignee: input.assignee.trim() || input.sheet.crew[0]?.name || 'Production Team',
+    dueDate: input.sheet.shootDate,
+    estimatedHours: input.shotLabel ? 2 : 6,
+    assetUrl: input.sheet.mapsUrl.trim(),
+    notes: noteLines.join('\n').slice(0, 600),
+    checklistLogs,
+  };
+}
+
 /* ============================================================================
  * 5. TIMESTAMPED VIDEO / DESIGN REVIEW NOTES (Free Frame.io replacement)
  * ============================================================================ */

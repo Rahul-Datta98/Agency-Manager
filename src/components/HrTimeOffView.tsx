@@ -70,6 +70,7 @@ import { Modal } from './Modal';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { EmployeeSelfPortalView } from './EmployeeSelfPortalView';
 import { FileVaultPanel } from './FileVaultPanel';
+import { StaffScorecardPanel } from './StaffScorecardPanel';
 
 interface HrTimeOffViewProps {
   ownerId: string;
@@ -112,6 +113,8 @@ interface HrTimeOffViewProps {
   onCreateRecruitmentCandidate?: (candidate: RecruitmentCandidate) => Promise<void>;
   onUpdateRecruitmentCandidate?: (id: string, patch: Partial<RecruitmentCandidate>) => Promise<void>;
   onDeleteRecruitmentCandidate?: (id: string) => Promise<void>;
+  tasks?: import('../types/erp').DeliverableTask[];
+  followUpReminders?: import('../types/erp').FollowUpReminder[];
 }
 
 const LEAVE_BADGE: Record<LeaveStatus, string> = {
@@ -164,11 +167,14 @@ export function HrTimeOffView({
   onCreateRecruitmentCandidate,
   onUpdateRecruitmentCandidate,
   onDeleteRecruitmentCandidate,
+  tasks = [],
+  followUpReminders = [],
 }: HrTimeOffViewProps) {
   const isAdminViewer = Boolean(canManageTeam && activeRole === 'owner');
   const hideFinancials = activeRole === 'creative_media';
   const [tab, setTab] = useState<
     | 'portal'
+    | 'scorecard'
     | 'directory'
     | 'timeoff'
     | 'recruitment'
@@ -476,24 +482,36 @@ export function HrTimeOffView({
               Back
             </button>
           )}
-          <div className="inline-flex flex-wrap rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-1 gap-0.5">
+          <div className="flex w-full lg:w-auto overflow-x-auto flex-nowrap rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] p-1 gap-1 scrollbar-thin">
             <button
               type="button"
               onClick={() => setTab('portal')}
-              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+              className={`inline-flex min-h-[36px] shrink-0 items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
                 tab === 'portal'
                   ? 'bg-[#14121E] text-[#D7FF40]'
                   : 'text-[#5B586B] hover:text-[#14121E]'
               }`}
             >
               <Trophy className="w-3.5 h-3.5" />
-              My Profile &amp; Sales Competition
+              My Profile
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('scorecard')}
+              className={`inline-flex min-h-[36px] shrink-0 items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap shrink-0 ${
+                tab === 'scorecard'
+                  ? 'bg-[#14121E] text-[#D7FF40]'
+                  : 'text-[#5B586B] hover:text-[#14121E]'
+              }`}
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              Scorecard
             </button>
             {isAdminViewer && (
               <button
                 type="button"
                 onClick={() => setTab('directory')}
-                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap shrink-0 ${
                   tab === 'directory'
                     ? 'bg-[#14121E] text-[#D7FF40]'
                     : 'text-[#5B586B] hover:text-[#14121E]'
@@ -505,7 +523,7 @@ export function HrTimeOffView({
             <button
               type="button"
               onClick={() => setTab('timeoff')}
-              className={`px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap shrink-0 ${
                 tab === 'timeoff'
                   ? 'bg-[#14121E] text-[#D7FF40]'
                   : 'text-[#5B586B] hover:text-[#14121E]'
@@ -517,7 +535,7 @@ export function HrTimeOffView({
               <button
                 type="button"
                 onClick={() => setTab('recruitment')}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap shrink-0 ${
                   tab === 'recruitment'
                     ? 'bg-[#14121E] text-[#D7FF40]'
                     : 'text-[#5B586B] hover:text-[#14121E]'
@@ -531,7 +549,7 @@ export function HrTimeOffView({
               <button
                 type="button"
                 onClick={() => setTab('payroll')}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap shrink-0 ${
                   tab === 'payroll'
                     ? 'bg-[#14121E] text-[#D7FF40]'
                     : 'text-[#5B586B] hover:text-[#14121E]'
@@ -544,7 +562,7 @@ export function HrTimeOffView({
             <button
               type="button"
               onClick={() => setTab('vault')}
-              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap shrink-0 ${
                 tab === 'vault'
                   ? 'bg-[#14121E] text-[#D7FF40]'
                   : 'text-[#5B586B] hover:text-[#14121E]'
@@ -556,7 +574,7 @@ export function HrTimeOffView({
               <button
                 type="button"
                 onClick={() => setTab('freelancers')}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap shrink-0 ${
                   tab === 'freelancers'
                     ? 'bg-[#14121E] text-[#D7FF40]'
                     : 'text-[#5B586B] hover:text-[#14121E]'
@@ -568,7 +586,7 @@ export function HrTimeOffView({
               <button
                 type="button"
                 onClick={() => setTab('roster')}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap shrink-0 ${
                   tab === 'roster'
                     ? 'bg-[#14121E] text-[#D7FF40]'
                     : 'text-[#5B586B] hover:text-[#14121E]'
@@ -581,7 +599,7 @@ export function HrTimeOffView({
                 <button
                   type="button"
                   onClick={() => setTab('checklists')}
-                  className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap shrink-0 ${
                     tab === 'checklists'
                       ? 'bg-[#14121E] text-[#D7FF40]'
                       : 'text-[#5B586B] hover:text-[#14121E]'
@@ -603,7 +621,7 @@ export function HrTimeOffView({
               <button
                 type="button"
                 onClick={() => setTab('rbac')}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap shrink-0 ${
                   tab === 'rbac'
                     ? 'bg-[#14121E] text-[#D7FF40]'
                     : 'text-[#5B586B] hover:text-[#14121E]'
@@ -766,6 +784,22 @@ export function HrTimeOffView({
           onDeleteLeaveRequest={isAdminViewer ? onDeleteLeaveRequest : undefined}
           onOpenAdminPanel={isAdminViewer ? onOpenAdminPanel : undefined}
           onBack={onBack}
+          onNotify={onNotify}
+        />
+      ) : tab === 'scorecard' ? (
+        <StaffScorecardPanel
+          agencyName={agencyName}
+          isAdminViewer={isAdminViewer}
+          viewerEmail={viewerEmail}
+          viewerName={viewerName}
+          teamMembers={teamMembers}
+          employeeProfiles={employeeProfiles}
+          attendanceLogs={attendanceLogs}
+          timeEntries={timeEntries}
+          tasks={tasks}
+          followUpReminders={followUpReminders}
+          leadContacts={leadContacts}
+          salesPerformance={salesPerformance}
           onNotify={onNotify}
         />
       ) : tab === 'vault' ? (

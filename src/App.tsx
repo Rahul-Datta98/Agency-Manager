@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -17,6 +17,7 @@ import {
   LogIn,
   LogOut,
   Maximize2,
+  Menu,
   MessageSquare,
   Minimize2,
   Moon,
@@ -191,23 +192,54 @@ import {
 } from './utils/attendanceUtils';
 import { OdooHomeView } from './components/OdooHomeView';
 import { OdooChatterDrawer, type ChatterRecordContext } from './components/OdooChatterDrawer';
-import { OverviewView } from './components/OverviewView';
-import { DiscussChatterView } from './components/DiscussChatterView';
-import { CrmPipelineView } from './components/CrmPipelineView';
-import { SalesQuotationsView } from './components/SalesQuotationsView';
-import { CampaignsView } from './components/CampaignsView';
-import { DeliverablesView } from './components/DeliverablesView';
-import { TimeCapacityView } from './components/TimeCapacityView';
-import { FinanceView } from './components/FinanceView';
 import type { AgencyBillingMeta } from './components/InvoicePdfModal';
 import { NotificationBell } from './components/NotificationBell';
 import { DeletePermissionProvider } from './components/ConfirmDeleteButton';
-import { HrTimeOffView } from './components/HrTimeOffView';
-import { HelpdeskView } from './components/HelpdeskView';
-import { KnowledgeWikiView } from './components/KnowledgeWikiView';
-import { ClientPortalView, SettingsView } from './components/PortalAndSettingsView';
-import { AiCopilotView } from './components/AiCopilotView';
-import { CalendarView } from './components/CalendarView';
+const OverviewView = lazy(() =>
+  import('./components/OverviewView').then((m) => ({ default: m.OverviewView })),
+);
+const DiscussChatterView = lazy(() =>
+  import('./components/DiscussChatterView').then((m) => ({ default: m.DiscussChatterView })),
+);
+const CrmPipelineView = lazy(() =>
+  import('./components/CrmPipelineView').then((m) => ({ default: m.CrmPipelineView })),
+);
+const SalesQuotationsView = lazy(() =>
+  import('./components/SalesQuotationsView').then((m) => ({ default: m.SalesQuotationsView })),
+);
+const CampaignsView = lazy(() =>
+  import('./components/CampaignsView').then((m) => ({ default: m.CampaignsView })),
+);
+const DeliverablesView = lazy(() =>
+  import('./components/DeliverablesView').then((m) => ({ default: m.DeliverablesView })),
+);
+const TimeCapacityView = lazy(() =>
+  import('./components/TimeCapacityView').then((m) => ({ default: m.TimeCapacityView })),
+);
+const FinanceView = lazy(() =>
+  import('./components/FinanceView').then((m) => ({ default: m.FinanceView })),
+);
+const HrTimeOffView = lazy(() =>
+  import('./components/HrTimeOffView').then((m) => ({ default: m.HrTimeOffView })),
+);
+const HelpdeskView = lazy(() =>
+  import('./components/HelpdeskView').then((m) => ({ default: m.HelpdeskView })),
+);
+const KnowledgeWikiView = lazy(() =>
+  import('./components/KnowledgeWikiView').then((m) => ({ default: m.KnowledgeWikiView })),
+);
+const ClientPortalView = lazy(() =>
+  import('./components/PortalAndSettingsView').then((m) => ({ default: m.ClientPortalView })),
+);
+const SettingsView = lazy(() =>
+  import('./components/PortalAndSettingsView').then((m) => ({ default: m.SettingsView })),
+);
+const AiCopilotView = lazy(() =>
+  import('./components/AiCopilotView').then((m) => ({ default: m.AiCopilotView })),
+);
+const CalendarView = lazy(() =>
+  import('./components/CalendarView').then((m) => ({ default: m.CalendarView })),
+);
 import {
   AndroidDirectInstallBanner,
   OfflineIndicator,
@@ -235,7 +267,9 @@ import { ThemeCustomizerPopover } from './components/ThemeCustomizerPopover';
 import { StudioCardGridSkeleton } from './components/StudioSkeleton';
 import { DESI_MUCHADS_LOGO, LoginView, type AdminSessionInfo } from './components/LoginView';
 import { EmployeeOnboardingGate } from './components/EmployeeOnboardingGate';
-import { AdminPanelView } from './components/AdminPanelView';
+const AdminPanelView = lazy(() =>
+  import('./components/AdminPanelView').then((m) => ({ default: m.AdminPanelView })),
+);
 import {
   buildSafeActivationPayload,
   deriveEmployeeIdCode,
@@ -675,6 +709,7 @@ export default function App() {
     }
   }, [uiTheme, accentPreset, uiDensity]);
   const [mobileQuickAddOpen, setMobileQuickAddOpen] = useState(false);
+  const [mobileNavMoreOpen, setMobileNavMoreOpen] = useState(false);
   const [commandQuery, setCommandQuery] = useState('');
   const [commandActiveIndex, setCommandActiveIndex] = useState(0);
   const [chatterCtx, setChatterCtx] = useState<ChatterRecordContext | null>(null);
@@ -685,6 +720,7 @@ export default function App() {
     actionNav?: NavSection;
     actionCrmTab?: 'pipeline' | 'clients' | 'sheet' | 'reminders';
     isRemoteLive?: boolean;
+    variant?: 'default' | 'clock_in' | 'clock_out';
   } | null>(null);
   const seenLogIdsRef = useRef<Set<string>>(new Set());
   const localEmittedLogIdsRef = useRef<Set<string>>(new Set());
@@ -977,6 +1013,7 @@ export default function App() {
         subtitle?: string;
         actionCrmTab?: 'pipeline' | 'clients' | 'sheet' | 'reminders';
         isRemoteLive?: boolean;
+        variant?: 'default' | 'clock_in' | 'clock_out';
       },
     ) => {
       setToast({
@@ -986,6 +1023,7 @@ export default function App() {
         subtitle: extra?.subtitle,
         actionCrmTab: extra?.actionCrmTab,
         isRemoteLive: extra?.isRemoteLive,
+        variant: extra?.variant,
       });
     },
     [],
@@ -4933,7 +4971,10 @@ export default function App() {
     };
     setData((prev) => ({ ...prev, attendanceLogs: [rec, ...(prev.attendanceLogs ?? [])] }));
     await persistCloud(() => createFirestoreRecord('attendanceLogs', rec, bumpQuota));
-    showToast(`Timed In at ${rec.timeIn}.`);
+    showToast(`Successfully clocked in at ${rec.timeIn}. Have a great shift!`, undefined, undefined, {
+      subtitle: 'Clocked In',
+      variant: 'clock_in',
+    });
   };
 
   const handleClockOut = async (logId: string, notes: string) => {
@@ -4954,7 +4995,10 @@ export default function App() {
       ),
     }));
     await persistCloud(() => updateFirestoreRecord('attendanceLogs', logId, patch, bumpQuota));
-    showToast(`Timed Out at ${timeOut} (${totalHours}h logged).`);
+    showToast(`Successfully clocked out at ${timeOut} · ${totalHours}h logged.`, undefined, undefined, {
+      subtitle: 'Clocked Out',
+      variant: 'clock_out',
+    });
   };
 
   const handleQuickClockToggle = async () => {
@@ -6980,7 +7024,13 @@ export default function App() {
               </div>
             </div>
           ) : (
-            <>
+            <Suspense
+              fallback={
+                <div className="py-4">
+                  <StudioCardGridSkeleton count={4} ariaLabel="Loading screen" />
+                </div>
+              }
+            >
               {activeNav === 'copilot' && (
                 <AiCopilotView
                   agencyName={data.profile.agencyName}
@@ -7349,6 +7399,8 @@ export default function App() {
                   onCreateRecruitmentCandidate={handleCreateRecruitmentCandidate}
                   onUpdateRecruitmentCandidate={handleUpdateRecruitmentCandidate}
                   onDeleteRecruitmentCandidate={handleDeleteRecruitmentCandidate}
+                  tasks={data.tasks}
+                  followUpReminders={data.followUpReminders ?? []}
                 />
               )}
 
@@ -7550,7 +7602,7 @@ export default function App() {
                   onImportWorkspaceBackup={handleImportWorkspaceBackup}
                 />
               )}
-            </>
+            </Suspense>
           )}
         </main>
       )}
@@ -7680,6 +7732,93 @@ export default function App() {
         </div>
       )}
 
+      {/* Mobile Slide-Up "More" Navigation Sheet */}
+      {mobileNavMoreOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="More app sections"
+          className="md:hidden fixed inset-0 z-50 bg-[#14121E]/60 backdrop-blur-[2px] flex items-end no-print"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMobileNavMoreOpen(false);
+          }}
+        >
+          <div className="w-full max-h-[82vh] overflow-y-auto rounded-t-3xl border-t-2 border-x-2 border-[#14121E] bg-[#FFFDF7] p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-3 shadow-[0_-8px_24px_rgba(20,18,30,0.28)]">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b-2 border-[#14121E]/15">
+              <div>
+                <h2 className="font-display text-base font-black text-[#14121E]">All Workspace Apps</h2>
+                <p className="text-[11px] text-[#5B586B]">Jump directly to any screen on mobile.</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close menu"
+                onClick={() => setMobileNavMoreOpen(false)}
+                className="h-10 w-10 rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] flex items-center justify-center text-[#14121E]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileNavMoreOpen(false);
+                setCommandOpen(true);
+              }}
+              className="w-full min-h-[44px] flex items-center gap-2.5 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-3.5 py-2 text-xs font-extrabold text-[#14121E]"
+            >
+              <Search className="w-4 h-4" />
+              Quick Search &amp; Jump
+            </button>
+
+            <div className="grid grid-cols-2 gap-2">
+              {([
+                { id: 'overview' as NavSection, label: 'Dashboard', icon: LayoutGrid },
+                { id: 'crm' as NavSection, label: 'CRM & Calls', icon: PhoneCall },
+                { id: 'deliverables' as NavSection, label: 'Tasks & Shoots', icon: FolderKanban },
+                { id: 'hr' as NavSection, label: 'HR & Scorecard', icon: Users },
+                { id: 'calendar' as NavSection, label: 'Calendar', icon: CalendarDays },
+                { id: 'time' as NavSection, label: 'Time Tracker', icon: Clock },
+                { id: 'discuss' as NavSection, label: 'Team Discuss', icon: MessageSquare },
+                { id: 'sales' as NavSection, label: 'Quotations', icon: Briefcase },
+                { id: 'campaigns' as NavSection, label: 'Campaigns', icon: Sparkles },
+                { id: 'finance' as NavSection, label: 'Finance', icon: Receipt },
+                { id: 'helpdesk' as NavSection, label: 'Support', icon: Bell },
+                { id: 'knowledge' as NavSection, label: 'Agency Wiki', icon: Database },
+                { id: 'portal' as NavSection, label: 'Client Portal', icon: ContactRound },
+                ...(canOpenAdminPanel
+                  ? [{ id: 'admin' as NavSection, label: 'Admin Panel', icon: ShieldCheck }]
+                  : []),
+                { id: 'settings' as NavSection, label: 'Settings', icon: Settings },
+              ])
+                .filter((item) => item.id === 'home' || isSectionAllowed(item.id, allowedSections))
+                .map((item) => {
+                  const Icon = item.icon;
+                  const active = activeNav === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setMobileNavMoreOpen(false);
+                        navigateTo(item.id);
+                      }}
+                      className={`min-h-[48px] flex items-center gap-2 rounded-xl border-2 border-[#14121E] px-3 py-2 text-left text-xs font-extrabold transition ${
+                        active
+                          ? 'bg-[#14121E] text-[#D7FF40]'
+                          : 'bg-white text-[#14121E] active:bg-[#F5F2EB]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Fixed Mobile Bottom Navigation Bar (keeps sticky chrome <= 13% of mobile height) */}
       <nav
         aria-label="Mobile quick navigation"
@@ -7692,22 +7831,19 @@ export default function App() {
                 { id: 'portal' as NavSection, label: 'Portal', icon: Briefcase },
                 { id: 'deliverables' as NavSection, label: 'Work', icon: FolderKanban },
                 { id: 'helpdesk' as NavSection, label: 'Support', icon: MessageSquare },
-                { id: 'settings' as NavSection, label: 'Settings', icon: Settings },
               ]
             : canManageTeam
               ? [
                   { id: 'home' as NavSection, label: 'Apps', icon: LayoutGrid },
-                  { id: 'calendar' as NavSection, label: 'Calendar', icon: CalendarDays },
-                  { id: 'crm' as NavSection, label: 'CRM', icon: Briefcase },
+                  { id: 'crm' as NavSection, label: 'CRM', icon: PhoneCall },
+                  { id: 'hr' as NavSection, label: 'Team', icon: Users },
                   { id: 'finance' as NavSection, label: 'Finance', icon: Receipt },
-                  { id: 'admin' as NavSection, label: 'Admin', icon: ShieldCheck },
                 ]
               : [
                   { id: 'home' as NavSection, label: 'Apps', icon: LayoutGrid },
-                  { id: 'crm' as NavSection, label: 'Leads', icon: Briefcase },
-                  { id: 'discuss' as NavSection, label: 'Discuss', icon: MessageSquare },
-                  { id: 'time' as NavSection, label: 'Time', icon: Clock },
-                  { id: 'calendar' as NavSection, label: 'Calendar', icon: CalendarDays },
+                  { id: 'crm' as NavSection, label: 'Leads', icon: PhoneCall },
+                  { id: 'hr' as NavSection, label: 'My HR', icon: Users },
+                  { id: 'deliverables' as NavSection, label: 'Shoots', icon: FolderKanban },
                 ]
           ).map((item) => {
             const Icon = item.icon;
@@ -7733,6 +7869,19 @@ export default function App() {
               </button>
             );
           })}
+          <button
+            type="button"
+            aria-expanded={mobileNavMoreOpen}
+            onClick={() => setMobileNavMoreOpen((v) => !v)}
+            className={`flex flex-col items-center justify-center min-h-[44px] rounded-xl px-1 py-1 text-[10px] font-extrabold transition ${
+              mobileNavMoreOpen
+                ? 'bg-[var(--studio-pop)] text-[#14121E]'
+                : 'text-white/85 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <Menu className="w-4 h-4 mb-0.5 stroke-[2.25]" />
+            <span className="truncate">More</span>
+          </button>
         </div>
       </nav>
 
@@ -7846,21 +7995,45 @@ export default function App() {
       {/* Neo-Pop Toast Notification (including Live Remote Team Change Alerts) */}
       {toast && (
         <div
+          key={`${toast.variant ?? 'default'}-${toast.text}`}
           role="status"
-          className={`fixed bottom-20 md:bottom-5 left-3 right-3 md:left-auto md:right-5 md:max-w-lg z-50 flex items-center gap-3 rounded-2xl border-2 border-[#14121E] px-4 py-3 text-xs font-bold text-white no-print ${
-            toast.isRemoteLive
-              ? 'bg-[#14121E] shadow-[6px_6px_0_#34D399]'
-              : 'bg-[#14121E] shadow-[5px_5px_0_#D7FF40]'
+          aria-live="polite"
+          className={`studio-toast-in fixed bottom-20 md:bottom-5 left-3 right-3 md:left-auto md:right-5 md:max-w-lg z-50 flex items-center gap-3 rounded-2xl border-2 border-[#14121E] px-4 py-3 text-xs font-bold text-white no-print ${
+            toast.variant === 'clock_in'
+              ? 'studio-clock-pulse-in bg-[#0F766E] shadow-[6px_6px_0_#D7FF40]'
+              : toast.variant === 'clock_out'
+                ? 'studio-clock-pulse-out bg-[#14121E] shadow-[6px_6px_0_#FB7185]'
+                : toast.isRemoteLive
+                  ? 'bg-[#14121E] shadow-[6px_6px_0_#34D399]'
+                  : 'bg-[#14121E] shadow-[5px_5px_0_#D7FF40]'
           }`}
         >
-          {toast.isRemoteLive ? (
+          {toast.variant === 'clock_in' ? (
+            <span className="relative inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#D7FF40] text-[#14121E] shrink-0">
+              <span className="absolute inset-0 rounded-full bg-[#D7FF40] animate-ping opacity-45" />
+              <CheckCircle2 className="relative h-4 w-4 stroke-[2.5]" />
+            </span>
+          ) : toast.variant === 'clock_out' ? (
+            <span className="relative inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#FFE4E6] text-[#9F1239] shrink-0">
+              <span className="absolute inset-0 rounded-full bg-[#FB7185] animate-ping opacity-40" />
+              <CheckCircle2 className="relative h-4 w-4 stroke-[2.5]" />
+            </span>
+          ) : toast.isRemoteLive ? (
             <span className="inline-flex h-2.5 w-2.5 rounded-full bg-[#34D399] animate-pulse shrink-0" />
           ) : (
             <CheckCircle2 className="h-4 w-4 text-[#D7FF40] shrink-0" />
           )}
           <div className="flex-1 min-w-0">
             {toast.subtitle && (
-              <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#34D399] mb-0.5 truncate">
+              <div
+                className={`text-[10px] font-extrabold uppercase tracking-wider mb-0.5 truncate ${
+                  toast.variant === 'clock_in'
+                    ? 'text-[#D7FF40]'
+                    : toast.variant === 'clock_out'
+                      ? 'text-[#FDA4AF]'
+                      : 'text-[#34D399]'
+                }`}
+              >
                 {toast.subtitle}
               </div>
             )}

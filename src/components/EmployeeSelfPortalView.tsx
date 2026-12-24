@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Award,
@@ -11,6 +11,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Fingerprint,
   Flame,
   FolderLock,
   Lock,
@@ -20,6 +21,7 @@ import {
   ShieldCheck,
   Target,
   Trophy,
+  Unlock,
   UserCheck,
   Wallet,
   X,
@@ -54,6 +56,17 @@ import {
 } from '../utils/hrEmployeeUtils';
 import { computeLeaveQuotasForEmployee } from '../utils/hrPayroll';
 import { filterVisibleVaultFiles, formatVaultFileSize } from '../utils/vaultFiles';
+import {
+  checkWebAuthnSupport,
+  enrollBiometricPasskey,
+  formatBiometricError,
+  isPortalReauthStale,
+  loadBiometricCredential,
+  saveBiometricCredential,
+  verifyBiometricPasskey,
+  type BiometricCredentialRecord,
+  type WebAuthnSupportInfo,
+} from '../utils/webAuthnBiometric';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { Modal } from './Modal';
 import { SalarySlipModal } from './SalarySlipModal';
@@ -109,6 +122,102 @@ export function EmployeeSelfPortalView({
   const [lEnd, setLEnd] = useState(todayIso);
   const [lDays, setLDays] = useState(1);
   const [lNotes, setLNotes] = useState('');
+  const [bioSupport, setBioSupport] = useState<WebAuthnSupportInfo>({
+    supported: false,
+    platformAvailable: false,
+  });
+  const [bioCred, setBioCred] = useState<BiometricCredentialRecord | null>(() =>
+    viewerEmail ? loadBiometricCredential(viewerEmail) : null,
+  );
+  const [unlockedAtMs, setUnlockedAtMs] = useState<number | null>(() => {
+    const existing = viewerEmail ? loadBiometricCredential(viewerEmail) : null;
+    return existing?.lastVerifiedAtMs ?? null;
+  });
+  const [bioBusy, setBioBusy] = useState(false);
+  const [bioError, setBioError] = useState<string | null>(null);
+  const [bioJustUnlocked, setBioJustUnlocked] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const loaded = viewerEmail ? loadBiometricCredential(viewerEmail) : null;
+    setBioCred(loaded);
+    setUnlockedAtMs(loaded?.lastVerifiedAtMs ?? null);
+    void checkWebAuthnSupport().then((info) => {
+      if (active) setBioSupport(info);
+    });
+    return () => {
+      active = false;
+    };
+  }, [viewerEmail]);
+
+  const isPortalLocked = Boolean(
+    bioCred?.portalLockEnabled && isPortalReauthStale(unlockedAtMs),
+  );
+
+  const handleEnableBioLock = async () => {
+    if (bioBusy || !viewerEmail?.trim()) return;
+    setBioBusy(true);
+    setBioError(null);
+    try {
+      if (bioCred) {
+        const updated = { ...bioCred, portalLockEnabled: true, lastVerifiedAtMs: Date.now() };
+        saveBiometricCredential(updated);
+        setBioCred(updated);
+        setUnlockedAtMs(updated.lastVerifiedAtMs);
+        onNotify?.('Biometric portal privacy lock enabled on this device.');
+      } else {
+        const created = await enrollBiometricPasskey({
+          userEmail: viewerEmail,
+          displayName: viewerName || viewerEmail,
+          portalLockEnabled: true,
+        });
+        setBioCred(created);
+        setUnlockedAtMs(created.lastVerifiedAtMs);
+        onNotify?.(`Biometric privacy lock enabled using ${created.deviceLabel}.`);
+      }
+    } catch (err) {
+      setBioError(formatBiometricError(err));
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleUnlockPortal = async () => {
+    if (bioBusy || !viewerEmail?.trim()) return;
+    setBioBusy(true);
+    setBioError(null);
+    try {
+      const res = await verifyBiometricPasskey({ userEmail: viewerEmail });
+      setUnlockedAtMs(res.verifiedAtMs);
+      setBioCred(loadBiometricCredential(viewerEmail));
+      setBioJustUnlocked(true);
+      window.setTimeout(() => setBioJustUnlocked(false), 1800);
+      onNotify?.(`Portal unlocked with ${res.deviceLabel}.`);
+    } catch (err) {
+      setBioError(formatBiometricError(err));
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleLockPortalNow = () => {
+    if (!bioCred) return;
+    const updated = { ...bioCred, lastVerifiedAtMs: null };
+    saveBiometricCredential(updated);
+    setBioCred(updated);
+    setUnlockedAtMs(null);
+    setBioError(null);
+    onNotify?.('Personal details locked. Use biometrics to unlock.');
+  };
+
+  const handleDisableBioLock = () => {
+    if (!bioCred) return;
+    const updated = { ...bioCred, portalLockEnabled: false };
+    saveBiometricCredential(updated);
+    setBioCred(updated);
+    setBioError(null);
+    onNotify?.('Biometric privacy lock turned off for this device.');
+  };
 
   // Strict self-only personal profile isolation for non-admin employees
   const myProfiles = useMemo(
@@ -255,6 +364,30 @@ export function EmployeeSelfPortalView({
                 Back
               </button>
             )}
+            {viewerEmail?.trim() && (bioCred || bioSupport.supported) && (
+              bioCred?.portalLockEnabled ? (
+                !isPortalLocked ? (
+                  <button
+                    type="button"
+                    onClick={handleLockPortalNow}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#CCFBF1] px-3 py-1.5 text-xs font-extrabold text-[#0F766E] hover:bg-[#D7FF40] hover:text-[#14121E] transition"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    Lock Now
+                  </button>
+                ) : null
+              ) : (
+                <button
+                  type="button"
+                  disabled={bioBusy}
+                  onClick={() => void handleEnableBioLock()}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-white px-3 py-1.5 text-xs font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition disabled:opacity-60"
+                >
+                  <Fingerprint className="w-3.5 h-3.5 text-[#0F766E]" />
+                  {bioBusy ? 'Enabling...' : 'Enable Bio Lock'}
+                </button>
+              )
+            )}
             {isAdmin && onOpenAdminPanel && (
               <button
                 type="button"
@@ -268,8 +401,61 @@ export function EmployeeSelfPortalView({
           </div>
         </div>
 
-        {myProfile ? (
-          <div className="rounded-2xl border-2 border-[#14121E] bg-[#FFFDF8] p-4 space-y-4">
+        {bioError && !isPortalLocked && (
+          <div
+            role="status"
+            className="rounded-xl border border-[#14121E]/20 bg-[#F5F2EB] px-3 py-2 text-xs font-bold text-[#14121E]"
+          >
+            {bioError}
+          </div>
+        )}
+
+        {isPortalLocked ? (
+          <div className="rounded-2xl border-2 border-[#14121E] bg-[#FFFDF8] p-6 sm:p-8 text-center space-y-3 shadow-[3px_3px_0_#14121E]">
+            <div className="mx-auto h-14 w-14 rounded-2xl border-2 border-[#14121E] bg-[#D7FF40] text-[#14121E] flex items-center justify-center">
+              <Fingerprint className="w-7 h-7" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="font-display text-base sm:text-lg font-extrabold text-[#14121E]">
+                Private Profile Locked
+              </h3>
+              <p className="text-xs text-[#5B586B] max-w-md mx-auto">
+                Verify with {bioCred?.deviceLabel || 'biometrics'} to re-open your personal details, salary summary, and private PDF file.
+              </p>
+            </div>
+            {bioError && (
+              <div
+                role="alert"
+                className="mx-auto max-w-md rounded-xl border border-[#E11D48] bg-[#FFE4E6] px-3 py-2 text-[11px] font-bold text-[#9F1239]"
+              >
+                {bioError}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={bioBusy}
+                onClick={() => void handleUnlockPortal()}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#0F766E] px-5 py-2 text-xs font-extrabold text-white shadow-[3px_3px_0_#14121E] hover:brightness-110 transition disabled:opacity-60"
+              >
+                <Unlock className="w-4 h-4" />
+                {bioBusy ? 'Verifying...' : 'Unlock with Biometrics'}
+              </button>
+              <button
+                type="button"
+                onClick={handleDisableBioLock}
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-[#14121E]/25 bg-white px-3.5 py-2 text-xs font-bold text-[#5B586B] hover:text-[#14121E]"
+              >
+                Turn Off Lock
+              </button>
+            </div>
+          </div>
+        ) : myProfile ? (
+          <div
+            className={`rounded-2xl border-2 border-[#14121E] bg-[#FFFDF8] p-4 space-y-4 ${
+              bioJustUnlocked ? 'studio-clock-pulse-in' : ''
+            }`}
+          >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="h-12 w-12 rounded-2xl border-2 border-[#14121E] bg-[#6D28D9] text-white font-display font-extrabold text-base flex items-center justify-center shrink-0">

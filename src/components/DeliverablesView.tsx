@@ -1167,6 +1167,9 @@ export function DeliverablesView({
           ownerId={ownerId}
           agencyName={agencyName}
           clientNames={clients.map((c) => c.name)}
+          clients={clients}
+          teamMembers={teamMembers}
+          onCreateTask={onCreateTask}
         />
       ) : (
         /* Interactive Gantt / Timeline View */

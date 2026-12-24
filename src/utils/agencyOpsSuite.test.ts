@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildCallSheetSummaryText,
+  buildCallSheetTaskHandoff,
+  buildCrewWhatsAppPingText,
   buildProofingNotesSummary,
   buildUnifiedApprovalInbox,
+  normalizeCrewWhatsAppPhone,
   buildVCardString,
   checkOfficeGeofence,
   computeDailyOfficeQrToken,
@@ -399,4 +402,56 @@ test('smart CSV parser maps expenses, freelancers, and studio gear lists', () =>
   const gear = mapCsvToGearItems(gearCsv);
   assert.equal(gear.length, 1);
   assert.equal(gear[0].status, 'on_shoot');
+});
+
+test('crew WhatsApp ping and call sheet task handoff build ready-to-send outputs', () => {
+  assert.equal(normalizeCrewWhatsAppPhone('9876543210'), '919876543210');
+  assert.equal(normalizeCrewWhatsAppPhone('+91 98765-43210'), '919876543210');
+
+  const sheet = {
+    id: 'cs9',
+    title: 'Cafe Launch Reel',
+    clientName: 'BrewCo',
+    shootDate: '2026-12-28',
+    callTime: '08:00',
+    wrapTime: '16:00',
+    venueName: 'Indiranagar Loft',
+    mapsUrl: 'https://maps.google.com/?q=12.97,77.64',
+    parkingNotes: 'Use rear lift',
+    crew: [{ id: 'c1', name: 'Kabir', role: 'DOP', phone: '9876543210', callTime: '07:45' }],
+    shotList: [
+      { id: 's1', label: 'Hero pour shot', done: false },
+      { id: 's2', label: 'Logo sign-off', done: true },
+    ],
+    packingList: [],
+    updatedAt: '2026-12-24T00:00:00Z',
+  };
+
+  const ping = buildCrewWhatsAppPingText(sheet, sheet.crew[0], 'Desi Muchads');
+  assert.ok(ping.includes('Kabir'));
+  assert.ok(ping.includes('07:45'));
+  assert.ok(ping.includes('Indiranagar Loft'));
+
+  const task = buildCallSheetTaskHandoff({
+    taskId: 'tk99',
+    ownerId: 'w1',
+    sheet,
+    clients: [],
+    assignee: 'Kabir',
+  });
+  assert.equal(task.deliverableType, 'Video Asset');
+  assert.equal(task.assignee, 'Kabir');
+  assert.equal(task.dueDate, '2026-12-28');
+  assert.deepEqual(task.checklistLogs, ['0|Hero pour shot']);
+
+  const shotTask = buildCallSheetTaskHandoff({
+    taskId: 'tk100',
+    ownerId: 'w1',
+    sheet,
+    clients: [],
+    assignee: 'Riya',
+    shotLabel: 'Hero pour shot',
+  });
+  assert.ok(shotTask.title.includes('Hero pour shot'));
+  assert.equal(shotTask.checklistLogs, undefined);
 });

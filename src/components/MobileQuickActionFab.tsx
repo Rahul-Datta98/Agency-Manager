@@ -19,6 +19,13 @@ export function MobileQuickActionFab({
   onOpenDiscuss,
 }: MobileQuickActionFabProps) {
   const [open, setOpen] = useState(false);
+  const [fabPulse, setFabPulse] = useState<'in' | 'out' | null>(null);
+
+  useEffect(() => {
+    if (!fabPulse) return;
+    const t = window.setTimeout(() => setFabPulse(null), 1800);
+    return () => window.clearTimeout(t);
+  }, [fabPulse]);
 
   useEffect(() => {
     if (!open) return;
@@ -46,7 +53,13 @@ export function MobileQuickActionFab({
             type="button"
             role="menuitem"
             disabled={clockBusy}
-            onClick={() => runAction(() => void onQuickClockToggle())}
+            onClick={() =>
+              runAction(async () => {
+                const nextKind: 'in' | 'out' = isClockedIn ? 'out' : 'in';
+                await onQuickClockToggle();
+                setFabPulse(nextKind);
+              })
+            }
             className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border-2 border-[#14121E] px-4 py-2 text-xs font-extrabold shadow-[3px_3px_0_#14121E] disabled:opacity-60 ${
               isClockedIn
                 ? 'bg-[#FFE4E6] text-[#9F1239]'
@@ -97,7 +110,13 @@ export function MobileQuickActionFab({
         onClick={() => setOpen((v) => !v)}
         className={`relative h-14 w-14 rounded-2xl border-2 border-[#14121E] flex items-center justify-center shadow-[4px_4px_0_#14121E] active:translate-y-0.5 transition ${
           open ? 'bg-[#14121E] text-[#D7FF40]' : 'bg-[#C2410C] text-white'
-        } ${isClockedIn && !open ? 'ring-2 ring-[#D7FF40] ring-offset-2 ring-offset-[#14121E]/20' : ''}`}
+        } ${isClockedIn && !open ? 'ring-2 ring-[#D7FF40] ring-offset-2 ring-offset-[#14121E]/20' : ''} ${
+          fabPulse === 'in'
+            ? 'studio-clock-pulse-in'
+            : fabPulse === 'out'
+              ? 'studio-clock-pulse-out'
+              : ''
+        }`}
       >
         {isClockedIn && !open && (
           <span

@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Check,
   Clock,
   Copy,
   Download,
+  Fingerprint,
   LogIn,
   LogOut,
   MapPin,
@@ -19,6 +20,7 @@ import {
   getActiveShiftElapsedLabel,
   getActiveShiftForUser,
   getLocalDateString,
+  getLocalTimeString,
   summarizeAttendanceByMember,
 } from '../utils/attendanceUtils';
 import {
@@ -30,6 +32,17 @@ import {
   verifyDailyOfficeQrToken,
   type OfficeGeofenceConfig,
 } from '../utils/agencyOpsSuite';
+import {
+  checkWebAuthnSupport,
+  enrollBiometricPasskey,
+  formatBiometricCheckInNote,
+  formatBiometricError,
+  loadBiometricCredential,
+  removeBiometricCredential,
+  verifyBiometricPasskey,
+  type BiometricCredentialRecord,
+  type WebAuthnSupportInfo,
+} from '../utils/webAuthnBiometric';
 
 interface AttendancePanelProps {
   logs: AttendanceLog[];
@@ -68,6 +81,51 @@ export function AttendancePanel({
   const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
   const [checkingGps, setCheckingGps] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [bioSupport, setBioSupport] = useState<WebAuthnSupportInfo>({
+    supported: false,
+    platformAvailable: false,
+  });
+  const [bioCred, setBioCred] = useState<BiometricCredentialRecord | null>(() =>
+    viewerEmail ? loadBiometricCredential(viewerEmail) : null,
+  );
+  const [bioBusy, setBioBusy] = useState(false);
+  const [bioMsg, setBioMsg] = useState<{ kind: 'ok' | 'info'; text: string } | null>(null);
+  const [punchFeedback, setPunchFeedback] = useState<{
+    kind: 'in' | 'out';
+    atTime: string;
+    seq: number;
+  } | null>(null);
+  const punchTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (punchTimerRef.current !== null) window.clearTimeout(punchTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setBioCred(viewerEmail ? loadBiometricCredential(viewerEmail) : null);
+    void checkWebAuthnSupport().then((info) => {
+      if (active) setBioSupport(info);
+    });
+    return () => {
+      active = false;
+    };
+  }, [viewerEmail]);
+
+  const triggerPunchFeedback = (kind: 'in' | 'out') => {
+    if (punchTimerRef.current !== null) window.clearTimeout(punchTimerRef.current);
+    setPunchFeedback({
+      kind,
+      atTime: getLocalTimeString(new Date()),
+      seq: Date.now(),
+    });
+    punchTimerRef.current = window.setTimeout(() => {
+      setPunchFeedback(null);
+      punchTimerRef.current = null;
+    }, 2600);
+  };
 
   const SHIFT_NOTE_CHIPS = ['WFH', 'Studio Shoot', 'Client Visit', 'Sales Calls', 'Half Day'] as const;
 
@@ -146,6 +204,7 @@ export function AttendancePanel({
     try {
       await onClockIn(noteText.trim());
       setNoteText('');
+      if (viewerEmail.trim()) triggerPunchFeedback('in');
     } finally {
       setSubmitting(false);
     }
@@ -157,9 +216,68 @@ export function AttendancePanel({
     try {
       await onClockOut(activeShift.id, noteText.trim() || activeShift.notes);
       setNoteText('');
+      triggerPunchFeedback('out');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleEnableBiometric = async () => {
+    if (bioBusy || !viewerEmail.trim()) return;
+    setBioBusy(true);
+    setBioMsg(null);
+    try {
+      const record = await enrollBiometricPasskey({
+        userEmail: viewerEmail,
+        displayName: viewerName || viewerEmail,
+      });
+      setBioCred(record);
+      setBioMsg({
+        kind: 'ok',
+        text: `Biometric check-in enabled on ${record.deviceLabel}.`,
+      });
+    } catch (err) {
+      setBioMsg({ kind: 'info', text: formatBiometricError(err) });
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleBiometricPunch = async () => {
+    if (bioBusy || submitting || !viewerEmail.trim()) return;
+    setBioBusy(true);
+    setBioMsg(null);
+    try {
+      const result = await verifyBiometricPasskey({ userEmail: viewerEmail });
+      setBioCred(loadBiometricCredential(viewerEmail));
+      const baseNote = activeShift ? noteText.trim() || activeShift.notes : noteText.trim();
+      const verifiedNote = formatBiometricCheckInNote(baseNote, result.deviceLabel);
+      setSubmitting(true);
+      try {
+        if (activeShift) {
+          await onClockOut(activeShift.id, verifiedNote);
+          setNoteText('');
+          triggerPunchFeedback('out');
+        } else {
+          await onClockIn(verifiedNote);
+          setNoteText('');
+          triggerPunchFeedback('in');
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    } catch (err) {
+      setBioMsg({ kind: 'info', text: formatBiometricError(err) });
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleRemoveBiometric = () => {
+    if (!viewerEmail.trim()) return;
+    removeBiometricCredential(viewerEmail);
+    setBioCred(null);
+    setBioMsg({ kind: 'info', text: 'Biometric passkey removed from this device.' });
   };
 
   const handleExportCsv = () => {
@@ -189,15 +307,42 @@ export function AttendancePanel({
   return (
     <div className="space-y-4">
       {/* Live Time In / Time Out Punch Card */}
-      <div className="studio-card p-4 sm:p-5 bg-white space-y-3">
+      <div
+        key={punchFeedback ? `punch-${punchFeedback.seq}` : 'punch-idle'}
+        className={`studio-card p-4 sm:p-5 bg-white space-y-3 transition-colors duration-300 ${
+          punchFeedback?.kind === 'in'
+            ? 'studio-clock-pulse-in ring-2 ring-[#0F766E]'
+            : punchFeedback?.kind === 'out'
+              ? 'studio-clock-pulse-out ring-2 ring-[#E11D48]'
+              : ''
+        }`}
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div
-              className={`h-11 w-11 rounded-2xl border-2 border-[#14121E] flex items-center justify-center shrink-0 ${
-                activeShift ? 'bg-[#D7FF40] text-[#14121E]' : 'bg-[#F5F2EB] text-[#5B586B]'
+              className={`relative h-11 w-11 rounded-2xl border-2 border-[#14121E] flex items-center justify-center shrink-0 transition-transform duration-300 ${
+                punchFeedback?.kind === 'in'
+                  ? 'bg-[#D7FF40] text-[#0F766E] scale-105'
+                  : punchFeedback?.kind === 'out'
+                    ? 'bg-[#FFE4E6] text-[#9F1239] scale-105'
+                    : activeShift
+                      ? 'bg-[#D7FF40] text-[#14121E]'
+                      : 'bg-[#F5F2EB] text-[#5B586B]'
               }`}
             >
-              <Clock className="w-5 h-5" />
+              {punchFeedback && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute inset-0 rounded-2xl animate-ping opacity-45 pointer-events-none ${
+                    punchFeedback.kind === 'in' ? 'bg-[#0F766E]' : 'bg-[#E11D48]'
+                  }`}
+                />
+              )}
+              {punchFeedback ? (
+                <Check className="relative w-5 h-5 stroke-[3]" />
+              ) : (
+                <Clock className="relative w-5 h-5" />
+              )}
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -228,10 +373,29 @@ export function AttendancePanel({
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            {bioCred && (
+              <button
+                type="button"
+                disabled={submitting || bioBusy}
+                onClick={() => void handleBiometricPunch()}
+                className={`inline-flex items-center justify-center gap-2 rounded-xl border-2 border-[#14121E] px-4 py-2.5 min-h-[44px] text-xs font-extrabold shadow-[3px_3px_0_#14121E] transition disabled:opacity-60 ${
+                  activeShift
+                    ? 'bg-[#14121E] text-[#FDA4AF] hover:bg-[#9F1239] hover:text-white'
+                    : 'bg-[#0F766E] text-white hover:brightness-110'
+                }`}
+              >
+                <Fingerprint className="w-4 h-4 shrink-0" />
+                {bioBusy
+                  ? 'Verifying...'
+                  : activeShift
+                    ? 'Bio Time Out'
+                    : 'Bio Time In'}
+              </button>
+            )}
             {activeShift ? (
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || bioBusy}
                 onClick={() => void handleClockOutClick()}
                 className="inline-flex items-center justify-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#FFE4E6] px-4 py-2.5 min-h-[44px] text-xs font-extrabold text-[#9F1239] shadow-[3px_3px_0_#14121E] hover:bg-[#E11D48] hover:text-white transition disabled:opacity-60"
               >
@@ -241,7 +405,7 @@ export function AttendancePanel({
             ) : (
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || bioBusy}
                 onClick={() => void handleClockInClick()}
                 className="inline-flex items-center justify-center gap-2 rounded-xl border-2 border-[#14121E] bg-[#D7FF40] px-4 py-2.5 min-h-[44px] text-xs font-extrabold text-[#14121E] shadow-[3px_3px_0_#14121E] hover:brightness-95 transition disabled:opacity-60"
               >
@@ -251,6 +415,77 @@ export function AttendancePanel({
             )}
           </div>
         </div>
+
+        {/* Biometric Passkey Setup & Status Row */}
+        {viewerEmail.trim() && (bioCred || bioSupport.supported) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#14121E]/15 bg-[#FFFDF7] px-3 py-2 text-[11px]">
+            <div className="flex items-center gap-2 min-w-0">
+              <Fingerprint
+                className={`w-4 h-4 shrink-0 ${bioCred ? 'text-[#0F766E]' : 'text-[#5B586B]'}`}
+              />
+              <span className="font-bold text-[#14121E] truncate">
+                {bioCred
+                  ? `Biometric Ready · ${bioCred.deviceLabel}`
+                  : bioSupport.platformAvailable
+                    ? 'Enable Face ID / Fingerprint for 1-tap verified check-ins'
+                    : bioSupport.reason || 'Passkey biometrics optional on this device'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {bioCred ? (
+                <button
+                  type="button"
+                  onClick={handleRemoveBiometric}
+                  className="text-[11px] font-extrabold text-[#9F1239] hover:underline"
+                >
+                  Remove
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={bioBusy}
+                  onClick={() => void handleEnableBiometric()}
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-[#14121E] bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#14121E] hover:bg-[#D7FF40] transition disabled:opacity-60"
+                >
+                  <Fingerprint className="w-3.5 h-3.5 text-[#0F766E]" />
+                  {bioBusy ? 'Setting up...' : 'Enable Biometrics'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {bioMsg && (
+          <div
+            role="status"
+            className={`rounded-xl border px-3 py-1.5 text-[11px] font-bold ${
+              bioMsg.kind === 'ok'
+                ? 'border-[#0F766E] bg-[#CCFBF1] text-[#0F766E]'
+                : 'border-[#14121E]/20 bg-[#F5F2EB] text-[#14121E]'
+            }`}
+          >
+            {bioMsg.text}
+          </div>
+        )}
+
+        {punchFeedback && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`studio-toast-in flex items-center gap-2 rounded-xl border-2 px-3 py-2 text-xs font-extrabold ${
+              punchFeedback.kind === 'in'
+                ? 'border-[#0F766E] bg-[#CCFBF1] text-[#0F766E]'
+                : 'border-[#E11D48] bg-[#FFE4E6] text-[#9F1239]'
+            }`}
+          >
+            <Check className="w-4 h-4 shrink-0 stroke-[2.5]" />
+            <span>
+              {punchFeedback.kind === 'in'
+                ? `Successfully clocked in at ${punchFeedback.atTime}. Shift timer started.`
+                : `Successfully clocked out at ${punchFeedback.atTime}. Hours saved to log.`}
+            </span>
+          </div>
+        )}
 
         <input
           type="text"
