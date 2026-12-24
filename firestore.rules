@@ -11,8 +11,21 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function hasTokenEmail() {
+      return isSignedIn() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() > 0;
+    }
+
+    function callerEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
     function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true;
     }
 
     function isAdmin() {
@@ -22,7 +35,7 @@ service cloud.firestore {
       // so admin privileges rely exclusively on `/admins/{request.auth.uid}`.
       return isVerified() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        (request.auth.token.email is string && request.auth.token.email.lower() == 'ddatt280@gmail.com')
+        (hasTokenEmail() && callerEmailLower() == 'ddatt280@gmail.com')
       );
     }
 
@@ -65,10 +78,10 @@ service cloud.firestore {
     function hasWorkspaceRole(ownerId, allowedRoles) {
       return isVerified() &&
         isValidId(ownerId) &&
-        request.auth.token.email is string &&
-        exists(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())) &&
-        get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.status in ['active', 'invited'] &&
-        get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.role in allowedRoles;
+        hasTokenEmail() &&
+        exists(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + callerEmailLower())) &&
+        get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + callerEmailLower())).data.status in ['active', 'invited'] &&
+        get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + callerEmailLower())).data.role in allowedRoles;
     }
 
     function isWorkspaceOwner(ownerId) {
@@ -106,11 +119,12 @@ service cloud.firestore {
     function canAccessClientThread(ownerId, clientId) {
       return isVerified() && isValidId(ownerId) && isValidId(clientId) && (
         canEditOperations(ownerId) || (
-          request.auth.token.email is string &&
-          exists(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())) &&
-          get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.status in ['active', 'invited'] &&
-          get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.role == 'client_viewer' &&
-          clientId in get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + request.auth.token.email.lower())).data.assignedClientIds
+          hasTokenEmail() &&
+          exists(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + callerEmailLower())) &&
+          get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + callerEmailLower())).data.status in ['active', 'invited'] &&
+          get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + callerEmailLower())).data.role == 'client_viewer' &&
+          'assignedClientIds' in get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + callerEmailLower())).data &&
+          clientId in get(/databases/$(database)/documents/workspaceAccess/$(ownerId + '__' + callerEmailLower())).data.assignedClientIds
         )
       );
     }
@@ -272,21 +286,20 @@ service cloud.firestore {
         (resource == null && (
           accessId.matches('^' + request.auth.uid + '__.*$') ||
           (accessId.split('__').size() == 2 && (
-            isWorkspaceOwner(accessId.split('__')[0]) ||
-            (request.auth.token.email is string &&
-              accessId.split('__')[1] == request.auth.token.email.lower())
+            (hasTokenEmail() && accessId.split('__')[1].lower() == callerEmailLower()) ||
+            isWorkspaceOwner(accessId.split('__')[0])
           ))
         )) ||
         (resource != null && (
           existing().ownerId == request.auth.uid ||
-          (request.auth.token.email is string && existing().memberEmail == request.auth.token.email.lower()) ||
+          (hasTokenEmail() && existing().memberEmail.lower() == callerEmailLower()) ||
           isWorkspaceOwner(existing().ownerId)
         ))
       );
       allow list: if isVerified() && (
         isAdmin() ||
         resource.data.ownerId == request.auth.uid ||
-        (request.auth.token.email is string && resource.data.memberEmail == request.auth.token.email.lower()) ||
+        (hasTokenEmail() && resource.data.memberEmail == callerEmailLower()) ||
         (resource.data.ownerId == 'desi_muchads_hq' && isWorkspaceOwner('desi_muchads_hq'))
       );
       allow create: if isVerified() && isValidAccessId(accessId) &&
@@ -1512,16 +1525,17 @@ service cloud.firestore {
       allow get: if isVerified() && isValidId(empId) && (
         isWorkspaceOwner(existing().ownerId) ||
         (canReadWorkspace(existing().ownerId) &&
-          request.auth.token.email is string &&
-          existing().email == request.auth.token.email.lower())
+          hasTokenEmail() &&
+          existing().email.lower() == callerEmailLower())
       );
       allow list: if isVerified() && (
         isWorkspaceOwner(resource.data.ownerId) ||
-        (request.auth.token.email is string &&
-          resource.data.email == request.auth.token.email.lower())
+        (hasTokenEmail() &&
+          resource.data.email == callerEmailLower())
       );
       allow create: if isVerified() && isValidId(empId) &&
         isValidEmployeeProfile(incoming()) &&
+        incoming().email == incoming().email.lower() &&
         isWorkspaceOwner(incoming().ownerId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
@@ -1568,12 +1582,13 @@ service cloud.firestore {
       allow get: if isVerified() && isValidId(empId) && (
         isWorkspaceOwner(existing().ownerId) ||
         (canReadWorkspace(existing().ownerId) &&
-          request.auth.token.email is string &&
-          existing().employeeEmail == request.auth.token.email.lower())
+          hasTokenEmail() &&
+          existing().employeeEmail.lower() == callerEmailLower())
       );
       allow list: if false;
       allow create: if isVerified() && isValidId(empId) &&
         isValidEmployeePdfDocument(incoming()) &&
+        incoming().employeeEmail == incoming().employeeEmail.lower() &&
         isWorkspaceOwner(incoming().ownerId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
@@ -1876,18 +1891,28 @@ service cloud.firestore {
           data.updatedAt is timestamp;
       }
 
-      function canReadVaultFile(data) {
+      function canReadVaultFileGet(data) {
         return isWorkspaceOwner(data.ownerId) ||
           (canEditOperations(data.ownerId) && (
             data.accessScope in ['team', 'client_shared'] ||
-            (request.auth.token.email is string &&
-              data.employeeEmail == request.auth.token.email.lower())
+            (hasTokenEmail() &&
+              data.employeeEmail.lower() == callerEmailLower())
           )) ||
           (canReadWorkspace(data.ownerId) && data.accessScope == 'client_shared');
       }
 
-      allow get: if isVerified() && isValidId(vaultId) && canReadVaultFile(existing());
-      allow list: if isVerified() && canReadVaultFile(resource.data);
+      function canReadVaultFileList(data) {
+        return isWorkspaceOwner(data.ownerId) ||
+          (canEditOperations(data.ownerId) && (
+            data.accessScope in ['team', 'client_shared'] ||
+            (hasTokenEmail() &&
+              data.employeeEmail == callerEmailLower())
+          )) ||
+          (canReadWorkspace(data.ownerId) && data.accessScope == 'client_shared');
+      }
+
+      allow get: if isVerified() && isValidId(vaultId) && canReadVaultFileGet(existing());
+      allow list: if isVerified() && canReadVaultFileList(resource.data);
       allow create: if isVerified() && isValidId(vaultId) &&
         isValidVaultFile(incoming()) &&
         ((incoming().accessScope == 'owner_admin' || incoming().category == 'Employee KYC')
@@ -1942,8 +1967,13 @@ service cloud.firestore {
       }
 
       function isOwnAttendance(data) {
-        return request.auth.token.email is string &&
-          data.userEmail.lower() == request.auth.token.email.lower();
+        return hasTokenEmail() &&
+          data.userEmail.lower() == callerEmailLower();
+      }
+
+      function isOwnAttendanceList(data) {
+        return hasTokenEmail() &&
+          data.userEmail == callerEmailLower();
       }
 
       allow get: if isVerified() && isValidId(attId) && (
@@ -1952,10 +1982,11 @@ service cloud.firestore {
       );
       allow list: if isVerified() && (
         isWorkspaceOwner(resource.data.ownerId) ||
-        (canEditOperations(resource.data.ownerId) && isOwnAttendance(resource.data))
+        (canEditOperations(resource.data.ownerId) && isOwnAttendanceList(resource.data))
       );
       allow create: if isVerified() && isValidId(attId) &&
-        isValidAttendanceLog(incoming()) && (
+        isValidAttendanceLog(incoming()) &&
+        incoming().userEmail == incoming().userEmail.lower() && (
           isWorkspaceOwner(incoming().ownerId) ||
           (canEditOperations(incoming().ownerId) && isOwnAttendance(incoming()))
         ) &&
@@ -2010,8 +2041,8 @@ service cloud.firestore {
       allow create: if isVerified() && isValidId(msgId) &&
         isValidClientMessage(incoming()) &&
         canAccessClientThread(incoming().ownerId, incoming().clientId) &&
-        request.auth.token.email is string &&
-        incoming().senderEmail.lower() == request.auth.token.email.lower() &&
+        hasTokenEmail() &&
+        incoming().senderEmail.lower() == callerEmailLower() &&
         ((canEditOperations(incoming().ownerId) && incoming().senderRole == 'agency') ||
          (!canEditOperations(incoming().ownerId) && incoming().senderRole == 'client')) &&
         incoming().createdAt == request.time &&
@@ -2228,12 +2259,12 @@ service cloud.firestore {
         isValidEmployeeActivation(incoming()) &&
         incoming().uid == request.auth.uid &&
         incoming().ownerId == 'desi_muchads_hq' &&
-        request.auth.token.email is string &&
-        incoming().email == request.auth.token.email.lower() &&
+        hasTokenEmail() &&
+        incoming().email == callerEmailLower() &&
         incoming().status == 'pending_approval' &&
         incoming().assignedRole == '' &&
         incoming().adminNote == '' &&
-        incoming().emailVerified == (request.auth.token.email_verified == true) &&
+        incoming().emailVerified == isVerified() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() &&
@@ -2253,7 +2284,7 @@ service cloud.firestore {
           ) || (
             request.auth.uid == uid &&
             existing().status == 'pending_approval' &&
-            incoming().emailVerified == (request.auth.token.email_verified == true) &&
+            incoming().emailVerified == isVerified() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'fullName', 'phone', 'department', 'onboardingCompleted', 'emailVerified', 'updatedAt'
             ])

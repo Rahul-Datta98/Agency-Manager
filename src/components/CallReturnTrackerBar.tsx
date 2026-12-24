@@ -1,12 +1,18 @@
-import React, { useState } from 'react';
-import { CheckCircle2, Clock, Minus, PhoneCall, Plus, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Calendar, CheckCircle2, Clock, Minus, PhoneCall, Plus, X } from 'lucide-react';
 import type { CallNoteOutcome, FollowUpReminder } from '../types/erp';
 import { useCallTimer } from '../hooks/useCallTimer';
 import { buildUpdatedReminderWithCallNote, CALL_OUTCOME_OPTIONS } from '../utils/callNotesUtils';
 import {
+  buildCalledAtIso,
   findMatchingReminderForSession,
   formatCallDuration,
-  prependDurationTag,
+  formatCallTimeRange,
+  formatDurationEditable,
+  parseDurationInput,
+  replaceDurationTag,
+  toLocalDateIso,
+  toLocalTimeHm,
 } from '../utils/callTimerUtils';
 import { generateSafeId, sanitizeText } from '../utils/erpCalculations';
 import { computeNextCallSchedule } from '../utils/salesWorkflowUtils';
@@ -46,21 +52,74 @@ export function CallReturnTrackerBar({
   const [nextDays, setNextDays] = useState<0 | 1 | 3 | 7>(1);
   const [markDone, setMarkDone] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [callDate, setCallDate] = useState('');
+  const [callStartTime, setCallStartTime] = useState('');
+  const [durationDraft, setDurationDraft] = useState('00:00');
+  const [durationEdited, setDurationEdited] = useState(false);
+
+  // Sync exact call start date & wall-clock time from when the user tapped Call Now
+  useEffect(() => {
+    if (!activeSession) {
+      setCallDate('');
+      setCallStartTime('');
+      setDurationDraft('00:00');
+      setDurationEdited(false);
+      return;
+    }
+    setCallDate(toLocalDateIso(activeSession.startedAtMs) || todayIso);
+    setCallStartTime(toLocalTimeHm(activeSession.startedAtMs) || '11:00');
+    setDurationEdited(false);
+  }, [activeSession?.id, activeSession?.startedAtMs, todayIso]);
+
+  // Keep MM:SS draft synchronized whenever timer ticks or +/- buttons adjust elapsed time
+  useEffect(() => {
+    if (!durationEdited) {
+      setDurationDraft(formatDurationEditable(elapsedSeconds));
+    }
+  }, [elapsedSeconds, durationEdited]);
 
   if (!activeSession) return null;
+
+  const parsedDuration = parseDurationInput(durationDraft);
+  const effectiveDurationSeconds =
+    durationEdited && parsedDuration !== null ? parsedDuration : elapsedSeconds;
+
+  const effectiveCalledAtIso = buildCalledAtIso(
+    callDate || toLocalDateIso(activeSession.startedAtMs) || todayIso,
+    callStartTime || toLocalTimeHm(activeSession.startedAtMs) || '11:00',
+    activeSession.startedAtMs,
+  );
+  const liveTimeRangeLabel = formatCallTimeRange(effectiveCalledAtIso, effectiveDurationSeconds);
+
+  const applyDeltaSeconds = (delta: number) => {
+    const next = Math.max(0, effectiveDurationSeconds + delta);
+    setDurationEdited(false);
+    setDurationDraft(formatDurationEditable(next));
+    updateDurationManually(next);
+  };
+
+  const handleDurationInputChange = (raw: string) => {
+    setDurationDraft(raw);
+    setDurationEdited(true);
+    const parsed = parseDurationInput(raw);
+    if (parsed !== null) {
+      updateDurationManually(parsed);
+    }
+  };
 
   const handleSave = async () => {
     setSaving(true);
     try {
+      const finalDuration =
+        parsedDuration !== null ? parsedDuration : Math.max(0, elapsedSeconds);
       const outcomeLabel =
         CALL_OUTCOME_OPTIONS.find((o) => o.value === outcome)?.label ?? outcome;
       const baseSummary =
-        sanitizeText(summaryText, 540) ||
-        `Call completed — ${outcomeLabel}.`;
-      const taggedSummary = prependDurationTag(baseSummary, elapsedSeconds);
+        sanitizeText(summaryText, 540) || `Call completed — ${outcomeLabel}.`;
+      const taggedSummary = replaceDurationTag(baseSummary, finalDuration);
       const callEntry = {
         id: generateSafeId('cn'),
-        calledAt: new Date().toISOString(),
+        calledAt: effectiveCalledAtIso,
         loggedBy: sanitizeText(currentUserName, 80) || 'Team Member',
         outcome,
         spokenLanguage: 'english' as const,
@@ -107,7 +166,7 @@ export function CallReturnTrackerBar({
       }
 
       onNotify?.(
-        `Saved ${formatCallDuration(elapsedSeconds)} call log for ${activeSession.businessName}.`,
+        `Saved ${formatCallDuration(finalDuration)} call log (${toLocalTimeHm(effectiveCalledAtIso)}) for ${activeSession.businessName}.`,
       );
       setSummaryText('');
       setOutcome('connected');
@@ -130,8 +189,11 @@ export function CallReturnTrackerBar({
           <div className="truncate max-w-[160px] text-[11px] font-extrabold leading-tight">
             {activeSession.businessName}
           </div>
-          <div className="font-mono text-xs font-black text-[#D7FF40] tabular-nums">
-            {formatCallDuration(elapsedSeconds)}
+          <div className="flex items-center gap-1.5 font-mono text-xs font-black text-[#D7FF40] tabular-nums">
+            <span>{formatCallDuration(elapsedSeconds)}</span>
+            <span className="text-[10px] font-semibold text-white/60">
+              from {toLocalTimeHm(activeSession.startedAtMs)}
+            </span>
           </div>
         </div>
         <button
@@ -190,40 +252,108 @@ export function CallReturnTrackerBar({
           </button>
         </div>
 
-        {/* Adjustable Free Call Timer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-[#14121E] bg-[#14121E] px-3 py-2.5 text-white">
-          <div className="flex items-center gap-2">
-            <Clock className="w-4 h-4 text-[#D7FF40]" />
-            <div>
-              <div className="text-[10px] font-bold uppercase text-white/70">
-                Tracked Duration
-              </div>
-              <div className="font-mono text-xl font-black text-[#D7FF40] tabular-nums leading-none">
-                {formatCallDuration(elapsedSeconds)}
+        {/* Exact Captured Date, Start Time → End Time & Editable Duration */}
+        <div className="rounded-xl border-2 border-[#14121E] bg-[#14121E] p-3 text-white space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Clock className="w-4 h-4 text-[#D7FF40] shrink-0" />
+              <div>
+                <div className="text-[10px] font-bold uppercase text-white/70">
+                  Captured Call Window
+                </div>
+                <div className="font-mono text-lg font-black text-[#D7FF40] tabular-nums leading-tight">
+                  {formatCallDuration(effectiveDurationSeconds)}
+                </div>
               </div>
             </div>
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => applyDeltaSeconds(-60)}
+                className="inline-flex min-h-[32px] items-center gap-0.5 rounded-lg border border-white/25 bg-white/10 px-2 text-[10px] font-extrabold text-white hover:bg-white/20"
+              >
+                <Minus className="w-3 h-3" />
+                1m
+              </button>
+              <button
+                type="button"
+                onClick={() => applyDeltaSeconds(-15)}
+                className="inline-flex min-h-[32px] items-center gap-0.5 rounded-lg border border-white/25 bg-white/10 px-2 text-[10px] font-extrabold text-white hover:bg-white/20"
+              >
+                -15s
+              </button>
+              <button
+                type="button"
+                onClick={() => applyDeltaSeconds(15)}
+                className="inline-flex min-h-[32px] items-center gap-0.5 rounded-lg border border-white/25 bg-white/10 px-2 text-[10px] font-extrabold text-white hover:bg-white/20"
+              >
+                +15s
+              </button>
+              <button
+                type="button"
+                onClick={() => applyDeltaSeconds(60)}
+                className="inline-flex min-h-[32px] items-center gap-0.5 rounded-lg border border-white/25 bg-white/10 px-2 text-[10px] font-extrabold text-white hover:bg-white/20"
+              >
+                <Plus className="w-3 h-3" />
+                1m
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => updateDurationManually(elapsedSeconds - 60)}
-              className="inline-flex min-h-[36px] items-center gap-0.5 rounded-lg border border-white/30 bg-white/10 px-2 text-[11px] font-extrabold text-white hover:bg-white/20"
-            >
-              <Minus className="w-3 h-3" />
-              1m
-            </button>
-            <button
-              type="button"
-              onClick={() => updateDurationManually(elapsedSeconds + 60)}
-              className="inline-flex min-h-[36px] items-center gap-0.5 rounded-lg border border-white/30 bg-white/10 px-2 text-[11px] font-extrabold text-white hover:bg-white/20"
-            >
-              <Plus className="w-3 h-3" />
-              1m
-            </button>
+
+          <div className="text-[11px] font-mono font-bold text-white/85 flex items-center gap-1.5">
+            <Calendar className="w-3.5 h-3.5 text-[#D7FF40] shrink-0" />
+            <span>{liveTimeRangeLabel}</span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 pt-1">
+            <label className="block">
+              <span className="block text-[9px] font-bold uppercase text-white/60 mb-0.5">
+                Date
+              </span>
+              <input
+                type="date"
+                value={callDate}
+                onChange={(e) => setCallDate(e.target.value)}
+                className="w-full rounded-lg border border-white/25 bg-white/10 px-2 py-1 text-[11px] font-mono font-bold text-white focus:border-[#D7FF40] focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="block text-[9px] font-bold uppercase text-white/60 mb-0.5">
+                Start Time
+              </span>
+              <input
+                type="time"
+                value={callStartTime}
+                onChange={(e) => setCallStartTime(e.target.value)}
+                className="w-full rounded-lg border border-white/25 bg-white/10 px-2 py-1 text-[11px] font-mono font-bold text-white focus:border-[#D7FF40] focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="block text-[9px] font-bold uppercase text-white/60 mb-0.5">
+                Duration (mm:ss)
+              </span>
+              <input
+                type="text"
+                value={durationDraft}
+                onChange={(e) => handleDurationInputChange(e.target.value)}
+                onBlur={() => {
+                  const parsed = parseDurationInput(durationDraft);
+                  if (parsed !== null) {
+                    setDurationDraft(formatDurationEditable(parsed));
+                  }
+                }}
+                placeholder="04:18"
+                className={`w-full rounded-lg border px-2 py-1 text-[11px] font-mono font-bold focus:outline-none ${
+                  parsedDuration === null
+                    ? 'border-[#FB7185] bg-[#9F1239]/30 text-white'
+                    : 'border-white/25 bg-white/10 text-[#D7FF40] focus:border-[#D7FF40]'
+                }`}
+              />
+            </label>
           </div>
         </div>
         <p className="text-[10px] font-semibold text-[#5B586B] -mt-2">
-          Timer tracks time spent outside the app after tapping Call Now. Adjust above if needed.
+          Start date, start time, and duration are captured automatically from when you tapped Call. Edit any field above if needed.
         </p>
 
         {/* Outcome Chips */}
@@ -264,7 +394,7 @@ export function CallReturnTrackerBar({
             rows={2}
             value={summaryText}
             onChange={(e) => setSummaryText(e.target.value)}
-            placeholder="Quick summary (optional — duration & outcome save automatically)..."
+            placeholder="Quick summary (optional — date, time, duration & outcome save automatically)..."
             className="studio-input text-xs resize-none"
             maxLength={540}
           />

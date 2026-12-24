@@ -25,7 +25,14 @@ import {
 } from '../utils/smartAutomationSuite';
 import { Modal } from './Modal';
 import { VoiceFieldFillButton } from './VoiceFieldFillButton';
-import { startActiveCallSession } from '../utils/callTimerUtils';
+import { useCallTimer } from '../hooks/useCallTimer';
+import {
+  doesSessionMatchReminder,
+  formatCallDuration,
+  replaceDurationTag,
+  startActiveCallSession,
+  toLocalTimeHm,
+} from '../utils/callTimerUtils';
 
 interface PowerDialerModalProps {
   open: boolean;
@@ -76,6 +83,16 @@ export function PowerDialerModal({
 
   const safeIdx = queue.length > 0 ? cursor % queue.length : 0;
   const active = queue[safeIdx] ?? null;
+
+  const {
+    activeSession,
+    elapsedSeconds,
+    dismissCallSession,
+    updateDurationManually,
+  } = useCallTimer(open);
+  const matchingActiveSession = doesSessionMatchReminder(activeSession, active)
+    ? activeSession
+    : null;
 
   useEffect(() => {
     if (!open || !active) return;
@@ -170,15 +187,20 @@ export function PowerDialerModal({
         !markDone && nextDays > 0
           ? computeNextCallSchedule(nextDays, active.followUpTime || '11:00')
           : null;
-      const summary =
-        sanitizeText(quickNote, 400) ||
+      const baseSummary =
+        sanitizeText(quickNote, 540) ||
         `Power dialer outcome: ${CALL_OUTCOME_OPTIONS.find((o) => o.value === outcome)?.label ?? outcome}`;
+      const callDurationSec = matchingActiveSession ? Math.max(0, elapsedSeconds) : 0;
+      const calledAtIso = matchingActiveSession
+        ? new Date(matchingActiveSession.startedAtMs).toISOString()
+        : new Date().toISOString();
+      const summary = replaceDurationTag(baseSummary, callDurationSec);
 
       const patch = buildUpdatedReminderWithCallNote(
         active,
         {
           id: generateSafeId('cn'),
-          calledAt: new Date().toISOString(),
+          calledAt: calledAtIso,
           loggedBy: sanitizeText(currentUserName, 80) || 'Caller',
           outcome,
           spokenLanguage: 'english',
@@ -194,10 +216,13 @@ export function PowerDialerModal({
       if (markDone) patch.status = 'completed';
 
       await onUpdateReminder(active.id, patch);
+      if (matchingActiveSession) {
+        dismissCallSession();
+      }
       onNotify?.(
         markDone
-          ? `Closed ${active.businessName} — moving to next!`
-          : `Logged ${active.businessName} — loaded next lead!`,
+          ? `Closed ${active.businessName}${callDurationSec > 0 ? ` (${formatCallDuration(callDurationSec)})` : ''} — moving to next!`
+          : `Logged ${active.businessName}${callDurationSec > 0 ? ` (${formatCallDuration(callDurationSec)})` : ''} — loaded next lead!`,
       );
       advanceNext();
     } finally {
@@ -314,6 +339,38 @@ export function PowerDialerModal({
               </div>
               {active.lastCallStudyBrief || active.clientRemarks || 'No previous remarks logged.'}
             </div>
+
+            {matchingActiveSession && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-[#14121E] bg-[#14121E] px-3 py-2 text-white">
+                <div className="flex items-center gap-2">
+                  <span className="h-2 w-2 rounded-full bg-[#22C55E] animate-pulse shrink-0" />
+                  <div className="text-[11px] font-mono">
+                    <span className="font-black text-[#D7FF40] tabular-nums">
+                      {formatCallDuration(elapsedSeconds)}
+                    </span>
+                    <span className="ml-2 text-[10px] text-white/75">
+                      started {toLocalTimeHm(matchingActiveSession.startedAtMs)}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => updateDurationManually(elapsedSeconds - 15)}
+                    className="rounded border border-white/25 bg-white/10 px-1.5 py-0.5 text-[10px] font-bold hover:bg-white/20"
+                  >
+                    -15s
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateDurationManually(elapsedSeconds + 15)}
+                    className="rounded border border-white/25 bg-white/10 px-1.5 py-0.5 text-[10px] font-bold hover:bg-white/20"
+                  >
+                    +15s
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Big Action Buttons */}
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">

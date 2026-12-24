@@ -26,6 +26,7 @@ import {
   sanitizeCommsBroadcast,
   sanitizeNpsSurvey,
 } from '../utils/dailyFocusAndViews';
+import { startActiveCallSession } from '../utils/callTimerUtils';
 
 const LEGACY_COMMS_KEY = 'dm_marketing_comms_v1_';
 
@@ -564,8 +565,18 @@ export function MarketingCommsHubPanel({
                     <a
                       href={hasNumber ? `tel:${dialDigits}` : undefined}
                       aria-disabled={!hasNumber}
+                      data-call-business={voipPhone}
                       onClick={(e) => {
-                        if (!hasNumber) e.preventDefault();
+                        if (!hasNumber) {
+                          e.preventDefault();
+                          return;
+                        }
+                        startActiveCallSession({
+                          businessName: voipPhone.trim(),
+                          contactName: '',
+                          phone: voipPhone.trim(),
+                          source: 'comms_hub',
+                        });
                       }}
                       className={`studio-btn-primary px-3 py-2 text-xs ${!hasNumber ? 'opacity-50 pointer-events-none' : ''}`}
                     >

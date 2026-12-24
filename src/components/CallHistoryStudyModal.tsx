@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Brain,
+  Calendar,
   Check,
+  Clock,
   Copy,
   ListPlus,
   Loader2,
@@ -18,10 +20,25 @@ import {
   buildCallHistoryStudyDigest,
   buildUpdatedReminderWithCallNote,
   CALL_OUTCOME_OPTIONS,
-  formatCallTimestamp,
   getEffectiveCallHistory,
   getOutcomeMeta,
 } from '../utils/callNotesUtils';
+import {
+  buildCalledAtIso,
+  computeElapsedSeconds,
+  doesSessionMatchReminder,
+  extractDurationSecondsFromSummary,
+  formatCallDuration,
+  formatCallTimeRange,
+  formatDurationEditable,
+  loadActiveCallSession,
+  parseDurationInput,
+  replaceDurationTag,
+  saveActiveCallSession,
+  stripDurationTag,
+  toLocalDateIso,
+  toLocalTimeHm,
+} from '../utils/callTimerUtils';
 import { computeNextCallSchedule } from '../utils/salesWorkflowUtils';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { Modal } from './Modal';
@@ -78,6 +95,10 @@ export function CallHistoryStudyModal({
   const [nextDaysPreset, setNextDaysPreset] = useState<0 | 1 | 3 | 7>(0);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [callDate, setCallDate] = useState(() => toLocalDateIso(Date.now()));
+  const [callStartTime, setCallStartTime] = useState(() => toLocalTimeHm(Date.now()));
+  const [durationDraft, setDurationDraft] = useState('00:00');
+  const [linkedSessionId, setLinkedSessionId] = useState<string | null>(null);
 
   const [studying, setStudying] = useState(false);
   const [studyError, setStudyError] = useState<string | null>(null);
@@ -85,6 +106,23 @@ export function CallHistoryStudyModal({
   const [copiedNextTip, setCopiedNextTip] = useState(false);
   const [creatingTipTask, setCreatingTipTask] = useState(false);
   const [tipTaskCreated, setTipTaskCreated] = useState(false);
+
+  // Auto-populate exact Date, Start Time, and live Duration if a call session matches this reminder
+  useEffect(() => {
+    if (!reminder) return;
+    const session = loadActiveCallSession();
+    if (doesSessionMatchReminder(session, reminder) && session) {
+      setCallDate(toLocalDateIso(session.startedAtMs));
+      setCallStartTime(toLocalTimeHm(session.startedAtMs));
+      setDurationDraft(formatDurationEditable(computeElapsedSeconds(session, Date.now())));
+      setLinkedSessionId(session.id);
+    } else {
+      setCallDate(toLocalDateIso(Date.now()));
+      setCallStartTime(toLocalTimeHm(Date.now()));
+      setDurationDraft('00:00');
+      setLinkedSessionId(null);
+    }
+  }, [reminder?.id]);
 
   const history = useMemo(
     () => (reminder ? getEffectiveCallHistory(reminder) : []),
@@ -117,9 +155,14 @@ export function CallHistoryStudyModal({
 
   const handleSaveCallUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanSummary = sanitizeText(summaryText, 600);
-    if (!cleanSummary) {
+    const cleanSummaryRaw = sanitizeText(summaryText, 540);
+    if (!cleanSummaryRaw) {
       setFormError('Record a voice note or type what the client said.');
+      return;
+    }
+    const parsedDuration = parseDurationInput(durationDraft);
+    if (parsedDuration === null) {
+      setFormError('Enter duration like 04:18, 5m, or 90s.');
       return;
     }
     setSaving(true);
@@ -129,16 +172,18 @@ export function CallHistoryStudyModal({
         nextDaysPreset > 0
           ? computeNextCallSchedule(nextDaysPreset, reminder.followUpTime || '11:00')
           : null;
+      const calledAtIso = buildCalledAtIso(callDate, callStartTime);
+      const taggedSummary = replaceDurationTag(cleanSummaryRaw, parsedDuration);
 
       const patch = buildUpdatedReminderWithCallNote(
         reminder,
         {
           id: generateSafeId('cn'),
-          calledAt: new Date().toISOString(),
+          calledAt: calledAtIso,
           loggedBy: sanitizeText(currentUserName, 80) || 'Team Member',
           outcome,
           spokenLanguage,
-          summaryText: cleanSummary,
+          summaryText: taggedSummary,
           clientObjection: sanitizeText(clientObjection, 240),
           nextCallTalkTrack: sanitizeText(nextCallTalkTrack, 300),
         },
@@ -150,14 +195,26 @@ export function CallHistoryStudyModal({
       );
 
       await onUpdateReminder(reminder.id, patch);
+      if (linkedSessionId) {
+        const currentSession = loadActiveCallSession();
+        if (currentSession?.id === linkedSessionId) {
+          saveActiveCallSession(null);
+        }
+        setLinkedSessionId(null);
+      }
       setSummaryText('');
       setClientObjection('');
       setNextAction('');
       setNextCallTalkTrack('');
       setSpokenLanguage('auto');
       setNextDaysPreset(0);
+      setCallDate(toLocalDateIso(Date.now()));
+      setCallStartTime(toLocalTimeHm(Date.now()));
+      setDurationDraft('00:00');
       setStudyResult(null);
-      onNotify?.(`Saved call update for ${reminder.businessName}.`);
+      onNotify?.(
+        `Saved call update${parsedDuration > 0 ? ` (${formatCallDuration(parsedDuration)})` : ''} for ${reminder.businessName}.`,
+      );
     } finally {
       setSaving(false);
     }
@@ -314,6 +371,77 @@ export function CallHistoryStudyModal({
                 {opt.shortLabel}
               </button>
             ))}
+          </div>
+
+          {/* Exact Call Date, Start Time & Duration */}
+          <div className="rounded-xl border border-[#14121E]/20 bg-[#FAF8F2] p-2.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-[#0F766E]">
+                <Clock className="w-3.5 h-3.5" />
+                {linkedSessionId ? 'Auto-Captured from Call Timer' : 'Call Date, Start Time & Duration'}
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {([
+                  { label: '30s', sec: 30 },
+                  { label: '2m', sec: 120 },
+                  { label: '5m', sec: 300 },
+                  { label: '10m', sec: 600 },
+                ] as const).map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setDurationDraft(formatDurationEditable(preset.sec));
+                      setFormError(null);
+                    }}
+                    className="rounded border border-[#14121E]/20 bg-white px-1.5 py-0.5 text-[10px] font-mono font-bold text-[#14121E] hover:bg-[#D7FF40]"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <label className="block">
+                <span className="block text-[10px] font-bold text-[#5B586B] mb-0.5">Date</span>
+                <input
+                  type="date"
+                  value={callDate}
+                  onChange={(e) => setCallDate(e.target.value)}
+                  className="studio-input py-1.5 text-[11px] font-mono"
+                />
+              </label>
+              <label className="block">
+                <span className="block text-[10px] font-bold text-[#5B586B] mb-0.5">Start Time</span>
+                <input
+                  type="time"
+                  value={callStartTime}
+                  onChange={(e) => setCallStartTime(e.target.value)}
+                  className="studio-input py-1.5 text-[11px] font-mono"
+                />
+              </label>
+              <label className="block">
+                <span className="block text-[10px] font-bold text-[#5B586B] mb-0.5">
+                  Duration (mm:ss)
+                </span>
+                <input
+                  type="text"
+                  value={durationDraft}
+                  onChange={(e) => {
+                    setDurationDraft(e.target.value);
+                    setFormError(null);
+                  }}
+                  onBlur={() => {
+                    const parsed = parseDurationInput(durationDraft);
+                    if (parsed !== null) {
+                      setDurationDraft(formatDurationEditable(parsed));
+                    }
+                  }}
+                  placeholder="04:18"
+                  className="studio-input py-1.5 text-[11px] font-mono"
+                />
+              </label>
+            </div>
           </div>
 
           <div>
@@ -608,6 +736,8 @@ export function CallHistoryStudyModal({
               {history.map((entry, idx) => {
                 const outcomeMeta = getOutcomeMeta(entry.outcome);
                 const isStored = !entry.id.startsWith('legacy_');
+                const entryDurationSec = extractDurationSecondsFromSummary(entry.summaryText) ?? 0;
+                const cleanBody = stripDurationTag(entry.summaryText) || entry.summaryText;
                 return (
                   <div
                     key={entry.id}
@@ -623,11 +753,14 @@ export function CallHistoryStudyModal({
                         >
                           {outcomeMeta.shortLabel}
                         </span>
+                        {entryDurationSec > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded border border-[#0F766E] bg-[#CCFBF1] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#0F766E]">
+                            <Clock className="w-2.5 h-2.5" />
+                            {formatCallDuration(entryDurationSec)}
+                          </span>
+                        )}
                         <span className="rounded bg-[#F5F2EB] px-1.5 py-0.5 text-[10px] font-bold text-[#5B586B] capitalize">
                           {entry.spokenLanguage}
-                        </span>
-                        <span className="text-[10px] font-bold text-[#5B586B]">
-                          {entry.loggedBy} · {formatCallTimestamp(entry.calledAt)}
                         </span>
                       </div>
                       {isStored && (
@@ -638,8 +771,14 @@ export function CallHistoryStudyModal({
                         />
                       )}
                     </div>
+                    <div className="inline-flex flex-wrap items-center gap-1.5 text-[10px] font-mono font-bold text-[#5B586B]">
+                      <Calendar className="w-3 h-3 text-[#0F766E]" />
+                      <span>{formatCallTimeRange(entry.calledAt, entryDurationSec)}</span>
+                      <span className="text-[#14121E]/40">·</span>
+                      <span className="font-sans">{entry.loggedBy}</span>
+                    </div>
                     <p className="text-xs font-medium text-[#14121E] leading-relaxed whitespace-pre-wrap">
-                      {entry.summaryText}
+                      {cleanBody}
                     </p>
                     {entry.clientObjection && (
                       <div className="text-[11px] font-bold text-[#9F1239]">

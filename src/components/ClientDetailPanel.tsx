@@ -48,6 +48,7 @@ import {
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import type { ChatterRecordContext } from './OdooChatterDrawer';
 import { getEffectiveUniqueCode } from '../utils/uniqueIdLookup';
+import { startActiveCallSession } from '../utils/callTimerUtils';
 
 interface ClientDetailPanelProps {
   client: Client | null;
@@ -702,6 +703,18 @@ export function ClientDetailPanel({
                       <a
                         href={`tel:${contactPhone.replace(/[^+\d]/g, '')}`}
                         title="Call client"
+                        data-call-business={name}
+                        data-call-contact={contactName}
+                        data-call-client-id={client.id}
+                        onClick={() =>
+                          startActiveCallSession({
+                            businessName: name || client.name,
+                            contactName: contactName || client.contactName,
+                            phone: contactPhone,
+                            clientId: client.id,
+                            source: 'client_detail',
+                          })
+                        }
                         className="inline-flex h-10 w-10 items-center justify-center rounded-xl border-2 border-[#14121E] bg-[#F5F2EB] text-[#14121E] hover:bg-[#D7FF40] shrink-0"
                       >
                         <Phone className="w-4 h-4" />
