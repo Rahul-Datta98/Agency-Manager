@@ -81,3 +81,29 @@ test('formatFullVoiceReport includes verbatim original transcript and full Engli
   assert.ok(report.includes('FULL ENGLISH TRANSLATION:'));
   assert.ok(report.includes('Suggested Follow-Up Date: 2026-12-23'));
 });
+
+test('normalizeSpeechStops converts Hindi danda and cleans punctuation spacing', async () => {
+  const { normalizeSpeechStops } = await import('./voiceNoteFormatter');
+  assert.equal(
+    normalizeSpeechStops('abhi budget nahi hai। lekin agle hafte baat karna॥  rate 10.5% kam karo ,please'),
+    'Abhi budget nahi hai. Lekin agle hafte baat karna. Rate 10.5% kam karo, please',
+  );
+  assert.equal(normalizeSpeechStops('kya price hai??  haan..'), 'Kya price hai? Haan.');
+  assert.equal(normalizeSpeechStops(''), '');
+});
+
+test('mergeDictationWithPauseStop adds sentence stops across pauses without duplicating punctuation', async () => {
+  const { mergeDictationWithPauseStop } = await import('./voiceNoteFormatter');
+  assert.equal(
+    mergeDictationWithPauseStop('Client said kal call mat karna', 'parso shaam ko baat hogi', true),
+    'Client said kal call mat karna. Parso shaam ko baat hogi',
+  );
+  assert.equal(
+    mergeDictationWithPauseStop('Budget zyada hai.', 'lekin agar 10% kam ho to done', true),
+    'Budget zyada hai. Lekin agar 10% kam ho to done',
+  );
+  assert.equal(
+    mergeDictationWithPauseStop('Haan ji', 'proposal bhej do', false),
+    'Haan ji proposal bhej do',
+  );
+});

@@ -33,7 +33,8 @@ export type CollectionKey =
   | 'recruitmentCandidates'
   | 'commsBroadcasts'
   | 'npsSurveys'
-  | 'leadRoutingRules';
+  | 'leadRoutingRules'
+  | 'employeeLeadSubmissions';
 
 export const ALL_COLLECTIONS: CollectionKey[] = [
   'clients',
@@ -69,6 +70,7 @@ export const ALL_COLLECTIONS: CollectionKey[] = [
   'commsBroadcasts',
   'npsSurveys',
   'leadRoutingRules',
+  'employeeLeadSubmissions',
 ];
 
 export const HIGH_GROWTH_COLLECTIONS: readonly CollectionKey[] = [
@@ -99,6 +101,7 @@ const BASE_HOME_COLLECTIONS: CollectionKey[] = [
   'followUpReminders',
   'chatterLogs',
   'workspaceRoles',
+  'employeeLeadSubmissions',
 ];
 
 const NAV_COLLECTION_MAP: Record<NavSection, CollectionKey[]> = {
@@ -138,6 +141,7 @@ const NAV_COLLECTION_MAP: Record<NavSection, CollectionKey[]> = {
     'workspaceRoles',
     'vaultFiles',
     'leadRoutingRules',
+    'employeeLeadSubmissions',
   ],
   sales: ['clients', 'deals', 'quotations', 'invoices', 'chatterLogs'],
   campaigns: [
@@ -215,6 +219,7 @@ const NAV_COLLECTION_MAP: Record<NavSection, CollectionKey[]> = {
     'commsBroadcasts',
     'npsSurveys',
     'leadRoutingRules',
+    'employeeLeadSubmissions',
   ],
   settings: [
     'clients',

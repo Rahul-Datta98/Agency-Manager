@@ -33,6 +33,8 @@ import {
   getSpeechRecognitionLang,
   isSupportedAudioFile,
   mergeDictationSegments,
+  mergeDictationWithPauseStop,
+  normalizeSpeechStops,
   type VoiceNoteRichResult,
 } from '../utils/voiceNoteFormatter';
 import { useMicPermission } from '../hooks/useMicPermission';
@@ -160,7 +162,10 @@ export function VoiceCallNoteInput({
   const pausedRef = useRef(false);
   const dictateFinalRef = useRef('');
   const dictateLiveRef = useRef('');
-  const dictateActionRef = useRef<'add' | 'ai' | 'cancel'>('add');
+  const dictateActionRef = useRef<'add' | 'ai' | 'cancel'>('ai');
+  const dictateIntentRef = useRef(false);
+  const dictatePauseStopRef = useRef(false);
+  const dictateRestartTimerRef = useRef<number | null>(null);
 
   const stopMeter = () => {
     if (rafRef.current !== null) {
@@ -194,7 +199,12 @@ export function VoiceCallNoteInput({
   useEffect(() => {
     return () => {
       cancelledRef.current = true;
+      dictateIntentRef.current = false;
       dictateActionRef.current = 'cancel';
+      if (dictateRestartTimerRef.current !== null) {
+        window.clearTimeout(dictateRestartTimerRef.current);
+        dictateRestartTimerRef.current = null;
+      }
       if (recorderRef.current && recorderRef.current.state !== 'inactive') {
         try {
           recorderRef.current.stop();
@@ -515,6 +525,11 @@ export function VoiceCallNoteInput({
 
   const finishDictation = (action: 'add' | 'ai' | 'cancel') => {
     dictateActionRef.current = action;
+    dictateIntentRef.current = false;
+    if (dictateRestartTimerRef.current !== null) {
+      window.clearTimeout(dictateRestartTimerRef.current);
+      dictateRestartTimerRef.current = null;
+    }
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -522,7 +537,27 @@ export function VoiceCallNoteInput({
         // ignore
       }
     } else {
+      const finalText = normalizeSpeechStops((dictateLiveRef.current || dictateFinalRef.current).trim());
       setDictating(false);
+      setLiveTranscript('');
+      if (action === 'cancel' || !finalText) {
+        if (action === 'cancel') setStatusLabel('Dictation discarded.');
+        return;
+      }
+      if (action === 'ai') {
+        void submitToAi({ rawText: finalText, sourceLabel: 'Live dictation' });
+        return;
+      }
+      onConverted({
+        summaryText: finalText.slice(0, 600),
+        detectedLanguage: language === 'auto' ? 'english' : language,
+        suggestedOutcome: 'connected' as CallNoteOutcome,
+        clientObjection: '',
+        nextAction: '',
+        nextCallTalkTrack: '',
+        originalTranscript: finalText,
+        pipelineUsed: 'text-only',
+      });
     }
   };
 
@@ -533,7 +568,7 @@ export function VoiceCallNoteInput({
     };
     const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
     if (!Ctor) {
-      setErrorMsg('Browser live dictation is unavailable here. Use Speak Call Note or Upload Audio instead.');
+      setErrorMsg('Browser live dictation is unavailable here. Use Record Full Note or Upload Audio instead.');
       return;
     }
     setErrorMsg(null);
@@ -552,81 +587,140 @@ export function VoiceCallNoteInput({
 
     dictateFinalRef.current = '';
     dictateLiveRef.current = '';
-    dictateActionRef.current = 'add';
+    dictateActionRef.current = 'ai';
+    dictateIntentRef.current = true;
+    dictatePauseStopRef.current = false;
     setLiveTranscript('');
-
-    const rec = new Ctor();
-    recognitionRef.current = rec;
-    rec.lang = getSpeechRecognitionLang(language);
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.maxAlternatives = 1;
     setDictating(true);
-    setStatusLabel(`Live listening in ${rec.lang} — speak freely, tap Stop when done.`);
 
-    rec.onresult = (ev) => {
-      let interim = '';
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const res = ev.results[i];
-        const txt = res[0]?.transcript || '';
-        if (res.isFinal) {
-          dictateFinalRef.current = mergeDictationSegments(dictateFinalRef.current, txt);
-        } else {
-          interim = mergeDictationSegments(interim, txt);
+    const langTag = getSpeechRecognitionLang(language);
+    setStatusLabel(`Listening in ${langTag} — pauses auto-add stops and stay live until you tap Stop.`);
+
+    const launchRecognitionSession = () => {
+      if (!dictateIntentRef.current) return;
+      const rec = new Ctor();
+      recognitionRef.current = rec;
+      rec.lang = langTag;
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+
+      // Track only this session's finalized text so auto-restarts across pauses never duplicate or drop prior lines.
+      let sessionFinal = '';
+      let hadFatalError = false;
+      const committedBeforeSession = dictateFinalRef.current;
+      const addStopOnFirstChunk = dictatePauseStopRef.current && Boolean(committedBeforeSession);
+
+      rec.onresult = (ev) => {
+        let interim = '';
+        let newFinalChunk = '';
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const res = ev.results[i];
+          const txt = res[0]?.transcript || '';
+          if (res.isFinal) {
+            newFinalChunk = mergeDictationSegments(newFinalChunk, txt);
+          } else {
+            interim = mergeDictationSegments(interim, txt);
+          }
         }
-      }
-      const combined = mergeDictationSegments(dictateFinalRef.current, interim);
-      dictateLiveRef.current = combined;
-      setLiveTranscript(combined);
-    };
+        if (newFinalChunk) {
+          sessionFinal = mergeDictationWithPauseStop(
+            sessionFinal,
+            newFinalChunk,
+            false,
+          );
+          dictateFinalRef.current = mergeDictationWithPauseStop(
+            committedBeforeSession,
+            sessionFinal,
+            addStopOnFirstChunk,
+          );
+        }
+        const combined = interim
+          ? mergeDictationWithPauseStop(
+              dictateFinalRef.current,
+              interim,
+              addStopOnFirstChunk && !sessionFinal,
+            )
+          : dictateFinalRef.current;
+        dictateLiveRef.current = combined;
+        setLiveTranscript(combined);
+      };
 
-    rec.onerror = (ev) => {
-      const classified = classifySpeechRecognitionError(ev?.error, navigator.userAgent);
-      setErrorMsg(classified.message);
-      setDictating(false);
-      recognitionRef.current = null;
-      if (classified.state === 'denied') {
-        void refreshPermission();
-      }
-    };
+      rec.onerror = (ev) => {
+        const code = (ev?.error || '').toLowerCase();
+        // Keep listening cleanly across brief silences / natural thinking pauses
+        if ((code === 'no-speech' || code === 'aborted') && dictateIntentRef.current) {
+          return;
+        }
+        hadFatalError = true;
+        dictateIntentRef.current = false;
+        const classified = classifySpeechRecognitionError(ev?.error, navigator.userAgent);
+        setErrorMsg(classified.message);
+        setDictating(false);
+        recognitionRef.current = null;
+        if (classified.state === 'denied') {
+          void refreshPermission();
+        }
+      };
 
-    rec.onend = () => {
-      const action = dictateActionRef.current;
-      const finalText = (dictateLiveRef.current || dictateFinalRef.current).trim();
-      setDictating(false);
-      recognitionRef.current = null;
-      if (action === 'cancel' || !finalText) {
+      rec.onend = () => {
+        recognitionRef.current = null;
+        if (hadFatalError) return;
+
+        // Commit any interim words captured right before pause restart
+        if (dictateLiveRef.current.trim()) {
+          dictateFinalRef.current = normalizeSpeechStops(dictateLiveRef.current);
+        }
+
+        if (dictateIntentRef.current) {
+          dictatePauseStopRef.current = true;
+          dictateRestartTimerRef.current = window.setTimeout(() => {
+            dictateRestartTimerRef.current = null;
+            if (dictateIntentRef.current) {
+              launchRecognitionSession();
+            }
+          }, 180);
+          return;
+        }
+
+        const action = dictateActionRef.current;
+        const finalText = normalizeSpeechStops((dictateFinalRef.current || dictateLiveRef.current).trim());
+        setDictating(false);
         setLiveTranscript('');
-        if (action === 'cancel') setStatusLabel('Dictation discarded.');
-        return;
+        if (action === 'cancel' || !finalText) {
+          if (action === 'cancel') setStatusLabel('Dictation discarded.');
+          return;
+        }
+        if (action === 'ai') {
+          void submitToAi({ rawText: finalText, sourceLabel: 'Live dictation' });
+          return;
+        }
+        onConverted({
+          summaryText: finalText.slice(0, 600),
+          detectedLanguage: language === 'auto' ? 'english' : language,
+          suggestedOutcome: 'connected' as CallNoteOutcome,
+          clientObjection: '',
+          nextAction: '',
+          nextCallTalkTrack: '',
+          originalTranscript: finalText,
+          pipelineUsed: 'text-only',
+        });
+        setStatusLabel('Live dictation added with sentence stops. Tap Clean Text to English for structured logic.');
+      };
+
+      try {
+        rec.start();
+      } catch (err) {
+        hadFatalError = true;
+        dictateIntentRef.current = false;
+        const classified = classifyMicError(err, navigator.userAgent);
+        setErrorMsg(classified.message);
+        setDictating(false);
+        recognitionRef.current = null;
       }
-      if (action === 'ai') {
-        setLiveTranscript('');
-        void submitToAi({ rawText: finalText, sourceLabel: 'Live dictation' });
-        return;
-      }
-      onConverted({
-        summaryText: finalText.slice(0, 600),
-        detectedLanguage: language === 'auto' ? 'english' : language,
-        suggestedOutcome: 'connected' as CallNoteOutcome,
-        clientObjection: '',
-        nextAction: '',
-        nextCallTalkTrack: '',
-        originalTranscript: finalText,
-        pipelineUsed: 'text-only',
-      });
-      setLiveTranscript('');
-      setStatusLabel('Live dictation added. Tap Clean Text to English for structured notes.');
     };
 
-    try {
-      rec.start();
-    } catch (err) {
-      const classified = classifyMicError(err, navigator.userAgent);
-      setErrorMsg(classified.message);
-      setDictating(false);
-      recognitionRef.current = null;
-    }
+    launchRecognitionSession();
   };
 
   const handleRequestMicOnly = async () => {
@@ -842,12 +936,17 @@ export function VoiceCallNoteInput({
           role="status"
           className="rounded-xl border-2 border-[#0F766E] bg-[#CCFBF1]/60 p-2.5 space-y-2"
         >
-          <div className="text-[11px] font-extrabold text-[#0F766E] flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-[#E11D48] animate-pulse" />
-            <span>Live Transcript ({getSpeechRecognitionLang(language)})</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[11px] font-extrabold text-[#0F766E] flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-[#E11D48] animate-pulse" />
+              <span>Live Transcript ({getSpeechRecognitionLang(language)})</span>
+            </div>
+            <span className="rounded-md bg-white/80 border border-[#0F766E]/30 px-1.5 py-0.5 text-[10px] font-bold text-[#0F766E]">
+              Auto-resumes across pauses
+            </span>
           </div>
           <p className="text-xs font-semibold text-[#14121E] min-h-[32px] whitespace-pre-wrap">
-            {liveTranscript || 'Listening… keep speaking freely across multiple sentences.'}
+            {liveTranscript || 'Listening… pause naturally between ideas and we will keep sentence stops clean.'}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -856,7 +955,11 @@ export function VoiceCallNoteInput({
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border-2 border-[#14121E] bg-[#7C3AED] px-3 py-1.5 text-xs font-extrabold text-white shadow-[2px_2px_0_#14121E]"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Stop &amp; AI Structure</span>
+              <span>
+                {language === 'english'
+                  ? 'Stop & AI Structure'
+                  : 'Stop & Convert Hindi→English'}
+              </span>
             </button>
             <button
               type="button"

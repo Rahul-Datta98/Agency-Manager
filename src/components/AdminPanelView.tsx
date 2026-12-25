@@ -9,6 +9,7 @@ import {
   CheckSquare,
   Cloud,
   Copy,
+  Download,
   Eye,
   EyeOff,
   KeyRound,
@@ -36,6 +37,7 @@ import type {
   CurrencyCode,
   Deal,
   DeliverableTask,
+  Department,
   EmployeeActivationRecord,
   EmployeePdfDocument,
   EmployeeProfile,
@@ -68,10 +70,18 @@ import {
 import { formatIsoDateLocal, formatNowTimeLocal } from '../utils/calendarUtils';
 import { evaluateFollowUpReminders } from '../utils/employeeAndReminders';
 import {
+  ACTIVATION_ALLOWED_DEPARTMENTS,
   buildActivationWelcomeMessage,
   buildActivationWhatsAppUrl,
+  buildActivationsCsv,
+  buildAdminVerifyNudgeMessage,
+  computeActivationReadiness,
+  computeOnboardingAnalytics,
   formatAssignedRoleLabel,
   getAuthCredentialBadgeText,
+  getDepartmentPermissionTemplate,
+  isActivationStale,
+  matchExistingEmployeeInvite,
 } from '../utils/employeeActivation';
 import { formatRelativeActivityTime } from '../utils/liveActivity';
 import type {
@@ -180,8 +190,13 @@ interface AdminPanelViewProps {
   onApproveActivation?: (
     activation: EmployeeActivationRecord,
     role: WorkspaceRoleType,
+    options?: {
+      department?: Department;
+      useDepartmentTemplate?: boolean;
+      includeStarterTasks?: boolean;
+    },
   ) => Promise<void>;
-  onRejectActivation?: (uid: string) => Promise<void>;
+  onRejectActivation?: (uid: string, reason?: string) => Promise<void>;
   onDeleteActivation?: (uid: string) => Promise<void>;
   onSendPasswordReset?: (email: string) => Promise<void>;
   onConnectFirebase: () => Promise<void>;
@@ -307,6 +322,15 @@ export function AdminPanelView({
   const [activationRoleChoices, setActivationRoleChoices] = useState<
     Record<string, WorkspaceRoleType>
   >({});
+  const [activationDeptChoices, setActivationDeptChoices] = useState<
+    Record<string, Department>
+  >({});
+  const [useDeptTemplateOnApprove, setUseDeptTemplateOnApprove] = useState(true);
+  const [includeStarterTasksOnApprove, setIncludeStarterTasksOnApprove] = useState(true);
+  const [selectedActivationUids, setSelectedActivationUids] = useState<string[]>([]);
+  const [bulkApproving, setBulkApproving] = useState(false);
+  const [rejectDraftUid, setRejectDraftUid] = useState<string | null>(null);
+  const [rejectReasonText, setRejectReasonText] = useState('');
   const [processingActivationUid, setProcessingActivationUid] = useState<string | null>(null);
   const [sendingResetEmail, setSendingResetEmail] = useState<string | null>(null);
   const [copiedEmpCodeKey, setCopiedEmpCodeKey] = useState<string | null>(null);
@@ -334,10 +358,59 @@ export function AdminPanelView({
     [employeeActivations],
   );
 
+  const onboardingStats = useMemo(
+    () => computeOnboardingAnalytics(employeeActivations),
+    [employeeActivations],
+  );
+
   const visibleActivations = useMemo(() => {
     if (activationFilter === 'all') return employeeActivations;
     return employeeActivations.filter((a) => a.status === activationFilter);
   }, [employeeActivations, activationFilter]);
+
+  const handleExportActivationsCsv = () => {
+    if (employeeActivations.length === 0) return;
+    const csv = buildActivationsCsv(employeeActivations);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `desi-muchads-onboarding-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    onNotify?.(`Exported ${employeeActivations.length} onboarding records to CSV.`);
+  };
+
+  const handleToggleActivationSelect = (uid: string) => {
+    setSelectedActivationUids((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid],
+    );
+  };
+
+  const handleBulkApproveSelected = async () => {
+    if (!onApproveActivation || selectedActivationUids.length === 0) return;
+    const targets = employeeActivations.filter(
+      (a) => a.status === 'pending_approval' && selectedActivationUids.includes(a.uid),
+    );
+    if (targets.length === 0) return;
+    setBulkApproving(true);
+    try {
+      for (const act of targets) {
+        const chosenRole = activationRoleChoices[act.uid] ?? 'creative_media';
+        const chosenDept = activationDeptChoices[act.uid] ?? act.department;
+        await onApproveActivation(act, chosenRole, {
+          department: chosenDept,
+          useDepartmentTemplate: useDeptTemplateOnApprove,
+          includeStarterTasks: includeStarterTasksOnApprove,
+        });
+      }
+      setSelectedActivationUids([]);
+    } finally {
+      setBulkApproving(false);
+    }
+  };
 
   const adminAlertSummary = useMemo(() => {
     const now = new Date();
@@ -1114,17 +1187,17 @@ export function AdminPanelView({
         {/* Section 0: New Employee Signups, Employee IDs & Onboarding Queue */}
         {(employeeActivations.length > 0 || canEditAccess) && (
           <div className="studio-card p-5 sm:p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div>
-                <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#0F766E]">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[var(--studio-teal)]">
                   <UserPlus className="w-3.5 h-3.5" />
                   New Employee Activation &amp; Employee IDs
                 </div>
-                <h2 className="font-display text-xl font-extrabold text-[#14121E]">
+                <h2 className="font-display text-xl font-extrabold text-[var(--studio-ink)]">
                   Onboarding Queue ({pendingActivationsCount} Pending)
                 </h2>
-                <p className="text-xs text-[#5B586B] mt-0.5">
-                  Every new user who signs up receives an auto-assigned Employee ID and appears here live. Login passwords stay protected inside Firebase Auth — use <strong>Send Reset Email</strong> if anyone needs help signing in.
+                <p className="text-xs text-[var(--studio-muted)] mt-0.5">
+                  Every signup appears here live with a unique Employee ID. Approving can auto-apply department permissions, schedule a Day-1 welcome check-in, and seed starter tasks.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1146,32 +1219,149 @@ export function AdminPanelView({
                       key={st}
                       type="button"
                       onClick={() => setActivationFilter(st)}
-                      className={`rounded-lg border-2 border-[#14121E] px-2.5 py-1 text-[11px] font-extrabold transition ${
+                      className={`rounded-lg border border-[var(--studio-border-soft)] px-2.5 py-1.5 text-[11px] font-extrabold transition whitespace-nowrap ${
                         activationFilter === st
-                          ? 'bg-[#14121E] text-[#D7FF40]'
-                          : 'bg-white text-[#14121E] hover:bg-[#F5F2EB]'
+                          ? 'bg-[var(--studio-ink)] text-[var(--studio-pop)]'
+                          : 'bg-[var(--studio-surface)] text-[var(--studio-ink)] hover:bg-[var(--studio-well)]'
                       }`}
                     >
                       {label} ({count})
                     </button>
                   );
                 })}
+                {employeeActivations.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExportActivationsCsv}
+                    className="studio-btn-outline px-2.5 py-1.5 text-[11px] min-h-[32px]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    CSV
+                  </button>
+                )}
               </div>
             </div>
 
+            {/* Compact Onboarding Analytics Strip */}
+            {employeeActivations.length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 border-t border-[var(--studio-border-soft)]">
+                <div className="pt-2">
+                  <div className="text-[11px] text-[var(--studio-muted)]">Pending Queue</div>
+                  <div className="font-mono text-lg font-extrabold tabular-nums text-[var(--studio-ink)]">
+                    {onboardingStats.pending}
+                    {onboardingStats.staleCount > 0 && (
+                      <span className="ml-1.5 text-[11px] font-semibold text-[#D97706]">
+                        · {onboardingStats.staleCount} &gt;24h
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="pt-2">
+                  <div className="text-[11px] text-[var(--studio-muted)]">Awaiting Verify</div>
+                  <div className="font-mono text-lg font-extrabold tabular-nums text-[var(--studio-ink)]">
+                    {onboardingStats.awaitingVerify}
+                  </div>
+                </div>
+                <div className="pt-2">
+                  <div className="text-[11px] text-[var(--studio-muted)]">Approved This Month</div>
+                  <div className="font-mono text-lg font-extrabold tabular-nums text-[var(--studio-teal)]">
+                    {onboardingStats.approvedThisMonth}
+                  </div>
+                </div>
+                <div className="pt-2">
+                  <div className="text-[11px] text-[var(--studio-muted)]">Avg Activation</div>
+                  <div className="font-mono text-lg font-extrabold tabular-nums text-[var(--studio-ink)]">
+                    {onboardingStats.avgApprovalHours !== null
+                      ? `${onboardingStats.avgApprovalHours}h`
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Automation Defaults & Bulk Approve Bar */}
+            {canEditAccess && pendingActivationsCount > 0 && (
+              <div className="rounded-xl border border-[var(--studio-border-soft)] bg-[var(--studio-well)] px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--studio-ink)]">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={useDeptTemplateOnApprove}
+                      onChange={(e) => setUseDeptTemplateOnApprove(e.target.checked)}
+                      className="accent-[#0D9488]"
+                    />
+                    Dept permission template
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={includeStarterTasksOnApprove}
+                      onChange={(e) => setIncludeStarterTasksOnApprove(e.target.checked)}
+                      className="accent-[#0D9488]"
+                    />
+                    Create 3 Day-1 tasks &amp; welcome event
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allPending = employeeActivations
+                        .filter((a) => a.status === 'pending_approval')
+                        .map((a) => a.uid);
+                      setSelectedActivationUids((prev) =>
+                        prev.length === allPending.length ? [] : allPending,
+                      );
+                    }}
+                    className="text-xs font-bold text-[var(--studio-accent)] hover:underline whitespace-nowrap"
+                  >
+                    {selectedActivationUids.length === pendingActivationsCount
+                      ? 'Clear Selection'
+                      : 'Select All Pending'}
+                  </button>
+                  {selectedActivationUids.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={bulkApproving || !onApproveActivation}
+                      onClick={() => void handleBulkApproveSelected()}
+                      className="studio-btn-primary px-3 py-1.5 min-h-[34px] text-xs disabled:opacity-60"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      {bulkApproving
+                        ? 'Approving...'
+                        : `Approve ${selectedActivationUids.length}`}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {visibleActivations.length === 0 ? (
-              <div className="rounded-xl border-2 border-dashed border-[#14121E]/25 bg-[#F5F2EB]/60 p-4 text-center text-xs text-[#5B586B]">
+              <div className="rounded-xl border border-dashed border-[var(--studio-border-soft)] bg-[var(--studio-well)]/60 p-4 text-center text-xs text-[var(--studio-muted)]">
                 {activationFilter === 'pending_approval'
                   ? 'No pending employee signups right now. Share your workspace link so new team members can create an account and appear here automatically.'
                   : 'No employee activation records match this filter.'}
               </div>
             ) : (
-              <div className="space-y-3">
+              <div className="divide-y divide-[var(--studio-border-soft)] border border-[var(--studio-border-soft)] rounded-2xl overflow-hidden bg-[var(--studio-surface)]">
                 {visibleActivations.map((act) => {
                   const chosenRole: WorkspaceRoleType =
                     activationRoleChoices[act.uid] ??
                     (act.assignedRole ? act.assignedRole : 'creative_media');
+                  const chosenDept: Department = activationDeptChoices[act.uid] ?? act.department;
+                  const deptTemplate = getDepartmentPermissionTemplate(chosenDept);
                   const chosenRoleLabel = formatAssignedRoleLabel(chosenRole);
+                  const inviteMatch = matchExistingEmployeeInvite(
+                    act,
+                    employeeProfiles,
+                    workspaceRoles,
+                  );
+                  const readiness = computeActivationReadiness(act, {
+                    isMatched: inviteMatch.isMatched,
+                  });
+                  const stale =
+                    act.status === 'pending_approval' && isActivationStale(act.createdAtMs);
                   const appUrl = typeof window !== 'undefined' ? window.location.origin : '';
                   const welcomeMsg = buildActivationWelcomeMessage({
                     fullName: act.fullName,
@@ -1181,93 +1371,141 @@ export function AdminPanelView({
                     roleLabel: chosenRoleLabel,
                     appUrl,
                     authProvider: act.authProvider,
+                    department: chosenDept,
                   });
-                  const waUrl = buildActivationWhatsAppUrl(act.phone, welcomeMsg);
+                  const nudgeMsg = buildAdminVerifyNudgeMessage({
+                    fullName: act.fullName,
+                    employeeCode: act.employeeCode,
+                    email: act.email,
+                    agencyName,
+                    appUrl,
+                  });
+                  const waUrl = buildActivationWhatsAppUrl(
+                    act.phone,
+                    act.status === 'pending_approval' && !act.emailVerified ? nudgeMsg : welcomeMsg,
+                  );
                   const isBusy = processingActivationUid === act.uid;
                   const isResetBusy = sendingResetEmail === act.email;
+                  const isSelected = selectedActivationUids.includes(act.uid);
 
                   return (
                     <div
                       key={act.uid}
-                      className={`rounded-2xl border-2 border-[#14121E] p-4 space-y-3 ${
-                        act.status === 'pending_approval'
-                          ? 'bg-[#FFFBEB] shadow-[4px_4px_0_#14121E]'
-                          : 'bg-white'
+                      className={`p-4 space-y-3 transition ${
+                        act.status === 'pending_approval' ? 'bg-[var(--studio-warm)]/45' : ''
                       }`}
                     >
                       <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
-                        <div className="space-y-1.5 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          {canEditAccess && act.status === 'pending_approval' && (
                             <button
                               type="button"
-                              onClick={async () => {
-                                try {
-                                  await navigator.clipboard.writeText(act.employeeCode);
-                                } catch {
-                                  // ignore clipboard fallback
-                                }
-                                setCopiedEmpCodeKey(act.uid);
-                                window.setTimeout(
-                                  () =>
-                                    setCopiedEmpCodeKey((prev) =>
-                                      prev === act.uid ? null : prev,
-                                    ),
-                                  1800,
-                                );
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg border-2 border-[#14121E] bg-[#14121E] px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-[#D7FF40] hover:brightness-110 transition"
-                              title="Copy Employee ID"
+                              onClick={() => handleToggleActivationSelect(act.uid)}
+                              aria-label={`Select ${act.fullName} for bulk approval`}
+                              className="mt-0.5 text-[var(--studio-ink)] shrink-0"
                             >
-                              {act.employeeCode}
-                              {copiedEmpCodeKey === act.uid ? (
-                                <Check className="w-3 h-3" />
+                              {isSelected ? (
+                                <CheckSquare className="w-4 h-4 text-[var(--studio-accent)]" />
                               ) : (
-                                <Copy className="w-3 h-3" />
+                                <Square className="w-4 h-4 text-[var(--studio-muted)]" />
                               )}
                             </button>
-                            <span className="font-display text-sm font-extrabold text-[#14121E]">
-                              {act.fullName}
-                            </span>
-                            <span
-                              className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded border border-[#14121E] ${
-                                act.status === 'approved'
-                                  ? 'bg-[#CCFBF1] text-[#0F766E]'
-                                  : act.status === 'rejected'
-                                    ? 'bg-[#FFE4E6] text-[#9F1239]'
-                                    : 'bg-[#D7FF40] text-[#14121E]'
-                              }`}
-                            >
-                              {act.status === 'pending_approval'
-                                ? 'Pending Approval'
-                                : act.status === 'approved'
-                                  ? 'Active Employee'
-                                  : 'Declined'}
-                            </span>
-                            <span
-                              className={`text-[10px] font-extrabold px-2 py-0.5 rounded border border-[#14121E]/30 ${
-                                act.emailVerified
-                                  ? 'bg-[#CCFBF1] text-[#0F766E]'
-                                  : 'bg-[#FEF3C7] text-[#92400E]'
-                              }`}
-                            >
-                              {act.emailVerified ? 'Email Verified' : 'Awaiting Email Verify'}
-                            </span>
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded border border-[#14121E]/25 bg-white text-[#14121E]">
-                              {getAuthCredentialBadgeText(act)}
-                            </span>
-                            {act.onboardingCompleted && (
-                              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded border border-[#0D9488] bg-[#CCFBF1]/60 text-[#0F766E]">
-                                Onboarding Ready
-                              </span>
-                            )}
-                          </div>
+                          )}
 
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5B586B]">
-                            <span className="font-mono font-bold text-[#14121E]">{act.email}</span>
-                            <span>· {act.department}</span>
-                            {act.phone && <span>· {act.phone}</span>}
-                            {act.createdAtMs && (
-                              <span>· Registered {formatRelativeActivityTime(act.createdAtMs)}</span>
+                          <div className="space-y-1.5 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await navigator.clipboard.writeText(act.employeeCode);
+                                  } catch {
+                                    // ignore clipboard fallback
+                                  }
+                                  setCopiedEmpCodeKey(act.uid);
+                                  window.setTimeout(
+                                    () =>
+                                      setCopiedEmpCodeKey((prev) =>
+                                        prev === act.uid ? null : prev,
+                                      ),
+                                    1800,
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md bg-[var(--studio-ink)] px-2 py-0.5 font-mono text-[11px] font-extrabold tabular-nums text-[var(--studio-pop)] hover:opacity-90 transition"
+                                title="Copy Employee ID"
+                              >
+                                {act.employeeCode}
+                                {copiedEmpCodeKey === act.uid ? (
+                                  <Check className="w-3 h-3" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                              <span className="font-display text-sm font-extrabold text-[var(--studio-ink)]">
+                                {act.fullName}
+                              </span>
+                              <span className="text-xs font-semibold text-[var(--studio-muted)]">
+                                {act.status === 'pending_approval'
+                                  ? 'Pending Approval'
+                                  : act.status === 'approved'
+                                    ? 'Active'
+                                    : 'Declined'}
+                                {' · '}
+                                <span
+                                  className={
+                                    act.emailVerified
+                                      ? 'text-[var(--studio-teal)]'
+                                      : 'text-[#D97706]'
+                                  }
+                                >
+                                  {act.emailVerified ? 'Verified' : 'Awaiting Verify'}
+                                </span>
+                                {stale && <span className="text-[#DC2626]"> · Waiting &gt;24h</span>}
+                                {inviteMatch.isMatched && (
+                                  <span className="text-[var(--studio-accent)]">
+                                    {' '}
+                                    · {inviteMatch.label}
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--studio-muted)]">
+                              <span className="font-mono font-semibold text-[var(--studio-ink)]">
+                                {act.email}
+                              </span>
+                              <span>· {chosenDept}</span>
+                              {act.phone && <span>· {act.phone}</span>}
+                              <span>· {getAuthCredentialBadgeText(act)}</span>
+                              {act.createdAtMs && (
+                                <span>· {formatRelativeActivityTime(act.createdAtMs)}</span>
+                              )}
+                            </div>
+
+                            {/* Readiness Bar & Template Preview */}
+                            <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                              <div className="flex items-center gap-2">
+                                <div className="h-1.5 w-20 rounded-full bg-[var(--studio-well)] overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-[#0D9488]"
+                                    style={{ width: `${readiness.percent}%` }}
+                                  />
+                                </div>
+                                <span className="font-mono text-[11px] font-bold tabular-nums text-[var(--studio-muted)]">
+                                  {readiness.readyCount}/{readiness.total} ready
+                                </span>
+                              </div>
+                              {act.status === 'pending_approval' && useDeptTemplateOnApprove && (
+                                <span className="text-[11px] text-[var(--studio-muted)] truncate">
+                                  Unlocks: {deptTemplate.sections.join(', ')}
+                                </span>
+                              )}
+                            </div>
+
+                            {act.adminNote && (
+                              <div className="text-[11px] text-[#9F1239] font-medium">
+                                Note: {act.adminNote}
+                              </div>
                             )}
                           </div>
                         </div>
@@ -1275,6 +1513,23 @@ export function AdminPanelView({
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
                           {canEditAccess && act.status === 'pending_approval' && (
                             <>
+                              <select
+                                aria-label={`Department for activation ${act.fullName}`}
+                                value={chosenDept}
+                                onChange={(e) =>
+                                  setActivationDeptChoices((prev) => ({
+                                    ...prev,
+                                    [act.uid]: e.target.value as Department,
+                                  }))
+                                }
+                                className="studio-input !w-auto !py-1.5 !px-2 text-xs font-semibold"
+                              >
+                                {ACTIVATION_ALLOWED_DEPARTMENTS.map((dept) => (
+                                  <option key={dept} value={dept}>
+                                    {dept}
+                                  </option>
+                                ))}
+                              </select>
                               <select
                                 aria-label={`Role for activation ${act.fullName}`}
                                 value={chosenRole}
@@ -1284,7 +1539,7 @@ export function AdminPanelView({
                                     [act.uid]: e.target.value as WorkspaceRoleType,
                                   }))
                                 }
-                                className="studio-input !w-auto !py-1.5 !px-2.5 text-xs font-bold"
+                                className="studio-input !w-auto !py-1.5 !px-2 text-xs font-semibold"
                               >
                                 {WORKSPACE_ROLES.map((r) => (
                                   <option key={r.value} value={r.value}>
@@ -1299,17 +1554,21 @@ export function AdminPanelView({
                                   if (!onApproveActivation) return;
                                   setProcessingActivationUid(act.uid);
                                   try {
-                                    await onApproveActivation(act, chosenRole);
+                                    await onApproveActivation(act, chosenRole, {
+                                      department: chosenDept,
+                                      useDepartmentTemplate: useDeptTemplateOnApprove,
+                                      includeStarterTasks: includeStarterTasksOnApprove,
+                                    });
                                   } finally {
                                     setProcessingActivationUid((prev) =>
                                       prev === act.uid ? null : prev,
                                     );
                                   }
                                 }}
-                                className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#14121E] bg-[#0D9488] px-3 py-1.5 min-h-[38px] text-xs font-extrabold text-white hover:brightness-105 transition disabled:opacity-60"
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-[#14121E] bg-[#0D9488] px-3 py-1.5 min-h-[38px] text-xs font-extrabold text-white hover:brightness-105 transition disabled:opacity-60 whitespace-nowrap"
                               >
                                 <Check className="w-3.5 h-3.5" />
-                                {isBusy ? 'Activating...' : 'Approve & Activate'}
+                                {isBusy ? 'Activating...' : 'Approve'}
                               </button>
                             </>
                           )}
@@ -1331,7 +1590,7 @@ export function AdminPanelView({
                               title="Send a secure Firebase password reset link to this employee email"
                               className="studio-btn-outline px-2.5 py-1.5 min-h-[38px] text-xs"
                             >
-                              <KeyRound className="w-3.5 h-3.5 text-[#6D28D9]" />
+                              <KeyRound className="w-3.5 h-3.5 text-[var(--studio-accent)]" />
                               {isResetBusy ? 'Sending...' : 'Reset Link'}
                             </button>
                           )}
@@ -1341,10 +1600,16 @@ export function AdminPanelView({
                             target="_blank"
                             rel="noopener noreferrer"
                             className="studio-btn-outline px-2.5 py-1.5 min-h-[38px] text-xs"
-                            title="Send Employee ID welcome message on WhatsApp"
+                            title={
+                              act.status === 'pending_approval' && !act.emailVerified
+                                ? 'Send verification reminder on WhatsApp'
+                                : 'Send Employee ID welcome message on WhatsApp'
+                            }
                           >
-                            <MessageCircle className="w-3.5 h-3.5 text-[#0F766E]" />
-                            WhatsApp
+                            <MessageCircle className="w-3.5 h-3.5 text-[var(--studio-teal)]" />
+                            {act.status === 'pending_approval' && !act.emailVerified
+                              ? 'Nudge Verify'
+                              : 'WhatsApp'}
                           </a>
 
                           <button
@@ -1367,17 +1632,16 @@ export function AdminPanelView({
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={async () => {
-                                setProcessingActivationUid(act.uid);
-                                try {
-                                  await onRejectActivation(act.uid);
-                                } finally {
-                                  setProcessingActivationUid((prev) =>
-                                    prev === act.uid ? null : prev,
-                                  );
+                              onClick={() => {
+                                if (rejectDraftUid === act.uid) {
+                                  setRejectDraftUid(null);
+                                  setRejectReasonText('');
+                                } else {
+                                  setRejectDraftUid(act.uid);
+                                  setRejectReasonText(act.adminNote || '');
                                 }
                               }}
-                              className="rounded-xl border-2 border-[#14121E] bg-white px-2.5 py-1.5 min-h-[38px] text-xs font-extrabold text-[#9F1239] hover:bg-[#FFE4E6] transition"
+                              className="rounded-xl border border-[var(--studio-border-soft)] bg-[var(--studio-surface)] px-2.5 py-1.5 min-h-[38px] text-xs font-extrabold text-[#DC2626] hover:bg-[#FFE4E6] transition"
                             >
                               Decline
                             </button>
@@ -1388,13 +1652,58 @@ export function AdminPanelView({
                               type="button"
                               aria-label={`Delete activation record for ${act.fullName}`}
                               onClick={() => void onDeleteActivation(act.uid)}
-                              className="rounded-lg border-2 border-[#14121E] bg-white p-1.5 text-[#14121E] hover:bg-[#FFE4E6] hover:text-[#9F1239]"
+                              className="rounded-lg border border-[var(--studio-border-soft)] bg-[var(--studio-surface)] p-2 text-[var(--studio-ink)] hover:bg-[#FFE4E6] hover:text-[#9F1239]"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           )}
                         </div>
                       </div>
+
+                      {/* Inline Decline With Reason */}
+                      {rejectDraftUid === act.uid && onRejectActivation && (
+                        <div className="rounded-xl border border-[#E11D48]/50 bg-[#FFE4E6]/50 p-3 flex flex-col sm:flex-row sm:items-center gap-2">
+                          <input
+                            type="text"
+                            value={rejectReasonText}
+                            onChange={(e) => setRejectReasonText(e.target.value)}
+                            placeholder="Optional reason shown to employee (e.g. Use official work email)..."
+                            className="studio-input text-xs flex-1"
+                            maxLength={300}
+                          />
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={async () => {
+                                setProcessingActivationUid(act.uid);
+                                try {
+                                  await onRejectActivation(act.uid, rejectReasonText.trim());
+                                  setRejectDraftUid(null);
+                                  setRejectReasonText('');
+                                } finally {
+                                  setProcessingActivationUid((prev) =>
+                                    prev === act.uid ? null : prev,
+                                  );
+                                }
+                              }}
+                              className="rounded-xl border border-[#9F1239] bg-[#E11D48] px-3 py-1.5 min-h-[36px] text-xs font-extrabold text-white hover:brightness-95"
+                            >
+                              Confirm Decline
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectDraftUid(null);
+                                setRejectReasonText('');
+                              }}
+                              className="studio-btn-outline px-2.5 py-1.5 min-h-[36px] text-xs"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

@@ -63,6 +63,7 @@ import {
   saveEmployeePdfDocument,
   saveWorkspaceSettingsInFirestore,
   subscribeEmployeeActivations,
+  subscribeMyEmployeeActivation,
   subscribeToUserWorkspaceAccess,
   syncLocalWorkspaceToFirestore,
   updateEmployeeActivationAsAdmin,
@@ -123,6 +124,7 @@ import type {
   Invoice,
   KnowledgeDoc,
   LeadContact,
+  EmployeeLeadSubmission,
   LeadRoutingRule,
   LeaveRequest,
   LeaveStatus,
@@ -267,14 +269,19 @@ import { ThemeCustomizerPopover } from './components/ThemeCustomizerPopover';
 import { StudioCardGridSkeleton } from './components/StudioSkeleton';
 import { DESI_MUCHADS_LOGO, LoginView, type AdminSessionInfo } from './components/LoginView';
 import { EmployeeOnboardingGate } from './components/EmployeeOnboardingGate';
+import { FirstLoginWelcomeModal } from './components/FirstLoginWelcomeModal';
 const AdminPanelView = lazy(() =>
   import('./components/AdminPanelView').then((m) => ({ default: m.AdminPanelView })),
 );
 import {
+  buildEmployeeStarterKit,
   buildSafeActivationPayload,
   deriveEmployeeIdCode,
   generateEmployeeIdCode,
+  hasSeenWelcomeTour,
+  markWelcomeTourSeen,
   PENDING_ACTIVATION_STORAGE_KEY,
+  resolveSectionsForActivation,
 } from './utils/employeeActivation';
 import {
   formatIsoDateLocal,
@@ -311,6 +318,11 @@ import {
 import { evaluateFollowUpReminders } from './utils/employeeAndReminders';
 import { buildDealFromLeadContact, buildSafeTelHref } from './utils/leadSheetUtils';
 import { buildLeadConversionBundle } from './utils/salesWorkflowUtils';
+import {
+  buildDealFromSubmission,
+  buildFollowUpFromSubmission,
+  buildLeadContactFromSubmission,
+} from './utils/employeeLeadSubmissions';
 import { buildAppNotifications } from './utils/notificationUtils';
 import { generateUniqueRecordCode } from './utils/uniqueIdLookup';
 import type { ParsedBackupSummary } from './utils/backupRestore';
@@ -609,6 +621,7 @@ export default function App() {
   const [quickExpenseOpen, setQuickExpenseOpen] = useState(false);
   const [myActivation, setMyActivation] = useState<EmployeeActivationRecord | null>(null);
   const [employeeActivations, setEmployeeActivations] = useState<EmployeeActivationRecord[]>([]);
+  const [showWelcomeTour, setShowWelcomeTour] = useState(false);
   const [sharePayload, setSharePayload] = useState<SharedPayload | null>(() => {
     try {
       return parseShareTargetParams(window.location.search);
@@ -2108,6 +2121,47 @@ export default function App() {
     return () => unsub();
   }, [user, canManageTeam]);
 
+  // Real-time self listener: auto-unlock employee screen the instant Admin approves
+  useEffect(() => {
+    if (!user || !isAccessPending) return undefined;
+    const unsub = subscribeMyEmployeeActivation(
+      user.uid,
+      (record) => {
+        if (!record) return;
+        setMyActivation(record);
+        if (record.status === 'approved' && user.emailVerified) {
+          showToast(
+            `Approved! Welcome to ${data.profile.agencyName}, ${record.fullName} (${record.employeeCode}).`,
+            'clock_in',
+          );
+          if (user.email && !hasSeenWelcomeTour(user.email)) {
+            setShowWelcomeTour(true);
+          }
+          void refreshCloudWorkspace(user, DESI_MUCHADS_SHARED_WORKSPACE_ID);
+        }
+      },
+      () => {
+        // non-fatal listener notice
+      },
+    );
+    return () => unsub();
+  }, [user, isAccessPending, data.profile.agencyName]);
+
+  // Trigger First-Login Welcome Tour once when a newly approved employee enters
+  useEffect(() => {
+    if (
+      user &&
+      user.email &&
+      user.emailVerified &&
+      !isAccessPending &&
+      !isPrimaryAdminEmail &&
+      myActivation?.status === 'approved' &&
+      !hasSeenWelcomeTour(user.email)
+    ) {
+      setShowWelcomeTour(true);
+    }
+  }, [user, isAccessPending, isPrimaryAdminEmail, myActivation?.status]);
+
   const handleSaveOnboardingDetails = async (patch: {
     fullName: string;
     phone: string;
@@ -2139,13 +2193,23 @@ export default function App() {
   const handleApproveActivation = async (
     activation: EmployeeActivationRecord,
     role: WorkspaceRoleType,
+    options?: {
+      department?: Department;
+      useDepartmentTemplate?: boolean;
+      includeStarterTasks?: boolean;
+    },
   ) => {
     if (!user) return;
     const cleanEmail = normalizeEmail(activation.email);
+    const chosenDept = options?.department ?? activation.department;
+    const useDeptTemplate = options?.useDepartmentTemplate ?? true;
+    const includeStarterTasks = options?.includeStarterTasks ?? true;
     const existingRole = data.workspaceRoles.find(
       (r) => normalizeEmail(r.email) === cleanEmail,
     );
-    const safeSections = getDefaultSectionsForRole(role);
+    const safeSections = useDeptTemplate
+      ? resolveSectionsForActivation(role, chosenDept, true)
+      : getDefaultSectionsForRole(role);
     const targetOwnerId = DESI_MUCHADS_SHARED_WORKSPACE_ID;
 
     if (existingRole) {
@@ -2208,8 +2272,8 @@ export default function App() {
         fullName: activation.fullName.slice(0, 120),
         email: cleanEmail,
         phone: activation.phone.slice(0, 40),
-        department: activation.department,
-        designation: role === 'owner' ? 'Owner / Co-Owner' : role === 'client_viewer' ? 'Client Contact' : 'Team Member',
+        department: chosenDept,
+        designation: role === 'owner' ? 'Owner / Co-Owner' : role === 'client_viewer' ? 'Client Contact' : `${chosenDept} Specialist`,
         dateOfBirth: '',
         joinDate: new Date().toISOString().slice(0, 10),
         address: '',
@@ -2234,23 +2298,73 @@ export default function App() {
       }
     }
 
+    // Day-1 Starter Kit Automation (Welcome Calendar Event + Optional 3 Starter Tasks)
+    let starterNote = '';
+    if (role !== 'client_viewer') {
+      const firstClient = data.clients[0] ? { id: data.clients[0].id, name: data.clients[0].name } : null;
+      const kit = buildEmployeeStarterKit({
+        ownerId: targetOwnerId,
+        activation: { ...activation, department: chosenDept },
+        todayIso: new Date().toISOString().slice(0, 10),
+        firstClient,
+        includeTasks: includeStarterTasks && Boolean(firstClient),
+      });
+      try {
+        await createFirestoreRecord('calendarEvents', kit.welcomeEvent, bumpQuota);
+        setData((prev) => ({
+          ...prev,
+          calendarEvents: [
+            kit.welcomeEvent,
+            ...(prev.calendarEvents ?? []).filter((ev) => ev.id !== kit.welcomeEvent.id),
+          ],
+        }));
+        starterNote = ' + Day-1 welcome event';
+      } catch {
+        // non-fatal calendar event creation
+      }
+      if (kit.starterTasks.length > 0) {
+        try {
+          for (const task of kit.starterTasks) {
+            await createFirestoreRecord('tasks', task, bumpQuota);
+          }
+          setData((prev) => ({
+            ...prev,
+            tasks: [
+              ...kit.starterTasks,
+              ...(prev.tasks ?? []).filter((t) => !kit.starterTasks.some((nt) => nt.id === t.id)),
+            ],
+          }));
+          starterNote += ` & ${kit.starterTasks.length} starter tasks`;
+        } catch {
+          // non-fatal starter task creation
+        }
+      }
+    }
+
     await updateEmployeeActivationAsAdmin(
       activation.uid,
       {
+        department: chosenDept,
         status: 'approved',
         assignedRole: role,
         onboardingCompleted: true,
+        adminNote: '',
       },
       bumpQuota,
     );
     showToast(
-      `Activated ${activation.fullName} (${activation.employeeCode}) as ${role.replace('_', ' ')}.`,
+      `Activated ${activation.fullName} (${activation.employeeCode})${starterNote}.`,
+      'clock_in',
     );
   };
 
-  const handleRejectActivation = async (uid: string) => {
-    await updateEmployeeActivationAsAdmin(uid, { status: 'rejected' }, bumpQuota);
-    showToast('Activation request marked as declined.');
+  const handleRejectActivation = async (uid: string, reason = '') => {
+    await updateEmployeeActivationAsAdmin(
+      uid,
+      { status: 'rejected', adminNote: reason.slice(0, 400) },
+      bumpQuota,
+    );
+    showToast(reason ? 'Activation declined with note sent to employee.' : 'Activation request marked as declined.');
   };
 
   const handleDeleteActivation = async (uid: string) => {
@@ -5602,6 +5716,280 @@ export default function App() {
     }));
   };
 
+  // Employee Lead Review Box (Submitted by Employees → Confirmed & Routed by Owners)
+  const handleCreateEmployeeLeadSubmission = async (submission: EmployeeLeadSubmission) => {
+    const record: EmployeeLeadSubmission = {
+      ...submission,
+      ownerId,
+      submittedByEmail: (userEmail || submission.submittedByEmail || '').trim().toLowerCase(),
+    };
+    const ok = await persistCloud(() =>
+      createFirestoreRecord('employeeLeadSubmissions', record, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      employeeLeadSubmissions: [
+        record,
+        ...(prev.employeeLeadSubmissions ?? []).filter((s) => s.id !== record.id),
+      ],
+    }));
+    emitLiveChange(
+      'lead_review_box',
+      record.id,
+      record.businessName,
+      buildLiveChangeMessage(
+        'Added',
+        'Lead Review Box',
+        record.businessName,
+        `Submitted by ${record.submittedByName}`,
+      ),
+    );
+  };
+
+  const handleResubmitEmployeeLeadSubmission = async (
+    id: string,
+    patch: Partial<EmployeeLeadSubmission>,
+  ) => {
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord(
+        'employeeLeadSubmissions',
+        id,
+        patch as Record<string, unknown>,
+        bumpQuota,
+      ),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      employeeLeadSubmissions: (prev.employeeLeadSubmissions ?? []).map((s) =>
+        s.id === id ? { ...s, ...patch } : s,
+      ),
+    }));
+  };
+
+  const handleOwnerSendSubmissionToFollowUp = async (
+    submission: EmployeeLeadSubmission,
+    opts: { followUpDate: string; followUpTime: string; assignedTo: string; ownerNote: string },
+  ) => {
+    const rem = buildFollowUpFromSubmission({
+      submission,
+      ownerId,
+      followUpDate: opts.followUpDate,
+      followUpTime: opts.followUpTime,
+      assignedTo: opts.assignedTo,
+      createdBy: actorLabel,
+      ownerNote: opts.ownerNote,
+    });
+    await handleCreateFollowUpReminder(rem);
+    const patch: Partial<EmployeeLeadSubmission> = {
+      status: 'sent_to_followup',
+      ownerNote: opts.ownerNote.trim().slice(0, 500),
+      reviewedBy: actorLabel.slice(0, 120),
+      reviewedAtIso: new Date().toISOString().slice(0, 40),
+      linkedReminderId: rem.id,
+    };
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord(
+        'employeeLeadSubmissions',
+        submission.id,
+        patch as Record<string, unknown>,
+        bumpQuota,
+      ),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      employeeLeadSubmissions: (prev.employeeLeadSubmissions ?? []).map((s) =>
+        s.id === submission.id ? { ...s, ...patch } : s,
+      ),
+    }));
+    showToast(`Confirmed "${submission.businessName}" and sent to Follow-Up Queue.`);
+  };
+
+  const handleOwnerSendSubmissionToPipeline = async (
+    submission: EmployeeLeadSubmission,
+    opts: { expectedCloseDate: string; ownerNote: string },
+  ) => {
+    let linkedLeadId = submission.sourceLeadId || submission.linkedLeadId || '';
+    if (!linkedLeadId) {
+      const lead = buildLeadContactFromSubmission({
+        submission,
+        ownerId,
+        status: 'qualified',
+      });
+      await handleCreateLeadContact(lead);
+      linkedLeadId = lead.id;
+    } else {
+      await handleUpdateLeadContact(linkedLeadId, { status: 'qualified' });
+    }
+    const deal = buildDealFromSubmission({
+      submission,
+      ownerId,
+      expectedCloseDate: opts.expectedCloseDate,
+      ownerNote: opts.ownerNote,
+    });
+    await handleCreateDeal(deal);
+    const patch: Partial<EmployeeLeadSubmission> = {
+      status: 'sent_to_pipeline',
+      ownerNote: opts.ownerNote.trim().slice(0, 500),
+      reviewedBy: actorLabel.slice(0, 120),
+      reviewedAtIso: new Date().toISOString().slice(0, 40),
+      linkedDealId: deal.id,
+      linkedLeadId,
+    };
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord(
+        'employeeLeadSubmissions',
+        submission.id,
+        patch as Record<string, unknown>,
+        bumpQuota,
+      ),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      employeeLeadSubmissions: (prev.employeeLeadSubmissions ?? []).map((s) =>
+        s.id === submission.id ? { ...s, ...patch } : s,
+      ),
+    }));
+    showToast(`Confirmed "${submission.businessName}" and added to Lead Sales Pipeline.`);
+  };
+
+  const handleOwnerSendSubmissionToBoth = async (
+    submission: EmployeeLeadSubmission,
+    opts: {
+      followUpDate: string;
+      followUpTime: string;
+      assignedTo: string;
+      expectedCloseDate: string;
+      ownerNote: string;
+    },
+  ) => {
+    let linkedLeadId = submission.sourceLeadId || submission.linkedLeadId || '';
+    if (!linkedLeadId) {
+      const lead = buildLeadContactFromSubmission({
+        submission,
+        ownerId,
+        followUpDate: opts.followUpDate,
+        status: 'qualified',
+      });
+      await handleCreateLeadContact(lead);
+      linkedLeadId = lead.id;
+    } else {
+      await handleUpdateLeadContact(linkedLeadId, {
+        status: 'qualified',
+        followUpDate: opts.followUpDate,
+      });
+    }
+    const deal = buildDealFromSubmission({
+      submission,
+      ownerId,
+      expectedCloseDate: opts.expectedCloseDate,
+      ownerNote: opts.ownerNote,
+    });
+    await handleCreateDeal(deal);
+    const rem = buildFollowUpFromSubmission({
+      submission: { ...submission, linkedLeadId },
+      ownerId,
+      followUpDate: opts.followUpDate,
+      followUpTime: opts.followUpTime,
+      assignedTo: opts.assignedTo,
+      createdBy: actorLabel,
+      ownerNote: opts.ownerNote,
+    });
+    await handleCreateFollowUpReminder(rem);
+    const patch: Partial<EmployeeLeadSubmission> = {
+      status: 'sent_to_both',
+      ownerNote: opts.ownerNote.trim().slice(0, 500),
+      reviewedBy: actorLabel.slice(0, 120),
+      reviewedAtIso: new Date().toISOString().slice(0, 40),
+      linkedReminderId: rem.id,
+      linkedDealId: deal.id,
+      linkedLeadId,
+    };
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord(
+        'employeeLeadSubmissions',
+        submission.id,
+        patch as Record<string, unknown>,
+        bumpQuota,
+      ),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      employeeLeadSubmissions: (prev.employeeLeadSubmissions ?? []).map((s) =>
+        s.id === submission.id ? { ...s, ...patch } : s,
+      ),
+    }));
+    showToast(`Sent "${submission.businessName}" to BOTH Sales Pipeline & Follow-Up Queue!`);
+  };
+
+  const handleOwnerReturnSubmission = async (id: string, ownerNote: string) => {
+    const patch: Partial<EmployeeLeadSubmission> = {
+      status: 'returned',
+      ownerNote: ownerNote.trim().slice(0, 500),
+      reviewedBy: actorLabel.slice(0, 120),
+      reviewedAtIso: new Date().toISOString().slice(0, 40),
+    };
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord(
+        'employeeLeadSubmissions',
+        id,
+        patch as Record<string, unknown>,
+        bumpQuota,
+      ),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      employeeLeadSubmissions: (prev.employeeLeadSubmissions ?? []).map((s) =>
+        s.id === id ? { ...s, ...patch } : s,
+      ),
+    }));
+    showToast('Returned lead to employee with feedback.');
+  };
+
+  const handleOwnerArchiveSubmission = async (id: string) => {
+    const patch: Partial<EmployeeLeadSubmission> = {
+      status: 'archived',
+      reviewedBy: actorLabel.slice(0, 120),
+      reviewedAtIso: new Date().toISOString().slice(0, 40),
+    };
+    const ok = await persistCloud(() =>
+      updateFirestoreRecord(
+        'employeeLeadSubmissions',
+        id,
+        patch as Record<string, unknown>,
+        bumpQuota,
+      ),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      employeeLeadSubmissions: (prev.employeeLeadSubmissions ?? []).map((s) =>
+        s.id === id ? { ...s, ...patch } : s,
+      ),
+    }));
+    showToast('Archived submission.');
+  };
+
+  const handleOwnerDeleteSubmission = async (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only Admin and Owners can delete submissions.');
+      return;
+    }
+    const ok = await persistCloud(() =>
+      deleteFirestoreRecord('employeeLeadSubmissions', id, bumpQuota),
+    );
+    if (!ok) return;
+    setData((prev) => ({
+      ...prev,
+      employeeLeadSubmissions: (prev.employeeLeadSubmissions ?? []).filter((s) => s.id !== id),
+    }));
+  };
+
   // Retainer Overburn -> 1-Click Change-Order Quote
   const handleCreateChangeOrderFromAlert = (alert: RetainerAlert) => {
     const totals = computeQuotationTotal(0, alert.suggestedOverageFee, 0, data.profile.defaultTaxRate);
@@ -6686,6 +7074,8 @@ export default function App() {
           userName={user.displayName ?? ''}
           emailVerified={false}
           activation={myActivation}
+          agencyName={data.profile.agencyName}
+          adminPhone={billingMeta?.agencyPhone || ''}
           authError={authError}
           syncErrorMode={false}
           checkingVerify={checkingVerify}
@@ -6727,6 +7117,8 @@ export default function App() {
           userName={user.displayName ?? ''}
           emailVerified={Boolean(user.emailVerified)}
           activation={myActivation}
+          agencyName={data.profile.agencyName}
+          adminPhone={billingMeta?.agencyPhone || ''}
           authError={authError}
           syncErrorMode={syncState === 'error'}
           checkingVerify={checkingVerify}
@@ -6856,14 +7248,39 @@ export default function App() {
           invoices={data.invoices}
           recurringExpenses={data.recurringExpenses}
           onUpdateLeadStatus={(id, status) => handleUpdateLeadContact(id, { status })}
+          onUpdateLeadNotes={(id, notes) => handleUpdateLeadContact(id, { notes })}
           onUpdateTaskStatus={(id, status) => handleUpdateTask(id, { status })}
           onCompleteReminder={(id) =>
             handleUpdateFollowUpReminder(id, { status: 'completed' })
           }
+          onUpdateFollowUpReminder={handleUpdateFollowUpReminder}
+          onCreateFollowUpReminder={handleCreateFollowUpReminder}
           onUpdateReminderVisitStatus={handleUpdateReminderVisitStatus}
           onClockIn={handleClockIn}
           onClockOut={handleClockOut}
           onLogCallClick={handleLogCallClick}
+          onNotify={showToast}
+          employeeLeadSubmissions={data.employeeLeadSubmissions ?? []}
+          onSubmitLeadToOwner={handleCreateEmployeeLeadSubmission}
+          onResubmitLeadToOwner={handleResubmitEmployeeLeadSubmission}
+          onOwnerSendSubmissionToFollowUp={
+            notesAccess.canManage ? handleOwnerSendSubmissionToFollowUp : undefined
+          }
+          onOwnerSendSubmissionToPipeline={
+            notesAccess.canManage ? handleOwnerSendSubmissionToPipeline : undefined
+          }
+          onOwnerSendSubmissionToBoth={
+            notesAccess.canManage ? handleOwnerSendSubmissionToBoth : undefined
+          }
+          onOwnerReturnSubmission={
+            notesAccess.canManage ? handleOwnerReturnSubmission : undefined
+          }
+          onOwnerArchiveSubmission={
+            notesAccess.canManage ? handleOwnerArchiveSubmission : undefined
+          }
+          onOwnerDeleteSubmission={
+            canDeleteRecords ? handleOwnerDeleteSubmission : undefined
+          }
           onAddLeaveRequest={handleAddLeaveRequest}
           onUpdateLeaveStatus={canDeleteRecords ? handleUpdateLeaveStatus : undefined}
           onDeleteLeaveRequest={canDeleteRecords ? handleDeleteLeaveRequest : undefined}
@@ -8195,6 +8612,18 @@ export default function App() {
       />
       <AndroidDirectInstallBanner />
       <OfflineIndicator />
+      <FirstLoginWelcomeModal
+        open={showWelcomeTour && Boolean(user) && !isAccessPending}
+        fullName={myActivation?.fullName || user?.displayName || 'Team Member'}
+        employeeCode={myActivation?.employeeCode || (user?.email ? deriveEmployeeIdCode(user.email) : 'DM-EMP')}
+        department={myActivation?.department || 'Agency Team'}
+        agencyName={data.profile.agencyName}
+        onNavigate={(section) => navigateTo(section)}
+        onClose={() => {
+          if (user?.email) markWelcomeTourSeen(user.email);
+          setShowWelcomeTour(false);
+        }}
+      />
     </div>
     </DeletePermissionProvider>
   );

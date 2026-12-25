@@ -474,6 +474,7 @@ const AREA_LABELS: Record<string, string> = {
   shiftRoster: 'Shift Roster',
   shootCallSheets: 'Shoot Call Sheets',
   leadRoutingRules: 'Lead Routing Rules',
+  employeeLeadSubmissions: 'Lead Review Box',
 };
 
 export function formatSyncAreaLabel(rawPath: string | undefined): string {

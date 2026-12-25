@@ -2292,5 +2292,112 @@ service cloud.firestore {
         );
       allow delete: if isVerified() && isValidId(uid) && isWorkspaceOwner(existing().ownerId);
     }
+
+    // 34. Employee Lead Review Box Submissions (Submitted by Employees, Confirmed & Routed by Owners)
+    match /employeeLeadSubmissions/{submissionId} {
+      function isValidEmployeeLeadSubmission(data) {
+        return data.keys().hasAll([
+            'ownerId', 'businessName', 'contactPerson', 'phone', 'email',
+            'area', 'category', 'source', 'estimatedValue', 'website', 'notes',
+            'urgency', 'status', 'submittedByName', 'submittedByEmail',
+            'submittedAtIso', 'sourceLeadId', 'ownerNote', 'reviewedBy',
+            'reviewedAtIso', 'linkedReminderId', 'linkedDealId', 'linkedLeadId',
+            'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'ownerId', 'businessName', 'contactPerson', 'phone', 'email',
+            'area', 'category', 'source', 'estimatedValue', 'website', 'notes',
+            'urgency', 'status', 'submittedByName', 'submittedByEmail',
+            'submittedAtIso', 'sourceLeadId', 'ownerNote', 'reviewedBy',
+            'reviewedAtIso', 'linkedReminderId', 'linkedDealId', 'linkedLeadId',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidId(data.ownerId) &&
+          isStringBounds(data.businessName, 1, 140) &&
+          isStringBounds(data.contactPerson, 0, 100) &&
+          isStringBounds(data.phone, 0, 40) &&
+          isStringBounds(data.email, 0, 160) &&
+          isStringBounds(data.area, 0, 140) &&
+          isStringBounds(data.category, 0, 80) &&
+          data.source in [
+            'Referral / Partner',
+            'Team Member',
+            'Area Lead Search',
+            'Instagram / DM',
+            'WhatsApp',
+            'Meta / Google Ads',
+            'Cold Call',
+            'Website Form',
+            'Walk-in / Event',
+            'Other'
+          ] &&
+          isNonNegNumber(data.estimatedValue) && data.estimatedValue <= 100000000 &&
+          isStringBounds(data.website, 0, 300) &&
+          isStringBounds(data.notes, 0, 1000) &&
+          data.urgency in ['low', 'normal', 'urgent'] &&
+          data.status in [
+            'pending_review',
+            'sent_to_followup',
+            'sent_to_pipeline',
+            'sent_to_both',
+            'returned',
+            'archived'
+          ] &&
+          isStringBounds(data.submittedByName, 1, 120) &&
+          isStringBounds(data.submittedByEmail, 3, 160) &&
+          data.submittedByEmail == data.submittedByEmail.lower() &&
+          isStringBounds(data.submittedAtIso, 0, 40) &&
+          isStringBounds(data.sourceLeadId, 0, 128) &&
+          isStringBounds(data.ownerNote, 0, 500) &&
+          isStringBounds(data.reviewedBy, 0, 120) &&
+          isStringBounds(data.reviewedAtIso, 0, 40) &&
+          isStringBounds(data.linkedReminderId, 0, 128) &&
+          isStringBounds(data.linkedDealId, 0, 128) &&
+          isStringBounds(data.linkedLeadId, 0, 128) &&
+          data.createdAt is timestamp &&
+          data.updatedAt is timestamp;
+      }
+
+      allow get: if isVerified() && isValidId(submissionId) && canEditOperations(existing().ownerId);
+      allow list: if isVerified() && canEditOperations(resource.data.ownerId);
+      allow create: if isVerified() && isValidId(submissionId) &&
+        isValidEmployeeLeadSubmission(incoming()) &&
+        canEditOperations(incoming().ownerId) &&
+        hasTokenEmail() &&
+        incoming().submittedByEmail == callerEmailLower() &&
+        incoming().status == 'pending_review' &&
+        incoming().ownerNote == '' &&
+        incoming().reviewedBy == '' &&
+        incoming().reviewedAtIso == '' &&
+        incoming().linkedReminderId == '' &&
+        incoming().linkedDealId == '' &&
+        incoming().linkedLeadId == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(submissionId) &&
+        isValidEmployeeLeadSubmission(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().submittedByEmail == existing().submittedByEmail &&
+        incoming().submittedByName == existing().submittedByName &&
+        incoming().submittedAtIso == existing().submittedAtIso &&
+        incoming().sourceLeadId == existing().sourceLeadId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          isWorkspaceOwner(existing().ownerId) || (
+            canEditOperations(existing().ownerId) &&
+            hasTokenEmail() &&
+            existing().submittedByEmail == callerEmailLower() &&
+            existing().status in ['pending_review', 'returned'] &&
+            incoming().status == 'pending_review' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'businessName', 'contactPerson', 'phone', 'email', 'area',
+              'category', 'source', 'estimatedValue', 'website', 'notes',
+              'urgency', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(submissionId) && isWorkspaceOwner(existing().ownerId);
+    }
   }
 }

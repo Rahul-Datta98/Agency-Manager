@@ -1,7 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, CheckCircle2, Clock, Minus, PhoneCall, Plus, X } from 'lucide-react';
+import { Calendar, CheckCircle2, Clock, Minus, PhoneCall, PhoneOff, Plus, RotateCcw, X } from 'lucide-react';
 import type { CallNoteOutcome, FollowUpReminder } from '../types/erp';
 import { useCallTimer } from '../hooks/useCallTimer';
+import {
+  AUTO_POSTPONE_OPTIONS,
+  buildAutoRetryOrPostponePlan,
+  buildNewReminderFromLeadAutoRetry,
+  buildReminderPatchFromAutoRetry,
+  computeAttemptStatus,
+  computePostponeSlot,
+  computeSecondAttemptSlot,
+  type AutoPostponeOption,
+} from '../utils/callAutoRetry';
 import { buildUpdatedReminderWithCallNote, CALL_OUTCOME_OPTIONS } from '../utils/callNotesUtils';
 import {
   buildCalledAtIso,
@@ -48,6 +58,9 @@ export function CallReturnTrackerBar({
   } = useCallTimer(true);
 
   const [outcome, setOutcome] = useState<CallNoteOutcome>('connected');
+  const [ownerDisconnected, setOwnerDisconnected] = useState(false);
+  const [forcePostponeNow, setForcePostponeNow] = useState(false);
+  const [postponeOption, setPostponeOption] = useState<AutoPostponeOption>('tomorrow');
   const [summaryText, setSummaryText] = useState('');
   const [nextDays, setNextDays] = useState<0 | 1 | 3 | 7>(1);
   const [markDone, setMarkDone] = useState(false);
@@ -107,11 +120,79 @@ export function CallReturnTrackerBar({
     }
   };
 
+  const matchedForPreview = findMatchingReminderForSession(reminders, activeSession);
+  const previewAttempt = matchedForPreview
+    ? computeAttemptStatus(matchedForPreview)
+    : { attemptsDone: 0, nextAttemptNumber: 1 as const, maxAttempts: 2, isReadyForSecondAttempt: false, isAutoPostponed: false, statusLabel: 'Attempt 1/2' };
+  const autoRetryActive = !markDone && (ownerDisconnected || outcome === 'no_answer');
+  const willAutoPostpone = autoRetryActive && (forcePostponeNow || previewAttempt.attemptsDone >= 1);
+  const retryPreviewSlot = willAutoPostpone
+    ? computePostponeSlot(new Date(), postponeOption)
+    : computeSecondAttemptSlot(new Date());
+
   const handleSave = async () => {
     setSaving(true);
     try {
       const finalDuration =
         parsedDuration !== null ? parsedDuration : Math.max(0, elapsedSeconds);
+      const matched = findMatchingReminderForSession(reminders, activeSession);
+
+      // Auto 2-attempt retry & owner-disconnect postpone flow
+      if (!markDone && (ownerDisconnected || outcome === 'no_answer')) {
+        const plan = buildAutoRetryOrPostponePlan({
+          businessName: activeSession.businessName || activeSession.phone,
+          existingCallUpdates: matched?.callUpdates,
+          wasDisconnectedByOwner: ownerDisconnected,
+          forcePostpone: forcePostponeNow,
+          postponeOption,
+          noteSummary: summaryText,
+          calledAtIso: effectiveCalledAtIso,
+          durationSeconds: finalDuration,
+          loggedBy: currentUserName || 'Team Member',
+        });
+
+        if (matched) {
+          const patch = buildReminderPatchFromAutoRetry(matched, plan);
+          await onUpdateReminder(matched.id, patch);
+        } else {
+          const leadStub = {
+            id: activeSession.leadId || '',
+            ownerId,
+            businessName: sanitizeText(activeSession.businessName, 140) || activeSession.phone,
+            contactPerson: sanitizeText(activeSession.contactName, 100),
+            phone: sanitizeText(activeSession.phone, 40),
+            email: '',
+            area: '',
+            category: '',
+            source: 'Cold Call' as const,
+            generatedBy: sanitizeText(currentUserName, 100) || 'Team Member',
+            status: 'new' as const,
+            followUpDate: plan.followUpDate,
+            estimatedValue: 0,
+            website: '',
+            notes: '',
+          };
+          const newRem = buildNewReminderFromLeadAutoRetry({
+            ownerId,
+            lead: leadStub,
+            plan,
+            assignedTo: sanitizeText(currentUserName, 100) || 'Team Member',
+            createdBy: sanitizeText(currentUserName, 100) || 'Team Member',
+          });
+          newRem.clientId = activeSession.clientId || '';
+          await onCreateReminder(newRem);
+        }
+
+        onNotify?.(plan.humanMessage);
+        setSummaryText('');
+        setOutcome('connected');
+        setOwnerDisconnected(false);
+        setForcePostponeNow(false);
+        setMarkDone(false);
+        dismissCallSession();
+        return;
+      }
+
       const outcomeLabel =
         CALL_OUTCOME_OPTIONS.find((o) => o.value === outcome)?.label ?? outcome;
       const baseSummary =
@@ -128,7 +209,6 @@ export function CallReturnTrackerBar({
         nextCallTalkTrack: '',
       };
 
-      const matched = findMatchingReminderForSession(reminders, activeSession);
       const nextSchedule =
         !markDone && nextDays > 0
           ? computeNextCallSchedule(nextDays, matched?.followUpTime || '11:00')
@@ -170,6 +250,8 @@ export function CallReturnTrackerBar({
       );
       setSummaryText('');
       setOutcome('connected');
+      setOwnerDisconnected(false);
+      setForcePostponeNow(false);
       setMarkDone(false);
       dismissCallSession();
     } finally {
@@ -356,25 +438,96 @@ export function CallReturnTrackerBar({
           Start date, start time, and duration are captured automatically from when you tapped Call. Edit any field above if needed.
         </p>
 
-        {/* Outcome Chips */}
-        <div className="flex flex-wrap gap-1.5">
-          {CALL_OUTCOME_OPTIONS.map((opt) => (
+        {/* Outcome Chips + Owner Disconnected Auto-Retry Toggle */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-1.5">
+            {CALL_OUTCOME_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => {
+                  setOutcome(opt.value);
+                  if (opt.value !== 'no_answer') setOwnerDisconnected(false);
+                  if (opt.value === 'won' || opt.value === 'lost') setMarkDone(true);
+                  else setMarkDone(false);
+                }}
+                className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-[11px] font-extrabold transition ${
+                  !ownerDisconnected && outcome === opt.value
+                    ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40]'
+                    : 'border-[#14121E]/25 bg-white text-[#14121E] hover:bg-[#D7FF40]'
+                }`}
+              >
+                {opt.shortLabel}
+              </button>
+            ))}
             <button
-              key={opt.value}
               type="button"
               onClick={() => {
-                setOutcome(opt.value);
-                if (opt.value === 'won' || opt.value === 'lost') setMarkDone(true);
+                setOwnerDisconnected((v) => {
+                  const next = !v;
+                  if (next) {
+                    setOutcome('no_answer');
+                    setMarkDone(false);
+                  }
+                  return next;
+                });
               }}
-              className={`min-h-[38px] rounded-lg border px-2.5 py-1 text-[11px] font-extrabold transition ${
-                outcome === opt.value
-                  ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40]'
-                  : 'border-[#14121E]/25 bg-white text-[#14121E] hover:bg-[#D7FF40]'
+              className={`min-h-[38px] inline-flex items-center gap-1 rounded-lg border-2 px-2.5 py-1 text-[11px] font-extrabold transition ${
+                ownerDisconnected
+                  ? 'border-[#9F1239] bg-[#FFE4E6] text-[#9F1239]'
+                  : 'border-[#E11D48]/40 bg-white text-[#9F1239] hover:bg-[#FFE4E6]/60'
               }`}
             >
-              {opt.shortLabel}
+              <PhoneOff className="w-3.5 h-3.5" />
+              Owner Disconnected
             </button>
-          ))}
+          </div>
+
+          {autoRetryActive && (
+            <div className="rounded-xl border-2 border-[#14121E] bg-[#FEF3C7] p-2.5 text-[11px] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 font-extrabold text-[#92400E]">
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  {willAutoPostpone
+                    ? `Auto-Postpone → ${retryPreviewSlot.humanLabel}`
+                    : `Auto 2-Attempt Rule: Saving schedules Attempt 2/2 for ${retryPreviewSlot.humanLabel}`}
+                </span>
+                <span className="rounded border border-[#92400E]/40 bg-white px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#92400E]">
+                  {previewAttempt.attemptsDone >= 1 ? 'Attempt 2/2' : 'Attempt 1/2'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {previewAttempt.attemptsDone === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setForcePostponeNow((v) => !v)}
+                    className={`rounded-md border px-2 py-1 text-[10px] font-extrabold ${
+                      forcePostponeNow
+                        ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40]'
+                        : 'border-[#92400E]/40 bg-white text-[#92400E]'
+                    }`}
+                  >
+                    {forcePostponeNow ? 'Postponing Now' : 'Skip 2nd Try & Postpone Now'}
+                  </button>
+                )}
+                {willAutoPostpone &&
+                  AUTO_POSTPONE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPostponeOption(opt.id)}
+                      className={`rounded-md border px-2 py-1 text-[10px] font-extrabold ${
+                        postponeOption === opt.id
+                          ? 'border-[#14121E] bg-[#14121E] text-[#D7FF40]'
+                          : 'border-[#92400E]/30 bg-white text-[#14121E]'
+                      }`}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Voice Note + Summary */}
@@ -451,7 +604,13 @@ export function CallReturnTrackerBar({
             className="studio-btn-primary min-h-[44px] px-4 py-2 text-xs disabled:opacity-60"
           >
             <CheckCircle2 className="w-4 h-4" />
-            {saving ? 'Saving...' : 'Save Call Log'}
+            {saving
+              ? 'Saving...'
+              : willAutoPostpone
+                ? 'Log & Auto-Postpone'
+                : autoRetryActive
+                  ? 'Log & Schedule 2nd Try'
+                  : 'Save Call Log'}
           </button>
         </div>
       </div>

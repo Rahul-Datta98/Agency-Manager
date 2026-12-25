@@ -39,6 +39,7 @@ import type {
   ClientVisitStatus,
   CurrencyCode,
   DeliverableTask,
+  EmployeeLeadSubmission,
   EmployeeProfile,
   FollowUpReminder,
   HelpdeskTicket,
@@ -86,6 +87,7 @@ import { EmployeeWorkFieldsView } from './EmployeeWorkFieldsView';
 import { DESI_MUCHADS_LOGO } from './LoginView';
 import { OwnerDailyDigestCard } from './OwnerDailyDigestCard';
 import { MorningFocusEodPanel } from './MorningFocusEodPanel';
+import { OwnerLeadReviewBox } from './OwnerLeadReviewBox';
 import { OwnerUrgentNotesPanel } from './OwnerUrgentNotesPanel';
 
 export type StudioThemeId = 'pop' | 'acid' | 'sunset';
@@ -153,12 +155,16 @@ interface OdooHomeViewProps {
   invoices?: Invoice[];
   recurringExpenses?: RecurringExpense[];
   onUpdateLeadStatus?: (id: string, status: LeadContactStatus) => Promise<void> | void;
+  onUpdateLeadNotes?: (id: string, notes: string) => Promise<void> | void;
   onUpdateTaskStatus?: (id: string, status: TaskStatus) => Promise<void> | void;
   onCompleteReminder?: (id: string) => Promise<void> | void;
+  onUpdateFollowUpReminder?: (id: string, patch: Partial<FollowUpReminder>) => Promise<void>;
+  onCreateFollowUpReminder?: (reminder: FollowUpReminder) => Promise<void>;
   onUpdateReminderVisitStatus?: (
     id: string,
     visitStatus: ClientVisitStatus,
   ) => Promise<void> | void;
+  onNotify?: (msg: string) => void;
   onClockIn?: (notes: string) => void | Promise<void>;
   onClockOut?: (logId: string, notes: string) => void | Promise<void>;
   onAddLeaveRequest?: (input: Omit<LeaveRequest, 'id' | 'ownerId'>) => void;
@@ -190,6 +196,33 @@ interface OdooHomeViewProps {
   onPostEodToDiscuss?: (message: string) => void;
   onEnableOwnerAppPush?: () => Promise<void> | void;
   onSendOwnerTestPush?: () => Promise<void> | void;
+  employeeLeadSubmissions?: EmployeeLeadSubmission[];
+  onSubmitLeadToOwner?: (submission: EmployeeLeadSubmission) => Promise<void>;
+  onResubmitLeadToOwner?: (
+    id: string,
+    patch: Partial<EmployeeLeadSubmission>,
+  ) => Promise<void>;
+  onOwnerSendSubmissionToFollowUp?: (
+    submission: EmployeeLeadSubmission,
+    opts: { followUpDate: string; followUpTime: string; assignedTo: string; ownerNote: string },
+  ) => Promise<void>;
+  onOwnerSendSubmissionToPipeline?: (
+    submission: EmployeeLeadSubmission,
+    opts: { expectedCloseDate: string; ownerNote: string },
+  ) => Promise<void>;
+  onOwnerSendSubmissionToBoth?: (
+    submission: EmployeeLeadSubmission,
+    opts: {
+      followUpDate: string;
+      followUpTime: string;
+      assignedTo: string;
+      expectedCloseDate: string;
+      ownerNote: string;
+    },
+  ) => Promise<void>;
+  onOwnerReturnSubmission?: (id: string, ownerNote: string) => Promise<void>;
+  onOwnerArchiveSubmission?: (id: string) => Promise<void>;
+  onOwnerDeleteSubmission?: (id: string) => Promise<void>;
 }
 
 const CATEGORY_TABS: { id: AppCategory; label: string; mobileLabel: string }[] = [
@@ -238,9 +271,13 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   tickets = [],
   onPostEodToDiscuss,
   onUpdateLeadStatus,
+  onUpdateLeadNotes,
   onUpdateTaskStatus,
   onCompleteReminder,
+  onUpdateFollowUpReminder,
+  onCreateFollowUpReminder,
   onUpdateReminderVisitStatus,
+  onNotify,
   onClockIn,
   onClockOut,
   onAddLeaveRequest,
@@ -270,6 +307,15 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
   onDeleteOwnerPhoneTarget,
   onEnableOwnerAppPush,
   onSendOwnerTestPush,
+  employeeLeadSubmissions = [],
+  onSubmitLeadToOwner,
+  onResubmitLeadToOwner,
+  onOwnerSendSubmissionToFollowUp,
+  onOwnerSendSubmissionToPipeline,
+  onOwnerSendSubmissionToBoth,
+  onOwnerReturnSubmission,
+  onOwnerArchiveSubmission,
+  onOwnerDeleteSubmission,
 }) => {
   const effectiveDashboardTab: DashboardTabMode =
     activeDashboardTab ?? (isOwnerView ? 'personal_owner' : 'employee');
@@ -716,6 +762,8 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
           onUpdateTaskStatus &&
           onCompleteReminder && (
             <EmployeeWorkFieldsView
+              agencyName={agencyName}
+              ownerId={ownerId}
               viewerName={currentOwnerName}
               viewerEmail={viewerEmail}
               leadContacts={leadContacts}
@@ -729,8 +777,11 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               employeeProfiles={employeeProfiles}
               allowedSections={allowedSections}
               onUpdateLeadStatus={onUpdateLeadStatus}
+              onUpdateLeadNotes={onUpdateLeadNotes}
               onUpdateTaskStatus={onUpdateTaskStatus}
               onCompleteReminder={onCompleteReminder}
+              onUpdateReminder={onUpdateFollowUpReminder}
+              onCreateReminder={onCreateFollowUpReminder}
               onUpdateReminderVisitStatus={onUpdateReminderVisitStatus}
               onClockIn={onClockIn}
               onClockOut={onClockOut}
@@ -744,6 +795,38 @@ export const OdooHomeView: React.FC<OdooHomeViewProps> = ({
               onLogCallClick={onLogCallClick}
               onOpenApp={onOpenApp}
               onOpenCrmTab={onOpenCrmTab}
+              onNotify={onNotify}
+              ownerNotes={showImportantNotes ? ownerNotes : []}
+              onReplyOwnerNote={allowReplyImportantNotes ? onReplyOwnerNote : undefined}
+              onJumpToAllNotices={() => scrollToSection('home-important-notes')}
+              employeeLeadSubmissions={employeeLeadSubmissions}
+              onSubmitLeadToOwner={onSubmitLeadToOwner}
+              onResubmitLeadToOwner={onResubmitLeadToOwner}
+              isOwnerView={isOwnerView}
+            />
+          )}
+
+        {/* Separate Owner Lead Review Box (Personal Owner Tab) */}
+        {effectiveDashboardTab === 'personal_owner' &&
+          isOwnerView &&
+          onOwnerSendSubmissionToFollowUp &&
+          onOwnerSendSubmissionToPipeline &&
+          onOwnerSendSubmissionToBoth &&
+          onOwnerReturnSubmission &&
+          onOwnerArchiveSubmission && (
+            <OwnerLeadReviewBox
+              submissions={employeeLeadSubmissions}
+              currency={currency}
+              ownerCandidates={ownerCandidates}
+              currentOwnerName={currentOwnerName}
+              onSendToFollowUp={onOwnerSendSubmissionToFollowUp}
+              onSendToPipeline={onOwnerSendSubmissionToPipeline}
+              onSendToBoth={onOwnerSendSubmissionToBoth}
+              onReturnToEmployee={onOwnerReturnSubmission}
+              onArchiveSubmission={onOwnerArchiveSubmission}
+              onDeleteSubmission={onOwnerDeleteSubmission}
+              onOpenFollowUps={() => (onOpenCrmTab ? onOpenCrmTab('reminders') : onOpenApp('crm'))}
+              onOpenPipeline={() => (onOpenCrmTab ? onOpenCrmTab('pipeline') : onOpenApp('crm'))}
             />
           )}
 

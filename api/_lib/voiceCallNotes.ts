@@ -218,14 +218,15 @@ const CALL_STUDY_SCHEMA = {
 function buildTranscribePrompt(spokenLanguage: string): string {
   const langClause =
     spokenLanguage === 'auto'
-      ? 'The audio may switch freely between Hinglish, Hindi, Bengali, and English.'
+      ? 'The audio may switch freely between Hindi, Hinglish (Hindi+English mix), Bengali, and English.'
       : `Expected primary language: ${spokenLanguage} (may also mix English words, numbers, or brand names).`;
   return [
     'Transcribe EVERY word spoken in this audio verbatim with zero omissions and zero summarizing.',
     langClause,
-    'Preserve exact names, phone numbers, email addresses, Instagram handles, rupee/price amounts, discounts, quantities, dates, times, promises, and questions.',
+    'STOP & PAUSE RULES: Insert accurate punctuation (full stops ".", Hindi danda "।", commas ",", question marks "?") wherever the speaker pauses, changes topic, asks a question, or pivots with words like "lekin / par / magar / but / toh / aur". Place major pauses or speaker turns on separate lines so opposite statements never merge into one run-on sentence.',
+    'NEGATION & NUMBER ACCURACY: Keep every negation word exact ("nahi", "na", "mat", "abhi nahi", "filhaal nahi", "bilkul nahi"), every conditional ("agar", "toh", "jab tak", "ya"), and exact names, phone numbers, email addresses, Instagram handles, rupee/price amounts, discounts, quantities, dates, times, promises, and questions.',
     'Write each phrase in its natural spoken script/words (keep Hindi in Devanagari or Romanized Hinglish as spoken, Bengali in Bengali script or Romanized Banglish, English in English).',
-    'Return only the clean transcript text without commentary.',
+    'Return only the clean punctuated transcript text without commentary.',
   ].join(' ');
 }
 
@@ -330,25 +331,37 @@ export async function handleVoiceCallNoteRequest(
       : `The speaker selected language: ${spokenLanguage} (may also mix English words, numbers, or brand names).`;
 
   const instructions = [
-    'You are an expert multilingual sales note-taker who NEVER misses a single detail said in Hinglish, Hindi, Bengali, or English.',
-    'Today date (for resolving relative words like "tomorrow", "kal", "porshu", "next Monday"): ' + todayIso,
+    'You are an expert multilingual sales note-taker who NEVER misses a single detail, pause, negation, or condition said in Hindi, Hinglish (Hindi + English), Bengali, or English.',
+    'Today date (for resolving relative Hindi/Hinglish/Bengali dates): ' + todayIso,
+    'HINDI / HINGLISH → ENGLISH LOGIC & STOP RULES (CRITICAL):',
+    '- Respect every sentence stop (".", "।", "॥", "?", pauses, line breaks) and pivot word ("lekin", "par", "magar", "but", "phir bhi", "bas", "toh") as separate logical clauses — NEVER collapse two opposing clauses into one wrong takeaway.',
+    '- Resolve negations accurately before picking suggestedOutcome:',
+    '  * "abhi nahi", "filhaal nahi", "baad mein dekhenge" → NOT ready now; use callback (or objection), NEVER won/interested.',
+    '  * "interest nahi hai", "requirement nahi hai", "zaroorat nahi", "band kar diya" → outcome lost (do NOT misread the word "interest" as positive!).',
+    '  * "haan ji theek hai / bhej do / share karo / demo dikhao" → interested or proposal_sent.',
+    '  * "number busy / switch off / phone nahi uthaya / meeting mein tha" → no_answer or callback.',
+    '  * "pehle boss/partner/owner/wife/sir se poochna padega" → decision-maker blocker in clientObjection; outcome callback or objection.',
+    '- Preserve conditionals accurately in keyPoints & clientObjection (e.g., "budget zyada hai, par agar 10% kam ho toh done" → Objection: quoted budget feels high; Condition: client agrees if price is reduced by 10%).',
+    '- Resolve relative Hindi/Hinglish/Bengali dates accurately against ' + todayIso + ':',
+    '  * "aaj" = today, "kal" = tomorrow (future context; yesterday if past-tense like "kal baat hui thi"), "parso" / "porshu" = +2 days from today, "kal nahi parso" = +2 days (NOT tomorrow!), "agle hafte" = next week (+7 days), weekdays ("somvaar/mangalvaar/budhvaar/guruvaar/shukravaar/shanivaar/ravivaar").',
+    '  * Include time-of-day hints verbatim ("subah" = morning, "dopahar" = afternoon, "shaam ko" = evening, "raat" = night).',
+    '- Understand everyday Indian sales idioms accurately ("budget thoda tight hai", "rate kam karo", "pehle sample dikhao", "monthly kitna lagega", "trial karke dekhna hai", "kaam pasand aaya", "pore phone korben", "budget ektu kom", "partner er sathe kotha bole janabo").',
     'EXHAUSTIVE CAPTURE RULES:',
-    '- originalTranscript: Exact verbatim transcript in the spoken language(s) & script(s). Keep every word, number, name, price, and phrase.',
-    '- englishTranslation: Complete, faithful plain-English translation of EVERY sentence and detail spoken (do not summarize or skip anything). If spoken purely in English, clean up filler words while keeping every detail.',
-    '- summaryText: Clear everyday plain-English summary (2-4 crisp sentences, <= 580 chars) covering all core facts, client mood, pricing/budget, dates, and deliverables.',
-    '- keyPoints: Exhaustive array of EVERY distinct fact, requirement, preference, deliverable, promise, or decision mentioned (up to 12 items, plain English).',
-    '- mentionedAmounts: Every rupee amount, budget, quote, discount, fee, or quantity mentioned (e.g. "₹20,000/month", "12 reels", "10% discount"). Empty array if none.',
-    '- mentionedDates: Every date, weekday, time window, deadline, or callback time mentioned (e.g. "Tuesday 5 PM", "tomorrow evening"). Empty array if none.',
+    '- originalTranscript: Exact verbatim transcript in the spoken language(s) & script(s) with proper punctuation/stops preserved. Keep every word, negation, number, name, price, and phrase.',
+    '- englishTranslation: Complete, smooth, properly punctuated plain-English translation of EVERY sentence and pause/condition spoken (zero summarizing, zero dropped clauses). If spoken purely in English, fix grammar/punctuation while keeping every detail.',
+    '- summaryText: Clear everyday plain-English summary (2-4 crisp sentences, <= 580 chars) covering exact client intent (including negations/conditions), mood, pricing/budget, dates, and deliverables.',
+    '- keyPoints: Exhaustive array of EVERY distinct fact, condition, requirement, preference, deliverable, promise, or decision mentioned (up to 12 crisp plain-English items).',
+    '- mentionedAmounts: Every rupee amount, budget, quote, discount, fee, or quantity mentioned (e.g. "₹20,000/month", "12 reels", "10% discount", "20 hazar" → "₹20,000"). Empty array if none.',
+    '- mentionedDates: Every date, weekday, time window, deadline, or callback time mentioned (e.g. "Day after tomorrow evening", "Tuesday 5 PM"). Empty array if none.',
     '- questionsAsked: Every question, doubt, or clarification requested by the client or speaker. Empty array if none.',
-    '- contactsMentioned: Every person name, phone number, email, handle, or business reference mentioned. Empty array if none.',
+    '- contactsMentioned: Every person name, role, phone number, email, handle, or business reference mentioned. Empty array if none.',
     '- suggestedFollowUpDate: YYYY-MM-DD if a concrete follow-up day/date was mentioned (otherwise empty string "").',
-    '- mixedLanguages: Short human label of languages heard (e.g. "Bengali + English", "Hinglish", "Hindi", "English").',
-    '- clientObjection: Any hesitation, concern, budget worry, or blocker in plain English (empty string if none).',
-    '- nextAction: Crisp next step in plain English (max 140 chars).',
-    '- nextCallTalkTrack: Practical 1-2 sentence guide on what to say on the next call.',
+    '- mixedLanguages: Short human label of languages heard (e.g. "Hindi + English (Hinglish)", "Hindi", "Bengali + English", "English").',
+    '- clientObjection: Any hesitation, concern, negation, conditional demand, decision-maker blocker, or budget worry in plain English (empty string if none).',
+    '- nextAction: Crisp concrete next step in plain English reflecting exact conditions/timing (max 140 chars).',
+    '- nextCallTalkTrack: Practical 1-2 sentence English script on what to say next call addressing their exact concern or condition.',
     '- suggestedOutcome: Best fit from connected, interested, callback, proposal_sent, objection, no_answer, won, lost.',
-    '- Understand everyday Hindi/Hinglish/Bengali idioms accurately (e.g., "kal call karna", "budget thoda tight hai", "pore phone korben", "budget ektu kom", "kaaj ta bhalo legeche", "partner er sathe kotha bole janabo").',
-    '- Keep ALL structured CRM fields (summaryText, keyPoints, mentionedAmounts, mentionedDates, questionsAsked, contactsMentioned, clientObjection, nextAction, nextCallTalkTrack, englishTranslation) in clean plain English. Preserve the exact spoken words/scripts ONLY inside originalTranscript.',
+    '- Keep ALL structured CRM fields (summaryText, keyPoints, mentionedAmounts, mentionedDates, questionsAsked, contactsMentioned, clientObjection, nextAction, nextCallTalkTrack, englishTranslation) in clean plain English. Preserve exact spoken words/scripts ONLY inside originalTranscript.',
   ].join('\n');
 
   const promptParts = [

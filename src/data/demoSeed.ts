@@ -10,6 +10,7 @@ import type {
   CreativeAsset,
   Deal,
   DeliverableTask,
+  EmployeeLeadSubmission,
   EmployeeProfile,
   Expense,
   FollowUpReminder,
@@ -70,6 +71,7 @@ export interface ErpDataset {
   commsBroadcasts?: CommsBroadcast[];
   npsSurveys?: NpsSurveyResponse[];
   leadRoutingRules?: LeadRoutingRule[];
+  employeeLeadSubmissions?: EmployeeLeadSubmission[];
 }
 
 export function createEmptyDataset(
@@ -121,5 +123,6 @@ export function createEmptyDataset(
     commsBroadcasts: [],
     npsSurveys: [],
     leadRoutingRules: [],
+    employeeLeadSubmissions: [],
   };
 }

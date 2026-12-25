@@ -5,12 +5,18 @@ import {
   Clock,
   MessageCircle,
   PhoneCall,
+  PhoneOff,
   SkipForward,
   Volume2,
   VolumeX,
   Zap,
 } from 'lucide-react';
 import type { CallNoteOutcome, FollowUpReminder } from '../types/erp';
+import {
+  buildAutoRetryOrPostponePlan,
+  buildReminderPatchFromAutoRetry,
+  computeAttemptStatus,
+} from '../utils/callAutoRetry';
 import { buildUpdatedReminderWithCallNote, CALL_OUTCOME_OPTIONS } from '../utils/callNotesUtils';
 import { generateSafeId, sanitizeText } from '../utils/erpCalculations';
 import { buildSafeTelHref, normalizeLeadWhatsappDigits } from '../utils/leadSheetUtils';
@@ -230,6 +236,36 @@ export function PowerDialerModal({
     }
   };
 
+  const handleDisconnectedAutoRetry = async () => {
+    if (!active) return;
+    setSaving(true);
+    try {
+      const callDurationSec = matchingActiveSession ? Math.max(0, elapsedSeconds) : 0;
+      const calledAtIso = matchingActiveSession
+        ? new Date(matchingActiveSession.startedAtMs).toISOString()
+        : new Date().toISOString();
+      const plan = buildAutoRetryOrPostponePlan({
+        businessName: active.businessName,
+        existingCallUpdates: active.callUpdates,
+        wasDisconnectedByOwner: true,
+        postponeOption: 'tomorrow',
+        noteSummary: quickNote,
+        calledAtIso,
+        durationSeconds: callDurationSec,
+        loggedBy: sanitizeText(currentUserName, 80) || 'Caller',
+      });
+      const patch = buildReminderPatchFromAutoRetry(active, plan);
+      await onUpdateReminder(active.id, patch);
+      if (matchingActiveSession) {
+        dismissCallSession();
+      }
+      onNotify?.(plan.humanMessage);
+      advanceNext();
+    } finally {
+      setSaving(false);
+    }
+  };
+
   actionsRef.current = {
     advanceNext,
     logAndNext: (markDone = false) => {
@@ -303,15 +339,33 @@ export function PowerDialerModal({
                   <span className="font-mono text-[#14121E]">{active.phone || 'No phone'}</span>
                 </p>
               </div>
-              <span
-                className={`rounded-lg border px-2.5 py-1 text-[10px] font-extrabold uppercase ${
-                  active.followUpDate < todayIso
-                    ? 'border-[#E11D48] bg-[#FFE4E6] text-[#9F1239]'
-                    : 'border-[#14121E] bg-[#D7FF40] text-[#14121E]'
-                }`}
-              >
-                {active.followUpDate < todayIso ? 'OVERDUE' : active.followUpDate}
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(() => {
+                  const att = computeAttemptStatus(active);
+                  return (
+                    <span
+                      className={`rounded-lg border px-2 py-1 text-[10px] font-extrabold uppercase ${
+                        att.isAutoPostponed
+                          ? 'border-[#6D28D9] bg-[#EDE9FE] text-[#5B21B6]'
+                          : att.isReadyForSecondAttempt
+                            ? 'border-[#D97706] bg-[#FEF3C7] text-[#92400E]'
+                            : 'border-[#14121E]/25 bg-white text-[#14121E]'
+                      }`}
+                    >
+                      {att.statusLabel}
+                    </span>
+                  );
+                })()}
+                <span
+                  className={`rounded-lg border px-2.5 py-1 text-[10px] font-extrabold uppercase ${
+                    active.followUpDate < todayIso
+                      ? 'border-[#E11D48] bg-[#FFE4E6] text-[#9F1239]'
+                      : 'border-[#14121E] bg-[#D7FF40] text-[#14121E]'
+                  }`}
+                >
+                  {active.followUpDate < todayIso ? 'OVERDUE' : active.followUpDate}
+                </span>
+              </div>
             </div>
 
             {(bestWindow || smartTags.length > 0) && (
@@ -546,7 +600,19 @@ export function PowerDialerModal({
                 ))}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleDisconnectedAutoRetry()}
+                  title="Attempt 1 schedules Attempt 2 (+15m). Attempt 2 auto-postpones to tomorrow."
+                  className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border-2 border-[#E11D48] bg-[#FFE4E6] px-3 py-2 text-xs font-extrabold text-[#9F1239] hover:brightness-95 disabled:opacity-60"
+                >
+                  <PhoneOff className="w-3.5 h-3.5" />
+                  {computeAttemptStatus(active).isReadyForSecondAttempt
+                    ? 'Disconnected → Postpone'
+                    : 'Disconnected (Try 2/2)'}
+                </button>
                 <button
                   type="button"
                   disabled={saving}

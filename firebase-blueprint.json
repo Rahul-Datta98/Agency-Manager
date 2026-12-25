@@ -1079,6 +1079,89 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "EmployeeLeadSubmission": {
+      "title": "EmployeeLeadSubmission",
+      "description": "Lead sent from the Employee tab to the separate Owner Review Box for confirmation and routing to Follow-Up Reminders or Lead Sales Pipeline.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "contactPerson": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "email": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "area": { "type": "string", "minLength": 0, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "source": {
+          "type": "string",
+          "enum": [
+            "Referral / Partner",
+            "Team Member",
+            "Area Lead Search",
+            "Instagram / DM",
+            "WhatsApp",
+            "Meta / Google Ads",
+            "Cold Call",
+            "Website Form",
+            "Walk-in / Event",
+            "Other"
+          ]
+        },
+        "estimatedValue": { "type": "number" },
+        "website": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "urgency": { "type": "string", "enum": ["low", "normal", "urgent"] },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending_review",
+            "sent_to_followup",
+            "sent_to_pipeline",
+            "sent_to_both",
+            "returned",
+            "archived"
+          ]
+        },
+        "submittedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "submittedByEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "submittedAtIso": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "sourceLeadId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "ownerNote": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "reviewedBy": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "reviewedAtIso": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "linkedReminderId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "linkedDealId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "linkedLeadId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "businessName",
+        "contactPerson",
+        "phone",
+        "email",
+        "area",
+        "category",
+        "source",
+        "estimatedValue",
+        "website",
+        "notes",
+        "urgency",
+        "status",
+        "submittedByName",
+        "submittedByEmail",
+        "submittedAtIso",
+        "sourceLeadId",
+        "ownerNote",
+        "reviewedBy",
+        "reviewedAtIso",
+        "linkedReminderId",
+        "linkedDealId",
+        "linkedLeadId",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1233,6 +1316,10 @@
     "/employeeActivations/{uid}": {
       "schema": { "$ref": "#/entities/EmployeeActivation" },
       "description": "Self-registered new employee activation requests with auto-assigned Employee IDs reviewed by Admin."
+    },
+    "/employeeLeadSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/EmployeeLeadSubmission" },
+      "description": "Employee-submitted leads routed to the separate Owner Review Box to be confirmed and sent to Follow-Ups or Lead Sales Pipeline."
     }
   }
 }

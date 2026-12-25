@@ -1312,6 +1312,52 @@ tr.studio-invoice-row:hover {
 .studio-kpi-card:nth-child(5)::before { animation-delay: -3.0s; }
 .studio-kpi-card:nth-child(6)::before { animation-delay: -3.75s; }
 
+/* Employee Onboarding Celebration Burst & Smooth Reveal */
+@keyframes studioOnboardReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes studioCelebrateRing {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.86);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+
+@keyframes studioConfettiPop {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--tx, 0px), var(--ty, -44px)) scale(0.5) rotate(var(--rot, 140deg));
+  }
+}
+
+.studio-onboard-reveal {
+  animation: studioOnboardReveal 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.studio-celebrate-ring {
+  animation: studioCelebrateRing 650ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.studio-confetti-dot {
+  animation: studioConfettiPop 760ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

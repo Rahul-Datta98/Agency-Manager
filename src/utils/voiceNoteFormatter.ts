@@ -46,6 +46,56 @@ export function mergeDictationSegments(finalBuf: string, interim: string): strin
     .trim();
 }
 
+/**
+ * Cleans spoken-dictation punctuation and Hindi sentence stops (danda "।", "॥")
+ * so pauses and clause breaks stay crisp when translated from Hindi/Hinglish to English.
+ */
+export function normalizeSpeechStops(raw: string): string {
+  if (!raw) return '';
+  let text = raw
+    // Normalize Hindi danda sentence terminators into standard periods
+    .replace(/[।॥]+/g, '. ')
+    // Collapse whitespace
+    .replace(/\s+/g, ' ')
+    // Remove space before punctuation
+    .replace(/\s+([.,?!;:])/g, '$1')
+    // Collapse repeated sentence stops / commas (e.g. ".." or ",.")
+    .replace(/\.{2,}/g, '.')
+    .replace(/,{2,}/g, ',')
+    .replace(/[?!]{2,}/g, (m) => m[0])
+    .replace(/,\s*\./g, '.')
+    .replace(/\.\s*,/g, '.')
+    // Ensure a single space after punctuation when followed by a letter (not decimals like 10.5 or 10:30)
+    .replace(/([.?!,;:])([^\s\d.?!,;:])/g, '$1 $2')
+    .trim();
+
+  // Capitalize first Latin character at start of text and after sentence terminators
+  text = text.replace(/(^|[.?!]\s+)([a-z])/g, (_, prefix: string, ch: string) => {
+    return `${prefix}${ch.toUpperCase()}`;
+  });
+  return text;
+}
+
+/**
+ * Appends a newly recognized dictation segment to the committed buffer.
+ * When `addStopBoundary` is true (e.g. after a natural speaking pause or auto-restart),
+ * inserts a clean sentence stop so separate Hindi/Hinglish thoughts never mash together.
+ */
+export function mergeDictationWithPauseStop(
+  committed: string,
+  nextSegment: string,
+  addStopBoundary: boolean,
+): string {
+  const left = (committed || '').replace(/\s+/g, ' ').trim();
+  const right = (nextSegment || '').replace(/\s+/g, ' ').trim();
+  if (!left) return normalizeSpeechStops(right);
+  if (!right) return normalizeSpeechStops(left);
+  const endsWithStop = /[.?!।॥,:;]$/.test(left);
+  const startsWithStop = /^[.?!।॥,:;]/.test(right);
+  const separator = addStopBoundary && !endsWithStop && !startsWithStop ? '. ' : ' ';
+  return normalizeSpeechStops(`${left}${separator}${right}`);
+}
+
 export function formatAudioDuration(seconds: number): string {
   const safe = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
   const mins = String(Math.floor(safe / 60)).padStart(2, '0');

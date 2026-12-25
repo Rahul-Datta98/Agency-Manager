@@ -1222,3 +1222,39 @@ export interface EmployeeActivationRecord {
   updatedAtMs?: number;
 }
 
+export type EmployeeLeadSubmissionUrgency = 'low' | 'normal' | 'urgent';
+
+export type EmployeeLeadSubmissionStatus =
+  | 'pending_review'
+  | 'sent_to_followup'
+  | 'sent_to_pipeline'
+  | 'sent_to_both'
+  | 'returned'
+  | 'archived';
+
+export interface EmployeeLeadSubmission {
+  id: string;
+  ownerId: string;
+  businessName: string;
+  contactPerson: string;
+  phone: string;
+  email: string;
+  area: string;
+  category: string;
+  source: LeadContactSource;
+  estimatedValue: number;
+  website: string;
+  notes: string;
+  urgency: EmployeeLeadSubmissionUrgency;
+  status: EmployeeLeadSubmissionStatus;
+  submittedByName: string;
+  submittedByEmail: string;
+  submittedAtIso: string;
+  sourceLeadId: string;
+  ownerNote: string;
+  reviewedBy: string;
+  reviewedAtIso: string;
+  linkedReminderId: string;
+  linkedDealId: string;
+  linkedLeadId: string;
+}

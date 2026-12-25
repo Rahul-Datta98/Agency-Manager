@@ -30,6 +30,7 @@ import type {
   Deal,
   DeliverableTask,
   EmployeeActivationRecord,
+  EmployeeLeadSubmission,
   EmployeePdfDocument,
   EmployeeProfile,
   Expense,
@@ -477,7 +478,8 @@ export async function loadWorkspaceFromFirestore(
         colName === 'recruitmentCandidates' ||
         colName === 'commsBroadcasts' ||
         colName === 'npsSurveys' ||
-        colName === 'leadRoutingRules'
+        colName === 'leadRoutingRules' ||
+        colName === 'employeeLeadSubmissions'
       ) {
         // Non-fatal fallback if caller is not an internal member/admin/owner
         return [];
@@ -520,6 +522,7 @@ export async function loadWorkspaceFromFirestore(
     commsBroadcasts,
     npsSurveys,
     leadRoutingRules,
+    employeeLeadSubmissions,
   ] = await Promise.all([
     fetchCollection<Client>('clients'),
     fetchCollection<Deal>('deals'),
@@ -554,6 +557,7 @@ export async function loadWorkspaceFromFirestore(
     fetchCollection<CommsBroadcast>('commsBroadcasts'),
     fetchCollection<NpsSurveyResponse>('npsSurveys'),
     fetchCollection<LeadRoutingRule>('leadRoutingRules'),
+    fetchCollection<EmployeeLeadSubmission>('employeeLeadSubmissions'),
   ]);
 
   return {
@@ -593,6 +597,7 @@ export async function loadWorkspaceFromFirestore(
       commsBroadcasts,
       npsSurveys,
       leadRoutingRules,
+      employeeLeadSubmissions,
     },
   };
 }
@@ -676,6 +681,7 @@ export async function exportAllWorkspaceCollectionsForBackup(
     commsBroadcasts,
     npsSurveys,
     leadRoutingRules,
+    employeeLeadSubmissions,
   ] = await Promise.all([
     fetchFullCollection<Client>('clients'),
     fetchFullCollection<Deal>('deals'),
@@ -710,6 +716,7 @@ export async function exportAllWorkspaceCollectionsForBackup(
     fetchFullCollection<CommsBroadcast>('commsBroadcasts'),
     fetchFullCollection<NpsSurveyResponse>('npsSurveys'),
     fetchFullCollection<LeadRoutingRule>('leadRoutingRules'),
+    fetchFullCollection<EmployeeLeadSubmission>('employeeLeadSubmissions'),
   ]);
 
   return {
@@ -747,6 +754,7 @@ export async function exportAllWorkspaceCollectionsForBackup(
     commsBroadcasts,
     npsSurveys,
     leadRoutingRules,
+    employeeLeadSubmissions,
   };
 }
 
@@ -835,7 +843,8 @@ export function createWorkspaceRealtimeController(
         (colName === 'recruitmentCandidates' ||
           colName === 'commsBroadcasts' ||
           colName === 'npsSurveys' ||
-          colName === 'leadRoutingRules')
+          colName === 'leadRoutingRules' ||
+          colName === 'employeeLeadSubmissions')
       ) {
         continue;
       }
@@ -2074,6 +2083,26 @@ export async function fetchMyEmployeeActivation(
     });
     return null;
   }
+}
+
+export function subscribeMyEmployeeActivation(
+  uid: string,
+  onUpdate: (record: EmployeeActivationRecord | null) => void,
+  onError?: (err: unknown) => void,
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'employeeActivations', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      onUpdate(mapEmployeeActivationDoc(snap.id, snap.data()));
+    },
+    (err) => {
+      onError?.(err);
+    },
+  );
 }
 
 export async function updateMyEmployeeActivation(
